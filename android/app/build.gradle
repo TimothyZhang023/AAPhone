@@ -1,0 +1,47 @@
+plugins {
+    id "com.android.application"
+}
+
+android {
+    namespace = "dev.aaphone.bridge"
+    compileSdk = 36
+    buildToolsVersion = "36.0.0"
+
+    defaultConfig {
+        applicationId = "dev.aaphone.bridge"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 3
+        versionName = "0.1.2"
+    }
+
+    // For local development only. A private key is never shipped with this repository.
+    signingConfigs {
+        debug {
+            def devKey = rootProject.file("../.tools/signing/aaphone-dev.jks")
+            if (devKey.exists()) {
+                storeFile = devKey
+                storePassword = "android"
+                keyAlias = "aaphone-dev"
+                keyPassword = "android"
+            }
+        }
+    }
+
+    buildTypes {
+        local {
+            initWith release
+            signingConfig = signingConfigs.debug
+            debuggable = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    testImplementation "junit:junit:4.13.2"
+}

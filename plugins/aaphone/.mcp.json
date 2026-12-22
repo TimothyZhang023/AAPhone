@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "aaphone": {
+      "type": "stdio",
+      "command": "./bin/aaphone-mcp.exe",
+      "args": [],
+      "cwd": "${PLUGIN_ROOT}"
+    }
+  }
+}

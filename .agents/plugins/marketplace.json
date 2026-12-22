@@ -1,0 +1,20 @@
+{
+  "name": "aaphone-local",
+  "interface": {
+    "displayName": "AAPhone 本地插件"
+  },
+  "plugins": [
+    {
+      "name": "aaphone",
+      "source": {
+        "source": "local",
+        "path": "./plugins/aaphone"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

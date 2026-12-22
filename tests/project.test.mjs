@@ -1,0 +1,80 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+
+const read = (path) => readFileSync(path, 'utf8')
+const json = (path) => JSON.parse(read(path))
+const version = json('package.json').version
+const local = 'plugins/aaphone/'
+const dots = 'plugins/aaphone-dots/'
+
+test('Android, desktop, Rust, local plugin and lock file versions agree', () => {
+  const android = read('android/app/build.gradle')
+  assert.equal(/versionName\s*=\s*"([^"]+)"/.exec(android)[1], version)
+  assert.equal(/version\s*=\s*"([^"]+)"/.exec(read('Cargo.toml'))[1], version)
+  for (const path of [
+    'package-lock.json',
+    'src-tauri/tauri.conf.json',
+    local + 'plugin.json',
+    local + '.codex-plugin/plugin.json',
+  ]) {
+    assert.equal(json(path).version, version, path)
+  }
+  const portable = json(local + 'plugin.json')
+  const legacy = json(local + '.codex-plugin/plugin.json')
+  assert.deepEqual(portable.extensions['com.openai'].interface, legacy.interface)
+  const marketplace = json('.agents/plugins/marketplace.json')
+  assert.equal(marketplace.plugins[0].source.path, './plugins/' + portable.name)
+  assert.equal(legacy.mcpServers, './.mcp.json')
+  const native = json(local + 'mcp.json').mcpServers
+  assert.deepEqual(native, json(local + '.mcp.json').mcpServers)
+  assert.equal(native.aaphone.command, './bin/aaphone-mcp.exe')
+  assert.equal(native.aaphone.type, 'stdio')
+  assert.equal(portable.extensions['com.openai'].requires_local_executor, true)
+})
+
+test('isolated Dots skill and native skill match their directories and invocation examples', () => {
+  assert.equal(json(dots + 'plugin.json').name, 'aaphone-dots')
+  for (const [folder, name] of [
+    [dots, 'phone-via-computer'],
+    [local, 'android-phone'],
+  ]) {
+    const skill = folder + 'skills/' + name + '/'
+    const md = read(skill + 'SKILL.md')
+    assert.equal(/^name: (.+)$/m.exec(md)[1].trim(), name)
+    assert.match(md, /^description: .{20,}$/m)
+    assert.ok(read(skill + 'agents/openai.yaml').includes('$' + name))
+    assert.ok(md.includes('android_devices') && md.includes('notifications_wait'))
+  }
+  const dotsFiles = read('scripts/plugin-files.ps1').split('$dotsPluginFiles = @(')[1]
+  assert.doesNotMatch(dotsFiles, /\.exe|mcp\.json|\.apk|\.mjs|\.sqlite/)
+})
+
+test('Android listener uses the platform binding, no network or backup permissions', () => {
+  const manifest = read('android/app/src/main/AndroidManifest.xml')
+  assert.doesNotMatch(manifest, /android\.permission\.INTERNET|android:debuggable="true"/)
+  assert.match(manifest, /android:allowBackup="false"/)
+  assert.match(manifest, /android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"/)
+  assert.match(manifest, /android:name="\.PhoneListener"[^>]*android:exported="false"/s)
+})
+
+test('vendored scrcpy server and Gradle bootstrap match the pinned files', () => {
+  for (const [path, expected] of [
+    [
+      'crates/core/assets/scrcpy-server',
+      '764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536',
+    ],
+    [
+      'android/gradle/wrapper/gradle-wrapper.jar',
+      '7d3a4ac4de1c32b59bc6a4eb8ecb8e612ccd0cf1ae1e99f66902da64df296172',
+    ],
+  ]) {
+    assert.equal(createHash('sha256').update(readFileSync(path)).digest('hex'), expected, path)
+  }
+  assert.equal(read(local + 'assets/scrcpy-LICENSE.txt'), read('crates/core/assets/scrcpy-LICENSE.txt'))
+  assert.match(
+    read('android/gradle/wrapper/gradle-wrapper.properties'),
+    /^distributionSha256Sum=[a-f0-9]{64}$/m,
+  )
+})

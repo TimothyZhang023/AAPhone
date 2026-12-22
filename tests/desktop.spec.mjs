@@ -1,0 +1,277 @@
+import { test, expect } from '@playwright/test'
+
+// Only Tauri's IPC boundary is replaced. The actual UI, decoder fallback and event handlers run.
+async function open(page, serials = ['A']) {
+  await page.addInitScript((names) => {
+    window.isTauri = true
+    const device = (serial) => ({ serial, model: 'Phone ' + serial, transport: 'usb', state: 'device' })
+    const state = (window.deviceTest = {
+      names,
+      selected: null,
+      actions: [],
+      streams: 0,
+      inbox: [],
+      cleared: [],
+      error: false,
+      notify(title, body = '提醒内容', pkg = 'app.calendar', redacted = false) {
+        const id = (this.inbox[0]?.id ?? 0) + 1
+        this.inbox.unshift({
+          id,
+          title,
+          body,
+          redacted,
+          package: pkg,
+          app: '日历',
+          serial: 'A',
+          posted_at: Date.now(),
+          received_at: Date.now(),
+        })
+      },
+    })
+    const canvas = document.createElement('canvas')
+    canvas.width = 360
+    canvas.height = 720
+    const png = new Promise((resolve) =>
+      canvas.toBlob(async (blob) => resolve(await blob.arrayBuffer())),
+    )
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: () => 1,
+      unregisterCallback: () => {},
+      async invoke(cmd, params = {}) {
+        const selected = state.selected
+        const active = selected
+          ? (state.names.find((s) => s === selected) ?? null)
+          : state.names.length === 1
+            ? state.names[0]
+            : null
+        switch (cmd) {
+          case 'status':
+            return {
+              active,
+              selected,
+              devices: state.names.map(device),
+              error: null,
+              version: 'test',
+              adb: 'adb.exe',
+              receiver: { serial: active, state: active ? 'live' : 'offline' },
+            }
+          case 'select_device':
+            state.selected = params.serial
+            return
+          case 'device_info':
+            return {
+              serial: params.serial,
+              android: '15',
+              width: 360,
+              height: 720,
+              battery: 52,
+              charging: true,
+            }
+          case 'mirror_start':
+            state.streams++
+            if (window.disconnectPreview) {
+              params.frames.onmessage(new ArrayBuffer(0))
+              return
+            }
+            throw new Error('Test WebCodecs fallback')
+          case 'mirror_stop':
+            return
+          case 'screen':
+            return png
+          case 'device_action':
+            state.actions.push(params)
+            return
+          case 'recent': {
+            if (state.error) throw new Error('test failure')
+            const q = params.query
+            const rows = state.inbox.filter(
+              (item) =>
+                (!q.serial || item.serial === q.serial) &&
+                (!q.package || q.package === item.package) &&
+                (!q.keyword || (item.body + item.title).includes(q.keyword)) &&
+                (!q.exclude_redacted || !item.redacted) &&
+                (!q.before_id || q.before_id > item.id) &&
+                (q.after_id === undefined || item.id > q.after_id),
+            )
+            if (q.after_id !== undefined) rows.reverse()
+            const items = rows.slice(0, q.limit)
+            const more = rows.length > items.length
+            return {
+              items,
+              next_cursor: state.inbox[0]?.id ?? 0,
+              next_before: more ? items.at(-1).id : null,
+              has_more: more,
+            }
+          }
+          case 'clear_notifications':
+            state.cleared.push(params.serial)
+            state.inbox = []
+            return 1
+          case 'diagnostics':
+            return { plugin_files: true, license: 'Test', database: 'test' }
+          case 'wireless_devices':
+            return ['192.168.50.2:35511']
+          case 'connect':
+            state.names = [params.address]
+            state.selected = params.address
+            return params.address
+          case 'apps':
+            return ['app.calendar', 'app.music']
+          default:
+            throw new Error('Unexpected IPC: ' + cmd)
+        }
+      },
+    }
+  }, serials)
+  await page.goto('/')
+  await expect(page.locator('#connection-label')).not.toHaveText('检查设备中')
+}
+const actions = (page) => page.evaluate(() => window.deviceTest.actions)
+
+test('a lost stream retries automatically and pause cancels further retries', async ({ page }) => {
+  await page.clock.install()
+  await page.addInitScript(() => {
+    window.disconnectPreview = true
+  })
+  await open(page)
+  await expect(page.locator('#stream-label')).toHaveText('截图模式')
+  const attempts = () => page.evaluate(() => window.deviceTest.streams)
+  expect(await attempts()).toBe(1)
+  await page.clock.fastForward(3200)
+  await expect.poll(attempts).toBe(2)
+  await page.locator('#pause').click()
+  await page.clock.fastForward(31000)
+  expect(await attempts()).toBe(2)
+  await expect(page.locator('#stream-label')).toHaveText('已暂停')
+})
+
+test('offline, wireless connection and returning to the selected device', async ({ page }) => {
+  await page.setViewportSize({ width: 880, height: 600 })
+  await open(page, [])
+  await expect(page.locator('#offline')).toBeVisible()
+  await expect(page.locator('#capture')).toBeDisabled()
+  await page.locator('#offline-connect').click()
+  await page.getByRole('button', { name: '192.168.50.2:35511' }).click()
+  await page.getByRole('button', { name: '连接', exact: true }).click()
+  await expect(page.locator('#serial')).toHaveText('192.168.50.2:35511')
+  await expect(page.locator('#stream-label')).toHaveText('截图模式')
+  await page.evaluate(() => {
+    window.deviceTest.names = ['B']
+  })
+  await page.locator('#refresh').click()
+  await expect(page.locator('#connection-label')).toHaveText('等待重连')
+  await expect(page.locator('#capture')).toBeDisabled()
+  await page.evaluate(() => {
+    window.deviceTest.names.push(window.deviceTest.selected)
+  })
+  await page.locator('#refresh').click()
+  await expect(page.locator('#model')).toHaveText('Phone 192.168.50.2:35511')
+  await expect(page.locator('#display')).toBeInViewport()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(880)
+})
+
+test('multiple devices require a choice, stale text cannot go to the next device', async ({ page }) => {
+  await open(page, ['A', 'B'])
+  await expect(page.locator('#connection-label')).toHaveText('选择设备')
+  await expect(page.locator('#type-text')).toBeDisabled()
+  await page.locator('#switch-device').click()
+  await page.locator('.choice').filter({ hasText: 'Phone A' }).click()
+  await page.locator('#type-text').click()
+  await page.locator('textarea').fill('你好，AAPhone')
+  await expect(page.getByRole('checkbox')).toBeChecked()
+  await expect(page.getByRole('checkbox')).toBeDisabled()
+  await page.evaluate(() => {
+    window.deviceTest.selected = 'B'
+  })
+  await expect(page.locator('#serial')).toHaveText('B')
+  await page.getByRole('button', { name: '写入手机' }).click()
+  await expect(page.getByRole('alert')).toContainText('目标手机已切换')
+  expect(await actions(page)).toHaveLength(0)
+})
+
+test('fallback preview maps gestures, pause, navigation, Unicode and app launch', async ({ page }) => {
+  await open(page)
+  await expect(page.locator('#stream-label')).toHaveText('截图模式')
+  const display = page.locator('#display')
+  await display.click()
+  await expect.poll(() => actions(page)).toHaveLength(1)
+  const tap = (await actions(page))[0]
+  expect(tap.serial).toBe('A')
+  expect(tap.action.op).toBe('tap')
+  expect(Math.abs(tap.action.x - 180)).toBeLessThan(3)
+  expect(Math.abs(tap.action.y - 360)).toBeLessThan(3)
+  const rect = await display.boundingBox()
+  await page.mouse.move(rect.x + 40, rect.y + rect.height * 0.7)
+  await page.mouse.down()
+  await page.mouse.move(rect.x + 40, rect.y + rect.height * 0.3)
+  await page.mouse.up()
+  await expect.poll(() => actions(page)).toHaveLength(2)
+  expect((await actions(page))[1].action.op).toBe('swipe')
+  await page.locator('#pause').click()
+  await expect(page.locator('#stream-label')).toHaveText('已暂停')
+  await page.locator('#pause').click()
+  await expect(page.locator('#stream-label')).toHaveText('截图模式')
+  await page.locator('#focus').click()
+  await expect(page.locator('.rail')).toBeHidden()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.rail')).toBeVisible()
+  await page.getByRole('button', { name: '主屏幕' }).click()
+  await page.locator('#type-text').click()
+  await page.locator('textarea').fill('中文')
+  await page.getByRole('button', { name: '写入手机' }).click()
+  await page.locator('#apps').click()
+  await page.getByRole('button', { name: 'app.calendar' }).click()
+  expect((await actions(page)).slice(2).map((a) => a.action)).toEqual([
+    { op: 'key', key: 'home' },
+    { op: 'text', text: '中文', paste: true },
+    { op: 'launch', package: 'app.calendar' },
+  ])
+})
+
+test('notification search renders literal text, recovers after errors and confirms clearing', async ({
+  page,
+}) => {
+  await open(page)
+  await page.evaluate(() => {
+    window.deviceTest.notify('会议', '<img src=x onerror=alert(1)>')
+    window.deviceTest.notify('购物')
+  })
+  await expect(page.locator('.message')).toHaveCount(2)
+  await page.locator('#search').fill('会议')
+  await expect(page.locator('.message')).toHaveCount(1)
+  await expect(page.locator('#timeline img')).toHaveCount(0)
+  await page.locator('.message').click()
+  await expect(page.locator('.detail-body')).toHaveText('<img src=x onerror=alert(1)>')
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => {
+    window.deviceTest.error = true
+  })
+  await expect(page.locator('#timeline')).toContainText('无法读取记录')
+  await page.evaluate(() => {
+    window.deviceTest.error = false
+  })
+  await expect(page.locator('.message')).toHaveCount(1)
+  await page.locator('#clear').click()
+  await expect(page.getByRole('dialog')).toContainText('设备 A')
+  await page.getByRole('button', { name: '取消' }).click()
+  expect(await page.evaluate(() => window.deviceTest.cleared)).toEqual([])
+  await page.locator('#clear').click()
+  await page.getByRole('button', { name: '确认清除' }).click()
+  expect(await page.evaluate(() => window.deviceTest.cleared)).toEqual(['A'])
+  await expect(page.locator('.message')).toHaveCount(0)
+})
+
+test('notification match ignores old, redacted and unrelated events', async ({ page }) => {
+  await open(page)
+  await page.evaluate(() => window.deviceTest.notify('会议旧消息'))
+  await page.locator('#test-filter').click()
+  await page.getByPlaceholder('标题或正文中的关键词').fill('会议')
+  await page.getByRole('button', { name: '开始测试' }).click()
+  await expect(page.locator('#dialog .callout')).toContainText('正在等待')
+  await page.evaluate(() => {
+    window.deviceTest.notify('会议敏感提醒', '', 'app.calendar', true)
+    window.deviceTest.notify('购物')
+    window.deviceTest.notify('会议新消息')
+  })
+  await expect(page.locator('#dialog .callout')).toContainText('匹配成功 · 日历 · 会议新消息')
+})

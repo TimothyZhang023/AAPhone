@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "../crates/core/assets/scrcpy-LICENSE.txt": "scrcpy-LICENSE.txt",
+      "../out/THIRD-PARTY.txt": "THIRD-PARTY.txt"
+    }
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "aaphone-dots",
+  "version": "0.1.0",
+  "description": "让 Dot 把 Android 控制与通知任务交给已连接电脑上的 AAPhone，再汇报经过验证的结果。",
+  "author": {
+    "name": "AAPhone"
+  },
+  "keywords": [
+    "android",
+    "adb",
+    "notifications",
+    "手机",
+    "通知"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "AAPhone for Dots",
+        "shortDescription": "让 Dot 调用已连接电脑上的安卓手机",
+        "longDescription": "通过已连接的 Windows 电脑委派手机任务。电脑需安装 AAPhone 本地插件。支持查询手机状态、操作界面、查看通知或在指定时间内等待新消息。",
+        "developerName": "AAPhone",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "logo": "./assets/logo.svg",
+        "composerIcon": "./assets/logo.svg",
+        "defaultPrompt": [
+          "通过 AAPhone 查看电脑当前连接了哪台手机",
+          "查看安卓手机最近三条通知，只告诉我来源和主题",
+          "等手机日历发来下一条提醒，最多等五分钟"
+        ]
+      }
+    }
+  }
+}

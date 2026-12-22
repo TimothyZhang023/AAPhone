@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.jar binary
+*.ico binary
+*.png binary
+*.apk binary
+*.exe binary
+*.bat text eol=crlf
+crates/core/assets/scrcpy-server binary

@@ -1,0 +1,12 @@
+node_modules
+.tools
+target
+dist
+out
+android
+src-tauri/gen
+package-lock.json
+plugins/**/assets
+plugins/aaphone-dots
+test-results
+playwright-report

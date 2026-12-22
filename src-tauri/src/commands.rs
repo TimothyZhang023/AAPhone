@@ -1,0 +1,269 @@
+use aaphone_core::{
+    Host,
+    adb::resolve,
+    android::{Action, Info, Node},
+    mirror::{Control, Touch, Video},
+    store::{Page, Query, now},
+};
+use anyhow::Result;
+use serde_json::{Value, json};
+use std::{io::Write, sync::Arc};
+use tauri::{
+    AppHandle, Manager, State,
+    ipc::{Channel, Response},
+};
+use tokio::{sync::Mutex, task::JoinHandle};
+
+type Reply<T> = Result<T, String>;
+fn message(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+struct Running {
+    serial: String,
+    id: u32,
+    control: Arc<Mutex<Control>>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[derive(Default)]
+pub struct MirrorSlot(Mutex<Option<Running>>);
+
+impl MirrorSlot {
+    async fn close(&self, id: Option<u32>) {
+        let mut slot = self.0.lock().await;
+        if id.is_none_or(|id| slot.as_ref().is_some_and(|v| v.id == id)) {
+            slot.take();
+        }
+    }
+
+    async fn controller(&self, serial: &str, id: Option<u32>) -> Option<Arc<Mutex<Control>>> {
+        let slot = self.0.lock().await;
+        slot.as_ref()
+            .filter(|running| {
+                !running.task.is_finished()
+                    && running.serial == serial
+                    && id.is_none_or(|id| running.id == id)
+            })
+            .map(|running| running.control.clone())
+    }
+}
+
+#[tauri::command]
+pub async fn status(host: State<'_, Host>) -> Reply<Value> {
+    let settings = host.db.settings().map_err(message)?;
+    let result = host.adb.devices().await;
+    let error = result.as_ref().err().map(message);
+    let devices = result.unwrap_or_default();
+    let serial = host.select(&devices, None).ok();
+    let receiver = host.db.link().map_err(message)?;
+    Ok(
+        json!({"devices":devices,"selected":settings.selected,"active":serial,"wireless":settings.wireless,
+        "receiver":receiver,"adb":host.adb.path(),"error":error,"version":env!("CARGO_PKG_VERSION")}),
+    )
+}
+
+#[tauri::command]
+pub async fn select_device(
+    host: State<'_, Host>,
+    mirror: State<'_, MirrorSlot>,
+    serial: Option<String>,
+) -> Reply<()> {
+    if serial.is_some() {
+        let devices = host.adb.devices().await.map_err(message)?;
+        resolve(&devices, serial.as_deref()).map_err(message)?;
+    }
+    let mut settings = host.db.settings().map_err(message)?;
+    if settings.selected != serial {
+        mirror.close(None).await;
+        settings.selected = serial;
+        host.db.save_settings(&settings).map_err(message)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn wireless_devices(host: State<'_, Host>) -> Reply<Vec<String>> {
+    host.adb.mdns().await.map_err(message)
+}
+
+#[tauri::command]
+pub async fn pair(host: State<'_, Host>, address: String, code: String) -> Reply<()> {
+    host.adb.pair(&address, &code).await.map_err(message)
+}
+
+#[tauri::command]
+pub async fn connect(
+    host: State<'_, Host>,
+    mirror: State<'_, MirrorSlot>,
+    address: String,
+    remember: bool,
+) -> Reply<String> {
+    let serial = host.adb.connect(&address).await.map_err(message)?;
+    mirror.close(None).await;
+    let mut settings = host.db.settings().map_err(message)?;
+    settings.wireless = remember.then(|| serial.clone());
+    settings.selected = Some(serial.clone());
+    host.db.save_settings(&settings).map_err(message)?;
+    Ok(serial)
+}
+
+#[tauri::command]
+pub async fn forget_wireless(host: State<'_, Host>) -> Reply<()> {
+    let mut settings = host.db.settings().map_err(message)?;
+    settings.wireless = None;
+    host.db.save_settings(&settings).map_err(message)
+}
+
+#[tauri::command]
+pub async fn device_info(host: State<'_, Host>, serial: String) -> Reply<Info> {
+    let serial = host.target(Some(&serial)).await.map_err(message)?;
+    host.adb.info(&serial).await.map_err(message)
+}
+
+#[tauri::command]
+pub async fn device_action(
+    host: State<'_, Host>,
+    mirror: State<'_, MirrorSlot>,
+    serial: String,
+    action: Action,
+) -> Reply<Value> {
+    let serial = host.target(Some(&serial)).await.map_err(message)?;
+    if let Action::Text {
+        ref text,
+        paste: true,
+    } = action
+        && let Some(ctrl) = mirror.controller(&serial, None).await
+    {
+        ctrl.lock().await.paste(text).await.map_err(message)?;
+        return Ok(json!({"serial":serial,"dispatched":true,"clipboard_replaced":true}));
+    }
+    host.adb.act(&serial, action).await.map_err(message)
+}
+
+#[tauri::command]
+pub async fn apps(host: State<'_, Host>, serial: String, system: bool) -> Reply<Vec<String>> {
+    let serial = host.target(Some(&serial)).await.map_err(message)?;
+    host.adb.apps(&serial, system, None).await.map_err(message)
+}
+
+#[tauri::command]
+pub async fn nodes(host: State<'_, Host>, serial: String) -> Reply<Vec<Node>> {
+    let serial = host.target(Some(&serial)).await.map_err(message)?;
+    host.adb.nodes(&serial).await.map_err(message)
+}
+
+#[tauri::command]
+pub async fn install_companion(host: State<'_, Host>, serial: String) -> Reply<()> {
+    let serial = host.target(Some(&serial)).await.map_err(message)?;
+    let mut apk = tempfile::Builder::new()
+        .prefix("aaphone-")
+        .suffix(".apk")
+        .tempfile()
+        .map_err(message)?;
+    apk.write_all(include_bytes!("../resources/aaphone.apk"))
+        .map_err(message)?;
+    apk.flush().map_err(message)?;
+    host.adb
+        .install_companion(&serial, apk.path())
+        .await
+        .map_err(message)
+}
+
+#[tauri::command]
+pub fn recent(host: State<'_, Host>, query: Query) -> Reply<Page> {
+    host.db.query(&query).map_err(message)
+}
+
+#[tauri::command]
+pub fn clear_notifications(host: State<'_, Host>, serial: Option<String>) -> Reply<usize> {
+    host.db.clear(serial.as_deref()).map_err(message)
+}
+
+#[tauri::command]
+pub async fn screen(host: State<'_, Host>, serial: String) -> Reply<Response> {
+    let serial = host.target(Some(&serial)).await.map_err(message)?;
+    Ok(Response::new(
+        host.adb.screenshot(&serial).await.map_err(message)?,
+    ))
+}
+
+#[tauri::command]
+pub async fn save_screen(host: State<'_, Host>, app: AppHandle, serial: String) -> Reply<String> {
+    let serial = host.target(Some(&serial)).await.map_err(message)?;
+    let png = host.adb.screenshot(&serial).await.map_err(message)?;
+    let folder = app.path().picture_dir().map_err(message)?.join("AAPhone");
+    tokio::fs::create_dir_all(&folder).await.map_err(message)?;
+    let file = folder.join(format!("AAPhone-{}.png", now()));
+    tokio::fs::write(&file, png).await.map_err(message)?;
+    Ok(file.display().to_string())
+}
+
+#[tauri::command]
+pub async fn mirror_start(
+    host: State<'_, Host>,
+    mirror: State<'_, MirrorSlot>,
+    serial: String,
+    id: u32,
+    max_size: u16,
+    frames: Channel<Response>,
+) -> Reply<()> {
+    let mut slot = mirror.0.lock().await;
+    slot.take();
+    let serial = host.target(Some(&serial)).await.map_err(message)?;
+    let (mut video, control) = Video::open(&host.adb, &serial, max_size)
+        .await
+        .map_err(message)?;
+    let task = tokio::spawn(async move {
+        while let Ok(bytes) = video.next_packet().await {
+            if frames.send(Response::new(bytes)).is_err() {
+                return;
+            }
+        }
+        let _ = frames.send(Response::new(Vec::<u8>::new()));
+    });
+    *slot = Some(Running {
+        serial,
+        id,
+        control: Arc::new(Mutex::new(control)),
+        task,
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn mirror_stop(mirror: State<'_, MirrorSlot>, id: u32) -> Reply<()> {
+    mirror.close(Some(id)).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn touch(
+    mirror: State<'_, MirrorSlot>,
+    serial: String,
+    id: u32,
+    event: Touch,
+) -> Reply<()> {
+    let Some(controller) = mirror.controller(&serial, Some(id)).await else {
+        return Err("预览会话已结束".into());
+    };
+    let mut control = controller.lock().await;
+    control.touch(event).await.map_err(message)
+}
+
+#[tauri::command]
+pub fn diagnostics(host: State<'_, Host>) -> Reply<Value> {
+    let path = host
+        .db
+        .dir
+        .join("marketplace/plugins/aaphone/bin/aaphone-mcp.exe");
+    let stored = host.db.dir.join("notifications.sqlite3");
+    let license = include_str!("../../crates/core/assets/scrcpy-LICENSE.txt");
+    Ok(json!({"database":stored,"plugin_files":path.is_file(),"license":license}))
+}

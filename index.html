@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/plugins/aaphone/assets/logo.svg" />
+    <title>AAPhone</title>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <img src="/plugins/aaphone/assets/logo.svg" width="32" height="32" alt="" /><strong
+          >AAPhone</strong
+        >
+      </div>
+      <span class="divider"></span>
+      <span id="connection" class="connection"
+        ><i class="lamp"></i><span id="connection-label">检查设备中</span></span
+      >
+      <div class="spacer"></div>
+      <button id="dots" class="btn flat"><i data-icon="Blocks"></i>Dots 接入</button>
+      <button id="devices" class="btn primary"><i data-icon="Plus"></i>连接设备</button>
+      <button id="about" class="icon-btn" title="应用信息和诊断" aria-label="应用信息和诊断">
+        <i data-icon="Settings2"></i>
+      </button>
+    </header>
+    <main class="workspace">
+      <aside class="rail">
+        <section class="summary">
+          <div class="section-row">
+            <h2>当前设备</h2>
+            <button id="refresh" class="icon-btn small" title="刷新设备" aria-label="刷新设备">
+              <i data-icon="RefreshCw"></i>
+            </button>
+          </div>
+          <button id="switch-device" class="device">
+            <span class="device-symbol"><i data-icon="Smartphone"></i></span>
+            <span class="device-copy"
+              ><strong id="model">未连接设备</strong><small id="serial">选择或连接一台手机</small></span
+            >
+            <i data-icon="ChevronsUpDown"></i>
+          </button>
+          <dl class="facts">
+            <div>
+              <dt>连接方式</dt>
+              <dd id="transport">—</dd>
+            </div>
+            <div>
+              <dt>系统版本</dt>
+              <dd id="android">—</dd>
+            </div>
+            <div>
+              <dt>分辨率</dt>
+              <dd id="resolution">—</dd>
+            </div>
+            <div>
+              <dt>手机电量</dt>
+              <dd id="battery">—</dd>
+            </div>
+          </dl>
+        </section>
+        <section class="quick">
+          <h2>快捷操作</h2>
+          <div class="grid-actions">
+            <button data-phone id="capture"><i data-icon="ScanLine"></i>截图</button>
+            <button data-phone id="type-text"><i data-icon="Keyboard"></i>输入文字</button>
+            <button data-phone id="apps"><i data-icon="LayoutGrid"></i>启动应用</button>
+            <button data-phone id="inspect"><i data-icon="ScanSearch"></i>界面元素</button>
+            <button data-phone data-op="notifications"><i data-icon="Bell"></i>通知栏</button>
+            <button data-phone data-op="settings"><i data-icon="Settings"></i>系统设置</button>
+          </div>
+          <div class="hardware">
+            <button data-phone data-key="volume_down" title="降低音量" aria-label="降低音量">
+              <i data-icon="Volume1"></i>
+            </button>
+            <button data-phone data-key="volume_up" title="提高音量" aria-label="提高音量">
+              <i data-icon="Volume2"></i>
+            </button>
+            <button data-phone data-key="wake" title="唤醒手机" aria-label="唤醒手机">
+              <i data-icon="Sun"></i>
+            </button>
+            <button data-phone data-key="power" title="电源键" aria-label="电源键">
+              <i data-icon="Power"></i>
+            </button>
+          </div>
+        </section>
+        <section class="companion">
+          <button class="companion-open" id="companion">
+            <span class="app-logo"><i data-icon="Smartphone"></i></span>
+            <span class="device-copy"
+              ><strong>手机端应用</strong><small id="companion-status">安装与权限管理</small></span
+            >
+            <i data-icon="ChevronRight"></i>
+          </button>
+        </section>
+      </aside>
+      <section class="stage">
+        <div class="stage-tools">
+          <div id="stream-state" class="stream-state">
+            <i class="lamp"></i><span id="stream-label">等待连接</span>
+          </div>
+          <div class="spacer"></div>
+          <label class="quality" title="投屏最长边">
+            <select id="quality" aria-label="投屏清晰度">
+              <option value="720">流畅 720</option>
+              <option selected value="1080">高清 1080</option>
+              <option value="1600">精细 1600</option>
+              <option value="1920">原画 1920</option></select
+            ><i data-icon="ChevronDown"></i>
+          </label>
+          <button class="icon-btn" data-phone id="pause" aria-label="暂停投屏" title="暂停投屏">
+            <i data-icon="Pause"></i>
+          </button>
+          <button class="icon-btn" id="focus" aria-label="专注模式" title="专注模式">
+            <i data-icon="Maximize"></i>
+          </button>
+        </div>
+        <div class="viewport" id="viewport">
+          <div id="phone" class="phone" hidden>
+            <canvas id="display" aria-label="手机画面，点击或拖动以操作" tabindex="0"></canvas>
+            <div class="veil" id="veil">
+              <i data-icon="LoaderCircle" class="spin"></i><span>启动投屏中</span>
+            </div>
+          </div>
+          <div id="offline" class="offline">
+            <div class="art">
+              <div class="signal"><i data-icon="Wifi"></i></div>
+              <div class="outline-phone"><i data-icon="PlugZap"></i></div>
+              <span></span>
+            </div>
+            <h1 id="empty-title">等待手机连接</h1>
+            <p id="empty-message">用数据线连接手机并开启 USB 调试。<br />已授权的手机会自动连接。</p>
+            <button class="btn primary" id="offline-connect"><i data-icon="Wifi"></i>无线连接</button>
+          </div>
+        </div>
+        <div class="stage-foot">
+          <div class="nav-keys" aria-label="安卓导航">
+            <button data-phone data-key="back" title="返回" aria-label="返回">
+              <i data-icon="Triangle" class="back"></i>
+            </button>
+            <button data-phone data-key="home" title="主屏幕" aria-label="主屏幕">
+              <i data-icon="Circle"></i>
+            </button>
+            <button data-phone data-key="recents" title="最近任务" aria-label="最近任务">
+              <i data-icon="Square"></i>
+            </button>
+          </div>
+          <button id="retry-stream" class="retry" title="重新启动投屏" data-phone>
+            <i data-icon="RotateCw"></i>重连投屏
+          </button>
+        </div>
+      </section>
+      <aside class="inbox">
+        <div class="inbox-top">
+          <div class="section-row">
+            <h2 class="inbox-title">通知中心</h2>
+            <span class="spacer"></span>
+            <button
+              class="icon-btn small"
+              id="test-filter"
+              title="匹配通知与触发任务"
+              aria-label="匹配通知与触发任务"
+            >
+              <i data-icon="Zap"></i>
+            </button>
+            <button class="icon-btn small" id="clear" aria-label="清除记录" title="清除记录">
+              <i data-icon="Trash2"></i>
+            </button>
+          </div>
+          <button class="sync" id="sync">
+            <i class="lamp"></i><span id="sync-state">等待设备</span><i data-icon="ChevronRight"></i>
+          </button>
+          <div class="search-row">
+            <label class="search"
+              ><i data-icon="Search"></i
+              ><input
+                type="search"
+                id="search"
+                maxlength="120"
+                placeholder="搜索应用或通知内容"
+                aria-label="搜索通知"
+            /></label>
+            <button class="icon-btn framed" id="filter" title="筛选通知" aria-label="筛选通知">
+              <i data-icon="ListFilter"></i>
+            </button>
+          </div>
+          <button class="filter-chip" id="reset-filter" hidden>
+            <span></span><i data-icon="X"></i>
+          </button>
+        </div>
+        <div id="timeline" class="timeline"></div>
+        <div class="inbox-footer">
+          <i data-icon="Database"></i>本机保留 7 天<span class="spacer"></span
+          ><button id="view-all">查看历史<i data-icon="ArrowUpRight"></i></button>
+        </div>
+      </aside>
+    </main>
+    <dialog id="dialog" aria-labelledby="dialog-title">
+      <div class="dialog-top">
+        <h2 id="dialog-title"></h2>
+        <button class="icon-btn" aria-label="关闭" id="close-dialog"><i data-icon="X"></i></button>
+      </div>
+      <div id="dialog-body"></div>
+      <p class="dialog-error" role="alert" id="dialog-error" hidden></p>
+      <div id="dialog-foot"></div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

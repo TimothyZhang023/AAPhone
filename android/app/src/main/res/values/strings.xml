@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="queue_status">待发送 %1$d 条  ·  %2$s</string>
+    <string name="never_synced">还没有同步记录</string>
+    <string name="last_sync">上次同步 %1$s</string>
+    <string name="source_filter">来源范围 · %1$s</string>
+    <string name="all_apps">全部应用</string>
+    <string name="app_name">AAPhone</string>
+    <string name="screen_title">通知同步</string>
+    <string name="enable_access">开启通知访问</string>
+    <string name="manage_access">管理通知访问</string>
+    <string name="send_test">发送测试通知</string>
+    <string name="sync_via_adb">通过 ADB 同步通知</string>
+    <string name="titles_only">只同步标题</string>
+    <string name="select_sources">选择来源应用</string>
+    <string name="privacy">通知只通过已授权的 ADB 连接传给电脑，本机 Codex 可以查询。程序会尝试隐藏常见验证码。建议只选择需要同步的应用。</string>
+    <string name="retention">离线最多暂存 300 条，超过 24 小时的记录在下次访问时清除。暂停同步或更改范围会清空待发队列。电脑端的历史记录需在电脑上单独清除。</string>
+    <string name="package_hint">例如 com.tencent.mm,com.android.calendar</string>
+    <string name="package_title">只同步这些包名</string>
+    <string name="package_help">用逗号或换行分隔，留空表示全部应用。AAPhone 测试通知始终允许。</string>
+    <string name="cancel">取消</string>
+    <string name="save">保存</string>
+    <string name="package_error">请填写完整应用包名</string>
+    <string name="channel_name">连接测试</string>
+    <string name="allow_test">请在系统设置中允许 AAPhone 发送测试通知</string>
+    <string name="test_title">AAPhone 连接测试</string>
+    <string name="test_sent">测试通知已发出，请在电脑端查看</string>
+    <string name="test_denied">发送测试通知需要通知权限，不影响监听其他应用</string>
+    <string name="state_unauthorized">尚未授权</string>
+    <string name="state_paused">已暂停</string>
+    <string name="state_connected">已连接电脑</string>
+    <string name="state_waiting">等待电脑连接</string>
+    <string name="status_unauthorized">允许读取系统通知后，电脑可以接收新消息。</string>
+    <string name="status_paused">手机已停止发送新消息。</string>
+    <string name="status_unbound">系统尚未绑定监听服务，请检查通知访问权限。</string>
+    <string name="status_connected">新消息会自动同步到电脑。</string>
+    <string name="status_waiting">连接 USB 或无线调试，在电脑上启动 AAPhone。</string>
+    <string name="test_body">通知同步测试 · %1$s</string>
+    <string name="manual_access">请在系统设置中找到通知访问权限并允许 AAPhone。</string>
+    <string name="bridge_error">本地通道暂时不可用，正在重试</string>
+</resources>

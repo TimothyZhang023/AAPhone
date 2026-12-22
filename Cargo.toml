@@ -1,0 +1,23 @@
+[workspace]
+members = ["crates/core", "crates/mcp", "src-tauri"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.2"
+edition = "2024"
+rust-version = "1.92"
+
+[workspace.dependencies]
+aaphone-core = { path = "crates/core" }
+anyhow = "1"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "macros", "io-util", "io-std", "fs", "sync", "process"] }
+uuid = { version = "1", features = ["v4"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true

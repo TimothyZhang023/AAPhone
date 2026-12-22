@@ -1,0 +1,20 @@
+[package]
+name = "aaphone"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+aaphone-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+tempfile = "3"
+tokio.workspace = true
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

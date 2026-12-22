@@ -1,0 +1,18 @@
+[package]
+name = "aaphone-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+dirs = "6"
+regex = "1"
+roxmltree = "0.21"
+rusqlite = { version = "0.44", features = ["bundled"] }
+schemars = { version = "1", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tempfile = "3"
+uuid.workspace = true

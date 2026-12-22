@@ -1,0 +1,139 @@
+//! Device services over the existing local ADB server. A socket lives exactly as long as its
+//! caller, even for a cancelled startup. No host port or persistent ADB forward is created.
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    env,
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::TcpStream,
+    time::timeout,
+};
+
+fn server_address(
+    spec: Option<&str>,
+    host: Option<&str>,
+    port: Option<&str>,
+) -> Result<SocketAddr> {
+    let (host, port) = match spec.filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let tcp = raw
+                .strip_prefix("tcp:")
+                .context("AAPhone 需要本机 TCP ADB 服务")?;
+            tcp.rsplit_once(':').unwrap_or(("127.0.0.1", tcp))
+        }
+        None => (host.unwrap_or("127.0.0.1"), port.unwrap_or("5037")),
+    };
+    let ip: IpAddr = match host {
+        "" | "localhost" => std::net::Ipv4Addr::LOCALHOST.into(),
+        s => s
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse()
+            .context("ADB 服务需要本机回环地址")?,
+    };
+    let port: u16 = port.parse().context("ADB 服务端口无效")?;
+    ensure!(ip.is_loopback() && port != 0, "仅支持本机 ADB 服务");
+    Ok(SocketAddr::new(ip, port))
+}
+
+// The ADB client protocol uses 4 ASCII hex length bytes followed by the request.
+// Exact reads leave the first byte of the phone protocol intact.
+async fn request(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), service: &str) -> Result<()> {
+    ensure!(
+        !service.is_empty() && service.len() <= 4096 && !service.contains('\0'),
+        "ADB 服务参数无效"
+    );
+    let command = format!("{:04x}{service}", service.len());
+    stream.write_all(command.as_bytes()).await?;
+    let mut status = [0u8; 4];
+    stream.read_exact(&mut status).await?;
+    match &status {
+        b"OKAY" => Ok(()),
+        b"FAIL" => {
+            let mut len = [0u8; 4];
+            stream.read_exact(&mut len).await?;
+            let len = usize::from_str_radix(std::str::from_utf8(&len)?, 16)?;
+            ensure!(len <= 4096, "ADB 错误信息过长");
+            let mut reason = vec![0; len];
+            stream.read_exact(&mut reason).await?;
+            bail!("ADB 服务连接失败。{}", String::from_utf8_lossy(&reason))
+        }
+        _ => bail!("ADB 服务响应无效"),
+    }
+}
+
+pub(crate) async fn open(serial: &str, name: &str) -> Result<TcpStream> {
+    let addr = server_address(
+        env::var("ADB_SERVER_SOCKET").ok().as_deref(),
+        env::var("ANDROID_ADB_SERVER_ADDRESS").ok().as_deref(),
+        env::var("ANDROID_ADB_SERVER_PORT").ok().as_deref(),
+    )?;
+    timeout(Duration::from_secs(4), async {
+        let mut stream = TcpStream::connect(addr)
+            .await
+            .context("本机 ADB 服务不可用")?;
+        stream.set_nodelay(true)?;
+        request(&mut stream, &format!("host:transport:{serial}")).await?;
+        request(&mut stream, &format!("localabstract:{name}")).await?;
+        Ok::<_, anyhow::Error>(stream)
+    })
+    .await
+    .context("连接 ADB 设备服务超时")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn local_server_only() {
+        assert_eq!(
+            server_address(None, None, None).unwrap().to_string(),
+            "127.0.0.1:5037"
+        );
+        for spec in ["tcp:localhost:5038", "tcp:5038", "tcp:[::1]:5038"] {
+            assert_eq!(server_address(Some(spec), None, None).unwrap().port(), 5038);
+        }
+        assert_eq!(
+            server_address(None, Some("127.0.0.1"), Some("5050"))
+                .unwrap()
+                .port(),
+            5050
+        );
+        for spec in [
+            "tcp:10.0.0.1:5037",
+            "tcp:0",
+            "tcp:0.0.0.0:5037",
+            "local:other",
+        ] {
+            assert!(server_address(Some(spec), None, None).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn preserves_application_bytes_and_rejects_malformed_status() -> Result<()> {
+        let (mut client, mut server) = tokio::io::duplex(256);
+        server.write_all(b"OKAYOKAY\x00h264").await?;
+        request(&mut client, "host:transport:A").await?;
+        request(&mut client, "localabstract:test").await?;
+        let expected = b"0010host:transport:A0012localabstract:test";
+        let mut received = vec![0; expected.len()];
+        server.read_exact(&mut received).await?;
+        assert_eq!(&received, expected);
+        let mut header = [0; 5];
+        client.read_exact(&mut header).await?;
+        assert_eq!(&header, b"\x00h264");
+        for reply in [
+            b"FAIL0004busy".as_slice(),
+            b"FAILffff",
+            b"FAILoops",
+            b"WHAT",
+        ] {
+            server.write_all(reply).await?;
+            assert!(request(&mut client, "host:transport:A").await.is_err());
+        }
+        Ok(())
+    }
+}
