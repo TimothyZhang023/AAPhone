@@ -1,10 +1,14 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 
 // --dots also refreshes the user's private plugin catalog. No turn or cloud task is submitted.
+const cwd = fileURLToPath(new URL('../', import.meta.url))
+const checkDots = process.argv.includes('--dots')
 const host = spawn('codex', ['app-server', '--listen', 'stdio://'], {
+  cwd,
   windowsHide: true,
   stdio: ['pipe', 'pipe', 'pipe'],
 })
@@ -15,7 +19,10 @@ const send = (msg) => host.stdin.write(JSON.stringify(msg) + '\n')
 const call = (method, params = {}) =>
   new Promise((resolve, reject) => {
     const id = ++serial
-    const timer = setTimeout(() => reject(new Error('Timeout from ' + method)), 45000)
+    const timer = setTimeout(() => {
+      pending.delete(id)
+      reject(new Error('Timeout from ' + method))
+    }, 45000)
     pending.set(id, { resolve, reject, timer })
     send({ id, method, params })
   })
@@ -61,19 +68,26 @@ try {
     capabilities: { experimentalApi: true },
   })
   send({ method: 'initialized' })
-  const cwd = process.cwd()
-  if (process.argv.includes('--dots')) {
+  if (checkDots) {
     const catalog = await call('plugin/list', {
       marketplaceKinds: ['created-by-me-remote'],
       forceRefetch: true,
     })
     const dots = catalog.marketplaces.flatMap((m) => m.plugins).find((p) => p.name === 'aaphone-dots')
     assert(dots?.installed && dots.enabled, 'AAPhone for Dots is not enabled for this account')
+    const detail = await call('plugin/read', {
+      pluginName: dots.remotePluginId,
+      remoteMarketplaceName: 'created-by-me-remote',
+    })
+    assert(
+      detail.plugin?.skills?.some((s) => s.name === 'phone-via-computer'),
+      'Missing Dots routing skill in account plugin',
+    )
     console.log('Account plugin', dots.name, dots.version, 'enabled')
   }
   const plugins = await call('plugin/read', {
     pluginName: 'aaphone',
-    marketplacePath: resolve('.agents/plugins/marketplace.json'),
+    marketplacePath: fileURLToPath(new URL('../.agents/plugins/marketplace.json', import.meta.url)),
   })
   console.log(
     'Plugin',
@@ -83,21 +97,24 @@ try {
     'servers',
     plugins.plugin?.mcpServers,
   )
-  const skills = await call('skills/list', { cwds: [cwd], forceReload: true })
-  const match = skills.data
-    .flatMap((entry) => entry.skills)
-    .filter((s) => s.name.includes('android-phone'))
-  console.log(
-    'Enabled skills',
-    match.filter((s) => s.enabled).map((s) => s.name),
-  )
-  if (process.argv.includes('--dots')) {
-    const skill = skills.data
-      .flatMap((entry) => entry.skills)
-      .find((s) => s.enabled && s.name.endsWith('phone-via-computer'))
-    assert(skill, 'Missing enabled Dots skill')
-    console.log('Account skill', skill.name)
+  // On cold startup, remote plugin metadata can arrive ahead of the local skill cache.
+  const expected = ['aaphone:android-phone']
+  if (checkDots) expected.push('aaphone-dots:phone-via-computer')
+  let missing = expected
+  for (const wait of [0, 300, 600, 1200, 2400, 4000]) {
+    if (wait) await delay(wait)
+    const result = await call('skills/list', { cwds: [cwd], forceReload: true })
+    const enabled = new Set(
+      result.data
+        .flatMap((entry) => entry.skills)
+        .filter((s) => s.enabled)
+        .map((s) => s.name),
+    )
+    missing = expected.filter((name) => !enabled.has(name))
+    if (!missing.length) break
   }
+  assert(!missing.length, 'Skills not enabled after refresh: ' + missing.join(', '))
+  console.log('Enabled skills', expected)
   const start = await call('thread/start', { cwd, ephemeral: true })
   const threadId = start.thread.id
   const { data } = await call('mcpServerStatus/list', { threadId, limit: 200 })
@@ -123,10 +140,6 @@ try {
   assert(!result.isError)
   console.log('android_devices returned', result.structuredContent?.devices?.length, 'devices')
   assert(Array.isArray(result.structuredContent?.devices))
-  assert(
-    match.some((s) => s.enabled),
-    'Skill not enabled',
-  )
   const status = await call('mcpServer/tool/call', {
     server: server.name,
     threadId,
