@@ -3,6 +3,7 @@ import {
   bitrateMenu,
   frameRate,
   linkStats,
+  minAutoMbps,
   rotationPanel,
   streamSummary,
   targetMbps,
@@ -385,9 +386,9 @@ function describeMode() {
   $('adaptive-option').hidden = adaptiveSize.disabled
   $('tools').querySelector('label[for="bitrate"]').hidden = bitrate.disabled
   bitrateMenu(bitrate, Number(quality.value), Number(fpsLimit.value), Number(bitrate.value))
-  $('mode-info').textContent = {
-    direct: '直传使用加密连接 TCP 8843。自动码率随网络调整，手动选择后保持固定。',
-    h265: '直传使用加密连接 TCP 8843。手动选择码率后保持固定。编码器可能会略微缩小画面尺寸。',
+  const hint = {
+    direct: '直传使用加密连接 TCP 8843。',
+    h265: '直传使用加密连接 TCP 8843。编码器可能会略微缩小画面尺寸。',
     rtc: {
       auto: '优先使用 UDP 8844–8847，也可走 TCP 8843。网络不通时改用同编码直传。',
       tcp: '通过 TCP 8843 连接，不使用 UDP。若浏览器无法建立连接，将改用同编码直传。',
@@ -396,6 +397,13 @@ function describeMode() {
     jpeg: '可调整分辨率。电脑逐帧转为 JPEG，不使用视频码率，最多 20 FPS。',
     still: '定时获取原始尺寸的手机截图。切换到直传模式可调整分辨率、码率和帧率。',
   }[isRtc() ? 'rtc' : mode.value]
+  $('mode-info').textContent =
+    hint +
+    (bitrate.disabled
+      ? ''
+      : bitrate.value === '0'
+        ? '自动码率最低 ' + minAutoMbps + ' Mbps，带宽不足时跳过积压帧。'
+        : '手动码率保持固定。')
 }
 describeMode()
 async function start(usePlayer = false) {
@@ -465,7 +473,9 @@ function live(id, jpeg, player) {
       changingSize =
         adaptiveSize.checked && !adaptiveSize.disabled && next !== (effectiveMbps || ceiling)
       showTarget(next)
-      if (effectiveMbps < ceiling) {
+      if (effectiveMbps === minAutoMbps && (effectiveMbps < ceiling || skipped)) {
+        messages.push('已到自动下限 ' + minAutoMbps + ' Mbps')
+      } else if (effectiveMbps < ceiling) {
         messages.push('弱网调节中，上限 ' + ceiling + ' Mbps')
       }
       if (!canvas.hidden) describeLive(canvas.width, canvas.height, player)
@@ -475,7 +485,7 @@ function live(id, jpeg, player) {
       if (hevc && encoderFps === 30) messages.push('弱网下 H.265 暂限 30 FPS')
     }
     if (skipped) messages.push('转发时已跳过 ' + skipped + ' 帧')
-    if (skipped >= 16 && !jpeg && bitrate.value !== '0') {
+    if (skipped >= 16 && !jpeg && Number(bitrate.value) > minAutoMbps) {
       messages.push('如仍卡顿，建议改用自动码率')
     }
     network.textContent = messages.join(' · ')

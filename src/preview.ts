@@ -3,6 +3,7 @@ import { ScrcpyVideoCodecId } from '@yume-chan/scrcpy'
 import { WebCodecsVideoDecoder } from '@yume-chan/scrcpy-decoder-webcodecs'
 import {
   bitrateMenu,
+  minAutoMbps,
   frameRate,
   rotationPanel,
   streamSummary,
@@ -146,8 +147,8 @@ export class Preview {
         this.still
           ? '截图模式每秒更新约一次，仅本次开启。'
           : this.codec === 'h265'
-            ? '手机硬件可能对齐画面尺寸。手动码率不随分辨率和帧率改变。'
-            : '自动码率跟随分辨率和帧率，手动选择后会固定目标。',
+            ? '手机硬件可能对齐画面尺寸。自动码率最低 ' + minAutoMbps + ' Mbps。手动码率保持固定。'
+            : '自动码率随分辨率和帧率调整，最低 ' + minAutoMbps + ' Mbps。手动码率保持固定。',
       ),
       field('手机方向', select),
       holder,

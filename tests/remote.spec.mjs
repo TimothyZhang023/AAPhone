@@ -282,6 +282,18 @@ test('resolution and bitrate stay together in settings and sync with the full-sc
   await bitrate.selectOption('0')
   await expect.poll(() => requests.streams.at(-1)).toEqual({ size: '720', fps: '60' })
   await expect(page.locator('#bitrate option:checked')).toHaveText('自动 · 4.5 Mbps')
+  await expect(page.locator('#mode-info')).toContainText('自动码率最低 4 Mbps')
+  for (const fps of ['15', '30']) {
+    await page.selectOption('#fps-limit', fps)
+    await expect.poll(() => requests.streams.at(-1)).toEqual({ size: '720', fps })
+    await expect(page.locator('#bitrate option:checked')).toHaveText('自动 · 4 Mbps')
+  }
+  await bitrate.selectOption('2')
+  await expect.poll(() => requests.streams.at(-1)).toEqual({ size: '720', fps: '30', mbps: '2' })
+  await expect(page.locator('#mode-info')).not.toContainText('自动码率最低')
+  await expect(page.locator('#bitrate option:checked')).toHaveText('2 Mbps')
+  await bitrate.selectOption('0')
+  await page.selectOption('#fps-limit', '60')
   await page.selectOption('#stream-mode', 'jpeg')
   await expect(bitrate).toBeDisabled()
   await resolution.selectOption('1080')
@@ -390,6 +402,10 @@ test('HEVC uses the selected codec and bitrate and maps the entire aligned pictu
   }
   await choose('#bitrate', '0')
   expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '30', codec: 'h265' })
+  await choose('#resolution', '720')
+  await expect(page.locator('#stream-details')).toContainText('目标 4 Mbps')
+  await choose('#bitrate', '2')
+  await expect(page.locator('#stream-details')).toContainText('目标 2 Mbps')
   expect(requests.screenshots).toBe(0)
 })
 
@@ -488,7 +504,7 @@ test('a slow decoder waits for a new keyframe on the same connection and reports
   expect(await page.evaluate(() => window.decoded)).toEqual([['key', 0]])
   sendVideo(JSON.stringify({ bitrate: 12_000_000, skipped: 0, encoderFps: 40 }))
   await expect(page.locator('#network-info')).toContainText('暂限 40 FPS')
-  sendVideo(JSON.stringify({ bitrate: 3_500_000, skipped: 9, encoderFps: 30 }))
+  sendVideo(JSON.stringify({ bitrate: 4_000_000, skipped: 9, encoderFps: 30 }))
   packet(true, 51000)
   await expect
     .poll(() => page.evaluate(() => window.decoded))
@@ -496,18 +512,19 @@ test('a slow decoder waits for a new keyframe on the same connection and reports
       ['key', 0],
       ['key', 51000],
     ])
-  await expect(page.locator('#stream-details')).toContainText('目标 3.5 Mbps')
+  await expect(page.locator('#stream-details')).toContainText('目标 4 Mbps')
+  await expect(page.locator('#network-info')).toContainText('已到自动下限 4 Mbps')
   await expect(page.locator('#network-info')).toContainText('已跳过 9 帧')
   await expect(page.locator('#network-info')).toContainText('H.265 暂限 30 FPS')
   await expect(page.locator('#network-info')).not.toContainText('40 FPS')
-  await expect(page.locator('#bitrate option:checked')).toHaveText('自动 · 3.5 Mbps')
+  await expect(page.locator('#bitrate option:checked')).toHaveText('自动 · 4 Mbps')
   await expect(page.locator('#bitrate')).toHaveValue('0')
   await expect(page.locator('#resolution')).toHaveValue('0')
   // Automatic downscaling and recovery carry a session header and keyframe
   // over this same socket. Always send touches in the last displayed extent.
   await page.click('#tools [data-close]')
   for (const [w, h, mbps] of [
-    [480, 1072, 1.5],
+    [720, 1600, 6],
     [1072, 2400, 24],
   ]) {
     sendVideo(JSON.stringify({ bitrate: mbps * 1_000_000, skipped: 9 }))
@@ -539,9 +556,9 @@ test('a slow decoder waits for a new keyframe on the same connection and reports
   await page.mouse.move(old.x + old.width * 0.5, old.y + old.height * 0.7)
   await page.mouse.down()
   await page.mouse.move(old.x + old.width * 0.5, old.y + old.height * 0.55)
-  sendVideo(JSON.stringify({ bitrate: 2_000_000, skipped: 13 }))
-  await sendFormat(480, 1072)
-  await expect(page.locator('#dimensions')).toHaveText('480 × 1072')
+  sendVideo(JSON.stringify({ bitrate: 4_000_000, skipped: 13 }))
+  await sendFormat(720, 1600)
+  await expect(page.locator('#dimensions')).toHaveText('720 × 1600')
   const { rect: next } = await assertLayout(page)
   await page.mouse.move(next.x + next.width * 0.5, next.y + next.height * 0.15)
   await page.mouse.up()

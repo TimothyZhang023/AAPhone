@@ -1,5 +1,6 @@
 //! Bound the bytes *beyond* the WebSocket writer. A successful send can mean
 //! that the kernel accepted a frame long before the browser received it.
+use aaphone_core::mirror::MIN_AUTO_BITRATE;
 use std::{collections::VecDeque, time::Duration};
 use tokio::time::Instant;
 
@@ -66,11 +67,7 @@ impl Window {
         // predictions. Leave room to drain those without another reset.
         let ms = self.transit.baseline.as_millis() as usize;
         let budget = (rate as usize / 8000 * (ms + 56)).max(48 * 1024);
-        let min = match rate {
-            ..=500_000 => 12,
-            500_001..=5_000_000 => 8,
-            _ => 6,
-        };
+        let min = if rate <= 5_000_000 { 8 } else { 6 };
         let limit = (ms.div_ceil(16) + 3).clamp(min, 16);
         // Allow a short tail of small predictions behind one I-frame.
         // Without this a narrow path repeatedly discards its first delta
@@ -186,6 +183,73 @@ impl TcpDelivery {
     }
 }
 
+// Below the encoder floor, a lossy UDP link needs time to finish each
+// picture. Pace its packets, leaving the bounded frame queue to discard
+// stale pictures before packetization. This never changes the encoder.
+#[derive(Default)]
+pub(super) struct UdpDelivery {
+    sample: Option<(Instant, u32)>,
+    healthy: u8,
+}
+
+impl UdpDelivery {
+    pub fn loss_hint(&mut self, kbps: u32, now: Instant) {
+        if (1..MIN_AUTO_BITRATE / 1000).contains(&kbps) {
+            self.healthy = 0;
+            // The first measurement after switching encoders can straddle
+            // an idle interval. Confirm a large drop in delivery speed
+            // before increasing the delay between packets.
+            let bps = (kbps * 950).max(800_000);
+            if self.sample.is_some_and(|(at, prior)| {
+                now.duration_since(at) < Duration::from_secs(2) && bps < prior * 3 / 4
+            }) {
+                return;
+            }
+            self.sample = Some((now, bps));
+        }
+    }
+
+    pub fn report(&mut self, loss: f32, rtt: Option<Duration>, now: Instant) {
+        if loss < 0.01 && rtt.is_some_and(|d| d <= Duration::from_millis(40)) {
+            self.healthy = self.healthy.saturating_add(1);
+            if self.healthy >= 4
+                && self
+                    .sample
+                    .is_some_and(|(t, _)| now.duration_since(t) >= Duration::from_secs(2))
+            {
+                self.sample = None;
+            }
+            return;
+        }
+        self.healthy = 0;
+        // Browser byte counters are more reliable than inferring goodput
+        // from loss alone. Use RTCP only in the absence of a recent hint.
+        if loss > 0.12
+            && self
+                .sample
+                .is_none_or(|(t, _)| now.duration_since(t) >= Duration::from_secs(3))
+        {
+            self.loss_hint(
+                (MIN_AUTO_BITRATE as f32 * (1.0 - loss.min(0.8)) / 1000.0) as u32,
+                now,
+            );
+        }
+    }
+
+    pub fn pacing(&self, target: u32, now: Instant) -> Option<u32> {
+        if target != MIN_AUTO_BITRATE {
+            return None;
+        }
+        let (at, bps) = self.sample?;
+        // A single burst must not permanently limit a recovered path.
+        let seconds = now.saturating_duration_since(at).as_secs();
+        if seconds >= 10 {
+            return None;
+        }
+        Some((bps + seconds.saturating_sub(3) as u32 * 600_000).min(target))
+    }
+}
+
 pub(super) struct Sample {
     delay: Duration,
     full: bool,
@@ -214,7 +278,9 @@ pub(super) struct AutoRate {
 }
 
 impl AutoRate {
-    pub fn new(ceiling: u32, floor: u32, now: Instant) -> Self {
+    pub fn new(ceiling: u32, automatic: bool, now: Instant) -> Self {
+        let floor = if automatic { MIN_AUTO_BITRATE } else { ceiling };
+        let ceiling = ceiling.max(floor);
         Self {
             ceiling,
             current: ceiling,
@@ -288,7 +354,7 @@ impl AutoRate {
                 .rtcp_pressure
                 .replace(now)
                 .is_some_and(|t| now.duration_since(t) <= Duration::from_secs(2));
-            if !confirmed && loss < 0.85 && self.current > 3_500_000 {
+            if !confirmed && loss < 0.85 && self.current > self.floor {
                 return None;
             }
             let budget = (self.current as f32 * (1.0 - loss) * 0.75) as u32;
@@ -434,7 +500,7 @@ impl AutoRate {
     }
 
     pub fn switched(&mut self, rate: u32, now: Instant) {
-        self.current = rate;
+        self.current = rate.clamp(self.floor, self.ceiling);
         self.clear_samples();
         self.last_slow = now;
         self.cooldown = now + Duration::from_secs(3);
@@ -446,6 +512,47 @@ mod tests {
     use super::*;
 
     const RATE: u32 = 24_000_000;
+
+    #[test]
+    fn udp_pacing_at_the_floor_expires_and_never_changes_the_target() {
+        let start = Instant::now();
+        let mut udp = UdpDelivery::default();
+        let t = |s| start + Duration::from_secs(s);
+        for hint in [0, 4000, u32::MAX] {
+            udp.loss_hint(hint, start);
+        }
+        assert_eq!(udp.pacing(4_000_000, start), None);
+        udp.loss_hint(2400, start);
+        udp.report(0.99, None, t(1));
+        udp.loss_hint(1100, t(1));
+        assert_eq!(udp.pacing(RATE, t(1)), None);
+        assert_eq!(udp.pacing(4_000_000, t(2)), Some(2_280_000));
+        assert_eq!(udp.pacing(4_000_000, t(5)), Some(3_480_000));
+        assert_eq!(udp.pacing(4_000_000, t(10)), None);
+        udp.report(0.5, None, t(11));
+        assert_eq!(udp.pacing(4_000_000, t(11)), Some(1_900_000));
+    }
+
+    #[test]
+    fn udp_needs_sustained_healthy_reports_to_release_pacing_early() {
+        let start = Instant::now();
+        let mut udp = UdpDelivery::default();
+        let fast = Some(Duration::from_millis(12));
+        udp.loss_hint(2300, start);
+        udp.loss_hint(1000, start + Duration::from_secs(2));
+        let t = start + Duration::from_secs(5);
+        for _ in 0..3 {
+            udp.report(0.0, fast, t);
+        }
+        assert_eq!(udp.pacing(4_000_000, t), Some(950_000));
+        udp.report(0.04, fast, t);
+        for _ in 0..3 {
+            udp.report(0.0, fast, t);
+        }
+        assert!(udp.pacing(4_000_000, t).is_some());
+        udp.report(0.0, fast, t);
+        assert!(udp.pacing(4_000_000, t).is_none());
+    }
 
     #[test]
     fn tcp_uses_progress_and_queued_bytes_instead_of_low_bitrate_alone() {
@@ -493,7 +600,7 @@ mod tests {
                 None
             );
         }
-        let mut auto = AutoRate::new(RATE, 500_000, start);
+        let mut auto = AutoRate::new(RATE, true, start);
         assert!(auto.active(Some(t(1000))));
         assert_eq!(auto.observe(sample(600), t(1200)), None);
         assert!(auto.pressure.is_none());
@@ -502,7 +609,7 @@ mod tests {
     #[test]
     fn idle_breaks_partial_congestion_and_recovery_samples_on_both_transports() {
         let start = Instant::now();
-        let mut rate = AutoRate::new(RATE, 500_000, start);
+        let mut rate = AutoRate::new(RATE, true, start);
         let late = Some(Duration::from_millis(160));
         assert!(rate.active(Some(start)));
         assert_eq!(
@@ -521,7 +628,7 @@ mod tests {
         assert!(!rate.active(None));
         assert_eq!(rate.current(), RATE);
         assert!(rate.pressure.is_none() && rate.rtcp_pressure.is_none());
-        rate.switched(1_500_000, next);
+        rate.switched(4_000_000, next);
         let later = next + Duration::from_secs(6);
         assert!(rate.active(Some(later)));
         for _ in 0..59 {
@@ -536,26 +643,26 @@ mod tests {
             rate.observe(sample(14), later + Duration::from_millis(9020)),
             None
         );
-        assert_eq!(rate.current(), 1_500_000);
+        assert_eq!(rate.current(), 4_000_000);
     }
 
     #[test]
     fn rtcp_reacts_to_loss_and_only_recovers_on_healthy_feedback() {
         let start = Instant::now();
-        let mut rate = AutoRate::new(RATE, 1_000_000, start);
+        let mut rate = AutoRate::new(RATE, true, start);
         let quick = Some(Duration::from_millis(12));
         let queued = Some(Duration::from_millis(175));
-        let manual = &mut AutoRate::new(RATE, RATE, start);
+        let manual = &mut AutoRate::new(RATE, false, start);
         assert_eq!(manual.observe_rtcp(queued, 0.94, start), None);
         assert_eq!(manual.receiver_limit(3300, start), None);
-        assert_eq!(rate.receiver_limit(3300, start), Some(1_500_000));
+        assert_eq!(rate.receiver_limit(3300, start), Some(4_000_000));
         for invalid in [0, 25000, u32::MAX] {
             assert_eq!(rate.receiver_limit(invalid, start), None);
         }
         assert_eq!(rate.observe_rtcp(queued, 0.0, start), None);
         assert_eq!(rate.observe_rtcp(quick, 0.01, start), None);
-        assert_eq!(rate.observe_rtcp(queued, 0.91, start), Some(1_500_000));
-        rate.switched(1_500_000, start);
+        assert_eq!(rate.observe_rtcp(queued, 0.91, start), Some(4_000_000));
+        rate.switched(4_000_000, start);
         assert_eq!(
             rate.observe_rtcp(queued, 0.8, start + Duration::from_secs(2)),
             None
@@ -564,7 +671,8 @@ mod tests {
         for _ in 0..15 {
             assert_eq!(rate.observe_rtcp(queued, 0.0, stable), None);
         }
-        assert_eq!(rate.observe_rtcp(queued, 0.08, stable), Some(1_000_000));
+        assert_eq!(rate.observe_rtcp(queued, 0.08, stable), None);
+        assert_eq!(rate.current(), 4_000_000);
         for _ in 0..5 {
             assert_eq!(
                 rate.observe_rtcp(quick, 0.0, stable + Duration::from_secs(6)),
@@ -573,21 +681,21 @@ mod tests {
         }
         assert_eq!(
             rate.observe_rtcp(quick, 0.0, stable + Duration::from_secs(6)),
-            Some(6_000_000)
+            Some(16_000_000)
         );
-        let mut adaptive = AutoRate::new(RATE, 500_000, start);
-        assert_eq!(adaptive.observe_rtcp(None, 1.0, start), Some(500_000));
+        let mut adaptive = AutoRate::new(RATE, true, start);
+        assert_eq!(adaptive.observe_rtcp(None, 1.0, start), Some(4_000_000));
     }
 
     #[test]
     fn partial_rtcp_windows_and_stale_hints_do_not_pin_the_wrong_rate() {
         let start = Instant::now();
-        let mut rate = AutoRate::new(RATE, 500_000, start);
+        let mut rate = AutoRate::new(RATE, true, start);
         let queued = Some(Duration::from_millis(200));
         assert_eq!(rate.observe_rtcp(queued, 0.65, start), None);
         assert_eq!(
             rate.receiver_limit(3350, start + Duration::from_millis(90)),
-            Some(1_500_000)
+            Some(4_000_000)
         );
         rate.switched(6_000_000, start);
         assert_eq!(
@@ -600,13 +708,13 @@ mod tests {
         );
         assert_eq!(
             rate.receiver_limit(3300, start + Duration::from_millis(1400)),
-            Some(1_500_000)
+            Some(4_000_000)
         );
         let t = start + Duration::from_secs(4);
         assert_eq!(rate.observe_rtcp(queued, 0.4, t), None);
         assert_eq!(
             rate.observe_rtcp(queued, 0.4, t + Duration::from_millis(200)),
-            Some(2_500_000)
+            Some(4_000_000)
         );
     }
 
@@ -673,7 +781,7 @@ mod tests {
     #[test]
     fn separate_bursts_do_not_compound_and_severe_pressure_backs_off_immediately() {
         let start = Instant::now();
-        let mut auto = AutoRate::new(RATE, 1_000_000, start);
+        let mut auto = AutoRate::new(RATE, true, start);
         for i in 0..4 {
             let t = start + Duration::from_secs(i);
             assert_eq!(auto.observe(sample(135), t), None);
@@ -690,45 +798,45 @@ mod tests {
             bytes: 80_000,
         };
         let t = start + Duration::from_secs(5);
-        assert_eq!(auto.observe(slow, t), Some(2_000_000));
-        auto.switched(2_000_000, t);
+        assert_eq!(auto.observe(slow, t), Some(4_000_000));
+        auto.switched(4_000_000, t);
         let good = t + Duration::from_secs(6);
         for _ in 0..59 {
             assert_eq!(auto.observe(sample(10), good), None);
         }
-        assert_eq!(auto.observe(sample(10), good), Some(8_000_000));
+        assert_eq!(auto.observe(sample(10), good), Some(16_000_000));
     }
 
     #[test]
     fn one_burst_at_target_throughput_gets_time_to_drain_but_cannot_stall_forever() {
         let start = Instant::now();
-        let mut rate = AutoRate::new(RATE, 1_000_000, start);
-        rate.switched(2_000_000, start);
+        let mut rate = AutoRate::new(RATE, true, start);
+        rate.switched(6_000_000, start);
         let t = start + Duration::from_secs(5);
         let ack = |bytes| Sample {
             bytes,
             ..sample(225)
         };
-        assert_eq!(rate.observe(ack(78_000), t), None);
+        assert_eq!(rate.observe(ack(234_000), t), None);
         assert_eq!(
-            rate.observe(ack(14_000), t + Duration::from_millis(95)),
+            rate.observe(ack(48_000), t + Duration::from_millis(95)),
             None
         );
         assert_eq!(
-            rate.observe(ack(33_000), t + Duration::from_millis(210)),
+            rate.observe(ack(99_000), t + Duration::from_millis(210)),
             None
         );
         assert_eq!(
-            rate.observe(ack(25_000), t + Duration::from_millis(280)),
-            Some(1_000_000)
+            rate.observe(ack(75_000), t + Duration::from_millis(280)),
+            Some(4_000_000)
         );
     }
 
     #[test]
     fn drained_keyframe_does_not_trigger_another_cut_on_a_vpn() {
         let start = Instant::now();
-        let mut rate = AutoRate::new(RATE, 1_000_000, start);
-        rate.switched(2_000_000, start);
+        let mut rate = AutoRate::new(RATE, true, start);
+        rate.switched(6_000_000, start);
         let t = start + Duration::from_secs(4);
         // Milliseconds since the first ACK, transit time, bytes and window
         // pressure from a 4.8 Mbps replay with an isolated large frame.
@@ -758,14 +866,14 @@ mod tests {
         assert_eq!(rate.observe(slow(), t + Duration::from_millis(180)), None);
         assert_eq!(
             rate.observe(slow(), t + Duration::from_millis(290)),
-            Some(1_000_000)
+            Some(4_000_000)
         );
     }
 
     #[test]
     fn propagation_is_not_queueing_and_fast_small_frames_do_not_prove_bandwidth() {
         let start = Instant::now();
-        let mut auto = AutoRate::new(RATE, 1_000_000, start);
+        let mut auto = AutoRate::new(RATE, true, start);
         let mut window = Window::new(false);
         for i in 0..60 {
             let t = start + Duration::from_millis(i * 16);
@@ -782,7 +890,7 @@ mod tests {
         window.acknowledge(69, start + Duration::from_millis(2008), RATE);
         assert!(window.transit.baseline.is_zero());
 
-        auto.switched(1_000_000, start);
+        auto.switched(4_000_000, start);
         let t = start + Duration::from_secs(6);
         for _ in 0..120 {
             let tiny = Sample {
@@ -801,38 +909,57 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(auto.observe(sample(10), t), None);
         }
-        assert_eq!(auto.observe(sample(10), t), Some(4_000_000));
+        assert_eq!(auto.observe(sample(10), t), Some(16_000_000));
     }
 
     #[test]
-    fn only_explicit_size_adaptation_may_use_the_lowest_rate() {
+    fn congestion_at_four_never_requests_another_cut_or_a_redundant_restart() {
         let start = Instant::now();
-        for floor in [1_000_000, 500_000] {
-            let mut auto = AutoRate::new(RATE, floor, start);
-            let stalled = || Sample {
-                full: true,
-                delay: Duration::from_millis(600),
-                bytes: 32 * 1024,
-            };
+        let stalled = || Sample {
+            full: true,
+            delay: Duration::from_millis(600),
+            bytes: 32 * 1024,
+        };
+        for ceiling in [4_500_000, 6_000_000, RATE] {
+            let mut auto = AutoRate::new(ceiling, true, start);
             let t = start + Duration::from_secs(1);
-            assert_eq!(auto.observe(stalled(), t), Some(floor));
-            auto.switched(floor, t);
-            assert_eq!(auto.observe(stalled(), t + Duration::from_secs(4)), None);
-            assert_eq!(auto.current(), floor);
+            assert_eq!(auto.observe(stalled(), t), Some(4_000_000));
+            auto.switched(4_000_000, t);
+            for n in 1..=10 {
+                let now = t + Duration::from_secs(n * 4);
+                assert_eq!(auto.observe(stalled(), now), None);
+                assert_eq!(auto.receiver_limit(500, now), None);
+                assert_eq!(auto.observe_rtcp(None, 1.0, now), None);
+                assert_eq!(auto.current(), 4_000_000);
+            }
         }
-        let mut low = Window::new(false);
-        for _ in 0..12 {
-            assert!(!low.full(500_000));
-            low.push(2500, start, false);
+        // Credit stays bounded when the rate cannot fall any farther.
+        let mut window = Window::new(false);
+        for _ in 0..8 {
+            assert!(!window.full(4_000_000));
+            window.push(2500, start, false);
         }
-        assert!(low.full(500_000));
+        assert!(window.full(4_000_000));
+    }
+
+    #[test]
+    fn fixed_targets_and_the_lowest_automatic_preset_keep_their_rate() {
+        let start = Instant::now();
+        for (target, automatic) in [(4_000_000, true), (2_000_000, false), (8_000_000, false)] {
+            let mut rate = AutoRate::new(target, automatic, start);
+            assert!(!rate.active(Some(start)));
+            assert_eq!(rate.observe_rtcp(None, 1.0, start), None);
+            assert_eq!(rate.receiver_limit(300, start), None);
+            assert_eq!(rate.observe(sample(600), start), None);
+            assert_eq!(rate.current(), target);
+        }
     }
 
     #[test]
     fn adaptation_requires_sustained_pressure_and_recovers_in_steps() {
         let start = Instant::now();
-        let mut auto = AutoRate::new(RATE, 1_000_000, start);
-        let mut manual = AutoRate::new(RATE, RATE, start);
+        let mut auto = AutoRate::new(RATE, true, start);
+        let mut manual = AutoRate::new(RATE, false, start);
         for ms in [0, 20, 40, 50] {
             assert_eq!(
                 auto.observe(sample(240), start + Duration::from_millis(ms)),
@@ -849,7 +976,7 @@ mod tests {
         assert_eq!(auto.observe(sample(240), bad), None);
         let t = bad + Duration::from_millis(500);
         let reduced = auto.observe(sample(240), t).unwrap();
-        assert_eq!(reduced, 3_000_000);
+        assert_eq!(reduced, 4_000_000);
         auto.switched(reduced, t);
         assert_eq!(
             auto.observe(sample(220), t + Duration::from_millis(800)),
@@ -860,7 +987,7 @@ mod tests {
         for _ in 0..89 {
             assert_eq!(auto.observe(sample(50), good), None);
         }
-        assert_eq!(auto.observe(sample(50), good), Some(6_000_000));
+        assert_eq!(auto.observe(sample(50), good), Some(8_000_000));
         assert_eq!(manual.current(), RATE);
     }
 }

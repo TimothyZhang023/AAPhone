@@ -1,3 +1,4 @@
+export const minAutoMbps: number
 export function targetMbps(size: number, fps: number, mbps?: number): number
 export function streamSummary(
   codec: 'h264' | 'h265',

@@ -199,7 +199,7 @@ test('hvc1 fragments carry encoded samples unchanged without duplicate parameter
   assert.throws(() => configuration(csd, 'h264'))
   assert.throws(() => configuration(params, 'vp9'))
 })
-test('manual bandwidth targets stay fixed across size and FPS changes', () => {
+test('automatic targets start at 4 Mbps or higher while explicit targets stay fixed', () => {
   for (const [size, base] of [
     [0, 16],
     [1920, 12],
@@ -208,7 +208,8 @@ test('manual bandwidth targets stay fixed across size and FPS changes', () => {
     [720, 3],
   ]) {
     for (const fps of [15, 30, 60]) {
-      assert.equal(targetMbps(size, fps), base * (fps === 60 ? 1.5 : 1))
+      assert.equal(targetMbps(size, fps), Math.max(4, base * (fps === 60 ? 1.5 : 1)))
+      assert.equal(targetMbps(size, fps, 2), 2)
       assert.equal(targetMbps(size, fps, 8), 8)
     }
   }

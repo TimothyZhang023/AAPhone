@@ -125,11 +125,17 @@ struct Pacer {
 }
 
 impl Pacer {
-    fn begin(&mut self, rate: u32, now: Instant) {
+    fn begin(&mut self, rate: u32, pace: Option<u32>, now: Instant) {
+        if let Some(bps) = pace {
+            // Keep the short tail of the previous packet batch across
+            // frames. Bound the time spent on any one large keyframe.
+            self.bps = u64::from(bps);
+            self.deadline = Some(now + Duration::from_millis(500));
+            return;
+        }
         // Allow headroom for RTP overhead, retransmits and VBR overshoot.
         self.bps = match rate {
-            ..=500_000 => 1_100_000,
-            500_001..=3_500_000 => (u64::from(rate) * 11 / 5).max(3_300_000),
+            ..=3_500_000 => (u64::from(rate) * 11 / 5).max(3_300_000),
             _ => u64::from(rate) * 4,
         };
         // A drained frame cannot borrow the next frame's time budget.
@@ -499,7 +505,7 @@ impl Link {
 
     pub async fn run(
         mut self,
-        mut frames: mpsc::Receiver<(Frame, u32)>,
+        mut frames: mpsc::Receiver<(Frame, u32, Option<u32>)>,
         tx: mpsc::Sender<Feedback>,
     ) -> Result<()> {
         let mut buf = [0; 2048];
@@ -509,8 +515,8 @@ impl Link {
                 result = self.read(&mut buf) => result?,
                 _ = sleep_until(wake.into()) => self.rtc.handle_input(Input::Timeout(Instant::now()))?,
                 frame = frames.recv() => {
-                    let Some((frame, rate)) = frame else {return Ok(())};
-                    self.pacer.begin(rate, Instant::now());
+                    let Some((frame, rate, pace)) = frame else {return Ok(())};
+                    self.pacer.begin(rate, pace, Instant::now());
                     self.write(frame)?;
                 }
             }
@@ -594,11 +600,30 @@ mod tests {
     }
 
     #[test]
+    fn constrained_udp_accounts_for_packets_across_frames_and_bounds_each_burst() {
+        let start = Instant::now();
+        let mut pacer = Pacer::default();
+        let end = start + Duration::from_millis(500);
+        pacer.begin(4_000_000, Some(2_000_000), start);
+        for _ in 0..4 {
+            assert!(pacer.send_at(1000, start).is_none());
+        }
+        pacer.begin(4_000_000, Some(2_000_000), start);
+        for _ in 0..200 {
+            let at = pacer.send_at(1000, start).unwrap();
+            assert!(at > start && at <= end);
+        }
+        assert!(pacer.send_at(1000, end).is_none());
+        pacer.begin(4_000_000, None, end);
+        assert!(pacer.send_at(1000, end).is_none());
+    }
+
+    #[test]
     fn pacing_limits_bursts_without_delaying_handshake_or_later_frames() {
         let start = Instant::now();
         let mut pacer = Pacer::default();
         assert!(pacer.send_at(1200, start).is_none());
-        pacer.begin(1_500_000, start);
+        pacer.begin(1_500_000, None, start);
         assert!(pacer.send_at(1200, start).is_none());
         let deadline = start + Duration::from_millis(160);
         let mut paced = 0;
@@ -610,7 +635,7 @@ mod tests {
         }
         assert!(paced > 100);
         assert!(pacer.send_at(1200, deadline).is_none());
-        pacer.begin(24_000_000, deadline);
+        pacer.begin(24_000_000, None, deadline);
         for _ in 0..30 {
             assert!(pacer.send_at(1200, deadline).is_none());
         }

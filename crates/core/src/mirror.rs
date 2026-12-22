@@ -125,6 +125,10 @@ struct Session {
     child: Child,
 }
 
+/// Lower bound on automatic encoder targets, independent of optional resizing.
+/// Measured throughput and explicit manual targets may be lower.
+pub const MIN_AUTO_BITRATE: u32 = 4_000_000;
+
 // Zero is scrcpy's native-resolution mode, independent of device orientation.
 pub fn valid_size(size: u16) -> bool {
     matches!(size, 0 | 720 | 1080 | 1600 | 1920)
@@ -210,7 +214,8 @@ impl VideoOptions {
                 1080 => 6_000_000,
                 _ => 3_000_000,
             };
-            if fps == 60 { base * 3 / 2 } else { base }
+            let target = if fps == 60 { base * 3 / 2 } else { base };
+            target.max(MIN_AUTO_BITRATE)
         };
         Ok(VideoConfig {
             codec: self.codec,
@@ -258,22 +263,18 @@ impl VideoConfig {
         self
     }
 
-    pub fn bandwidth_floor(scale: bool) -> u32 {
-        // Only a viewer who accepted a smaller picture can fall below
-        // the lowest manual preset. Keep the full-size image legible.
-        if scale { 500_000 } else { 1_000_000 }
-    }
-
-    /// Cap automatic streams without changing the selected codec or FPS.
-    /// Only a viewer who explicitly opted in may get a smaller picture.
+    /// Only auto streams can downshift. Keep any explicitly chosen low
+    /// bitrate intact when the pool re-evaluates a concurrent encoder.
     pub fn for_bandwidth(self, bits_per_second: u32, scale: bool) -> Self {
-        let bitrate = bits_per_second.clamp(Self::bandwidth_floor(scale), self.bitrate);
+        let bitrate = bits_per_second.max(MIN_AUTO_BITRATE).min(self.bitrate);
         let mut size = self.size;
         if scale && bitrate < self.bitrate {
+            // At the floor the two smaller resizable presets can still
+            // opt into one step down. Further pressure only skips frames.
             let limit = match bitrate {
-                ..=1_000_000 => 720,
-                1_000_001..=3_500_000 => 1080,
-                3_500_001..=7_000_000 => 1600,
+                MIN_AUTO_BITRATE if size == 1080 => 720,
+                MIN_AUTO_BITRATE if size == 1600 => 1080,
+                ..=7_000_000 => 1600,
                 7_000_001..=12_000_000 => 1920,
                 _ => 0,
             };
@@ -802,7 +803,7 @@ mod tests {
                 let avc = options.resolve(false).unwrap();
                 assert_eq!(
                     avc.bitrate,
-                    mbps * if fps == 60 { 1_500_000 } else { 1_000_000 }
+                    (mbps * if fps == 60 { 1_500_000 } else { 1_000_000 }).max(4_000_000)
                 );
                 let hevc = VideoOptions {
                     codec: VideoCodec::H265,
@@ -811,6 +812,7 @@ mod tests {
                 .resolve(false)
                 .unwrap();
                 assert_ne!(avc, hevc);
+                assert_eq!(hevc.bitrate, avc.bitrate);
                 assert!(hevc.arguments().starts_with("video_codec=h265 "));
                 let fixed = VideoOptions {
                     mbps: 8,
@@ -847,16 +849,7 @@ mod tests {
         assert_ne!(baseline, VideoOptions::avc(0, 60).resolve(false).unwrap());
         let jpeg = auto.resolve(true).unwrap();
         assert_eq!(base.for_bandwidth(u32::MAX, false), base);
-        assert_eq!(base.for_bandwidth(0, false).bitrate(), 1_000_000);
-        assert_eq!(base.for_bandwidth(1_500_000, false).bitrate(), 1_500_000);
-        assert_eq!(base.for_bandwidth(2_000_000, false).fps, base.fps);
-        assert_eq!(base.for_bandwidth(2_000_000, false).size, base.size);
-        assert_eq!(base.for_bandwidth(2_000_000, false).codec, base.codec);
         assert_eq!(base.for_bandwidth(base.bitrate(), false), base);
-        assert_eq!(base.for_bandwidth(0, true).bitrate(), 500_000);
-        assert_eq!(base.for_bandwidth(500_000, true).size, 720);
-        assert_eq!(base.for_bandwidth(1_000_000, true).size, 720);
-        assert_eq!(base.for_bandwidth(2_000_000, true).size, 1080);
         assert_eq!(base.for_bandwidth(4_000_000, true).size, 1600);
         assert_eq!(base.for_bandwidth(8_000_000, true).size, 1920);
         assert_eq!(base.for_bandwidth(base.bitrate(), true), base);
@@ -886,6 +879,45 @@ mod tests {
     }
 
     #[test]
+    fn every_auto_preset_stops_at_four_even_with_resizing() {
+        for codec in [VideoCodec::H264, VideoCodec::H265] {
+            for (size, scaled_size) in [
+                (0, 1600),
+                (1920, 1600),
+                (1600, 1080),
+                (1080, 720),
+                (720, 720),
+            ] {
+                for fps in [15, 30, 60] {
+                    let options = VideoOptions {
+                        size,
+                        fps,
+                        codec,
+                        mbps: 0,
+                    };
+                    let base = options.resolve(false).unwrap();
+                    for scale in [false, true] {
+                        let floor = base.for_bandwidth(4_000_000, scale);
+                        assert_eq!(floor.bitrate(), 4_000_000);
+                        assert_eq!(floor.size, if scale { scaled_size } else { size });
+                        assert_eq!(floor.codec, codec);
+                        assert!(floor.arguments().contains("video_bit_rate=4000000 "));
+                        for hint in [0, 500_000, 1_000_000, 3_999_999] {
+                            assert_eq!(base.for_bandwidth(hint, scale), floor);
+                            assert_eq!(floor.for_bandwidth(hint, scale), floor);
+                        }
+                        for mbps in [1, 2, 3, 4] {
+                            let manual = VideoOptions { mbps, ..options }.resolve(false).unwrap();
+                            assert_eq!(manual.for_bandwidth(0, scale), manual);
+                            assert_eq!(manual.bitrate(), u32::from(mbps) * 1_000_000);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn weak_hevc_avoids_full_rate_bursts_without_changing_manual_settings() {
         let options = VideoOptions {
             codec: VideoCodec::H265,
@@ -903,7 +935,13 @@ mod tests {
             requested.for_bandwidth(requested.bitrate(), false),
             requested
         );
-        let smaller = requested.for_bandwidth(2_000_000, true);
+        let smaller = VideoOptions {
+            size: 1600,
+            ..options
+        }
+        .resolve(false)
+        .unwrap()
+        .for_bandwidth(4_000_000, true);
         assert_eq!((smaller.size, smaller.fps), (1080, 60));
         let fixed = VideoOptions { mbps: 2, ..options }.resolve(false).unwrap();
         assert_eq!(fixed.for_bandwidth(2_000_000, false).fps, 60);

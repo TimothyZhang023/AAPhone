@@ -1,11 +1,11 @@
 use super::{
     Service,
     access::Grant,
-    flow::{AutoRate, TcpDelivery, Window},
+    flow::{AutoRate, TcpDelivery, UdpDelivery, Window},
     rtc,
 };
 use crate::capture::{Controller, Feed, Frame};
-use aaphone_core::mirror::{StreamInput, Touch, TouchAction, VideoConfig};
+use aaphone_core::mirror::{MIN_AUTO_BITRATE, StreamInput, Touch, TouchAction, VideoConfig};
 use anyhow::Result;
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt, future::BoxFuture};
@@ -281,13 +281,13 @@ pub(super) async fn session(
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut window = Window::new(config.jpeg());
         let mut tcp = None::<TcpDelivery>;
+        let mut udp = None::<UdpDelivery>;
         let scaled = adaptation == Adaptation::BitrateAndSize;
-        let floor = if adaptation == Adaptation::Fixed {
-            config.bitrate()
-        } else {
-            VideoConfig::bandwidth_floor(scaled)
-        };
-        let mut bitrate = AutoRate::new(config.bitrate(), floor, Instant::now());
+        let mut bitrate = AutoRate::new(
+            config.bitrate(),
+            adaptation != Adaptation::Fixed,
+            Instant::now(),
+        );
         let mut switching: Option<Switch<'_>> = None;
         let mut skipped = 0;
         let mut reported = (bitrate.current(), 0, config.fps());
@@ -323,6 +323,8 @@ pub(super) async fn session(
                         }
                         Some(Feedback::Path(transport)) => {
                             tcp = (transport == "tcp").then(TcpDelivery::default);
+                            udp = (transport == "udp" && adaptation != Adaptation::Fixed)
+                                .then(UdpDelivery::default);
                             video.set_tcp(tcp.is_some());
                             let status = serde_json::json!({ "transport": transport });
                             let send = output.send(Message::Text(status.to_string().into()));
@@ -337,11 +339,22 @@ pub(super) async fn session(
                         Some(Feedback::Received(total, at)) => tcp.as_mut()
                             .and_then(|delivery| delivery.received(total, at, bitrate.current(), since.filter(|_|active)))
                             .and_then(|kbps| bitrate.receiver_limit(kbps, at)),
-                        Some(Feedback::Report { rtt, loss }) if active =>
-                            bitrate.observe_rtcp(rtt, loss, Instant::now()),
-                        Some(Feedback::ReceiverLoss(kbps)) if active =>
-                            bitrate.receiver_limit(kbps, Instant::now()),
-                        Some(Feedback::Report {..} | Feedback::ReceiverLoss(_)) => None,
+                        Some(Feedback::Report { rtt, loss }) => {
+                            let now = Instant::now();
+                            if let Some(udp) = &mut udp
+                                && since.is_some() && bitrate.current() == MIN_AUTO_BITRATE
+                            {
+                                udp.report(loss, rtt, now);
+                            }
+                            active.then(|| bitrate.observe_rtcp(rtt, loss, now)).flatten()
+                        }
+                        Some(Feedback::ReceiverLoss(kbps)) => {
+                            let now = Instant::now();
+                            if let Some(udp) = &mut udp && since.is_some() {
+                                udp.loss_hint(kbps, now);
+                            }
+                            active.then(|| bitrate.receiver_limit(kbps, now)).flatten()
+                        }
                         None => break,
                     };
                     if let Some(rate) = target
@@ -425,8 +438,11 @@ pub(super) async fn session(
                     if let Some(delivery) = tcp.as_mut() {
                         delivery.push(frame.payload_size());
                     }
+                    let pace = udp
+                        .as_ref()
+                        .and_then(|delivery| delivery.pacing(bitrate.current(), now));
                     media
-                        .send((frame, bitrate.current()))
+                        .send((frame, bitrate.current(), pace))
                         .await
                         .map_err(|_| anyhow::anyhow!("media closed"))?;
                     return Ok::<(), anyhow::Error>(());

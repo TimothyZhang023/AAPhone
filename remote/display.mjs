@@ -1,7 +1,9 @@
 // Keep the displayed automatic target in sync with VideoOptions::resolve.
 // Explicit targets are independent of resolution, codec and frame rate.
+export const minAutoMbps = 4
 export function targetMbps(size, fps, mbps = 0) {
-  return mbps || { 0: 16, 1920: 12, 1600: 9, 1080: 6, 720: 3 }[size] * (fps === 60 ? 1.5 : 1)
+  const base = { 0: 16, 1920: 12, 1600: 9, 1080: 6, 720: 3 }[size]
+  return mbps || Math.max(minAutoMbps, base * (fps === 60 ? 1.5 : 1))
 }
 export function streamSummary(codec, width, height, size, fps, mbps) {
   const name = codec === 'h265' ? 'H.265' : 'H.264'
