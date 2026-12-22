@@ -282,15 +282,26 @@ impl VideoConfig {
         self.codec == VideoCodec::H265 && self.bitrate <= 4_000_000
     }
 
-    pub fn concurrent(mut self) -> Self {
+    /// The desktop can borrow a compatible stream, even if RTC selected
+    /// a different AVC profile. Its decoder is fixed to the chosen codec.
+    pub fn can_preview(self, other: Self, automatic: bool) -> bool {
+        !other.jpeg
+            && self.codec == other.codec
+            && self.size == other.size
+            && self.fps == other.fps
+            && (automatic || self.bitrate == other.bitrate)
+    }
+
+    /// Keep the viewer's requested rate. Only an incompatible, extra
+    /// full-resolution desktop encoder should give up some capacity.
+    pub fn background_preview(mut self) -> Self {
         if self.full_rate() {
-            self.fps = 40;
+            self.fps = 30;
         }
         self
     }
 
-    /// Only auto streams can downshift. Keep any explicitly chosen low
-    /// bitrate intact when the pool re-evaluates a concurrent encoder.
+    /// Only auto streams can downshift.
     pub fn for_bandwidth(self, bits_per_second: u32, scale: bool) -> Self {
         let bitrate = bits_per_second.max(MIN_AUTO_BITRATE).min(self.bitrate);
         let mut size = self.size;

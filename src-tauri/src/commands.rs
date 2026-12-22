@@ -3,7 +3,7 @@ use aaphone_core::{
     Host,
     adb::resolve,
     android::{Action, Info, Node},
-    mirror::{StreamInput, VideoOptions},
+    mirror::{StreamInput, VideoConfig, VideoOptions},
     rotation::{Change, Rotation},
     store::{Page, Query, now},
 };
@@ -34,6 +34,8 @@ fn message(e: impl std::fmt::Display) -> String {
 struct Running {
     serial: String,
     id: u32,
+    options: VideoOptions,
+    effective: VideoConfig,
     control: Arc<Controller>,
     task: JoinHandle<()>,
 }
@@ -80,10 +82,24 @@ impl MirrorSlot {
             })
             .map(|running| running.control.clone())
     }
+
+    fn reconfigure(&self) -> Option<u32> {
+        let slot = self.0.try_lock().ok()?;
+        let running = slot.as_ref()?;
+        let requested = running.options.resolve(false).ok()?;
+        self.1
+            .desktop_changed(
+                &running.serial,
+                requested,
+                running.options.mbps == 0,
+                running.effective,
+            )
+            .then_some(running.id)
+    }
 }
 
 #[tauri::command]
-pub async fn status(host: State<'_, Host>) -> Reply<Value> {
+pub async fn status(host: State<'_, Host>, mirror: State<'_, MirrorSlot>) -> Reply<Value> {
     let settings = host.db.settings().map_err(message)?;
     let result = host.adb.devices().await;
     let error = result.as_ref().err().map(message);
@@ -92,6 +108,7 @@ pub async fn status(host: State<'_, Host>) -> Reply<Value> {
     let receiver = host.db.link().map_err(message)?;
     Ok(
         json!({"devices":devices,"selected":settings.selected,"active":serial,"wireless":settings.wireless,
+        "reconfigurePreview":mirror.reconfigure(),
         "receiver":receiver,"adb":host.adb.path(),"error":error,"version":env!("CARGO_PKG_VERSION")}),
     )
 }
@@ -246,16 +263,17 @@ pub async fn mirror_start(
     id: u32,
     options: VideoOptions,
     frames: Channel<Response>,
-) -> Reply<()> {
+) -> Reply<Value> {
     let config = options.resolve(false).map_err(message)?;
     let mut slot = mirror.0.lock().await;
     slot.take();
     let serial = host.target(Some(&serial)).await.map_err(message)?;
     let (mut video, control) = mirror
         .1
-        .subscribe(&host.adb, &serial, config)
+        .subscribe(&host.adb, &serial, config, options.mbps == 0)
         .await
         .map_err(message)?;
+    let effective = video.config();
     let task = tokio::spawn(async move {
         while let Ok(frame) = video.next_frame().await {
             for bytes in frame.packets() {
@@ -269,10 +287,12 @@ pub async fn mirror_start(
     *slot = Some(Running {
         serial,
         id,
+        options,
+        effective,
         control,
         task,
     });
-    Ok(())
+    Ok(json!({"bitrate":effective.bitrate(),"fps":effective.fps()}))
 }
 
 #[tauri::command]
@@ -323,9 +343,10 @@ mod tests {
         anyhow::ensure!(host.target(None).await? == serial, "请只连接指定的实体手机");
         let mirror = MirrorSlot::default();
         let config = VideoOptions::avc(720, 30).resolve(false)?;
-        let (mut video, control) = mirror.1.subscribe(&host.adb, &serial, config).await?;
+        let (mut video, control) = mirror.1.subscribe(&host.adb, &serial, config, true).await?;
         tokio::time::timeout(Duration::from_secs(10), video.next_frame()).await??;
-        let (mut remote, _remote_control) = mirror.1.subscribe(&host.adb, &serial, config).await?;
+        let (mut remote, _remote_control) =
+            mirror.1.viewer(&host.adb, &serial, config, false).await?;
         assert!(video.shares_with(&remote));
         tokio::time::timeout(Duration::from_secs(8), async {
             let mut flags = 0;
@@ -342,6 +363,8 @@ mod tests {
         *mirror.0.lock().await = Some(Running {
             serial: serial.clone(),
             id: 7,
+            options: VideoOptions::avc(720, 30),
+            effective: config,
             control,
             task: tokio::spawn(async move { while video.next_frame().await.is_ok() {} }),
         });

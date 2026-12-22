@@ -373,7 +373,7 @@ mod tests {
             let config = aaphone_core::mirror::VideoOptions::avc(0, 60).resolve(false)?;
             let (mut feed, control) = app
                 .pool
-                .subscribe(&app.host.adb, &app.serial, config)
+                .subscribe(&app.host.adb, &app.serial, config, true)
                 .await?;
             feed.next_frame().await?;
             Some(tokio::spawn(async move {

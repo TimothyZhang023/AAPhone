@@ -125,6 +125,8 @@ export class Devices {
           next.active,
           next.devices.find((d) => d.serial === next.active)?.transport,
         )
+      } else if (next.reconfigurePreview != null) {
+        this.preview.followRemote(next.reconfigurePreview)
       }
       this.render(next)
       if (changed) this.onChange?.()

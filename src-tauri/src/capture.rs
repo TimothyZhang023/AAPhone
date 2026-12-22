@@ -29,10 +29,11 @@ struct Key {
 }
 
 #[derive(Clone, Default)]
-pub struct Pool(Arc<Mutex<HashMap<Key, Weak<Publisher>>>>);
+pub struct Pool(Arc<Mutex<Sessions>>);
 
 struct Publisher {
     frames: broadcast::WeakSender<Frame>,
+    remote_viewers: AtomicUsize,
     rtc_viewers: Arc<AtomicUsize>,
     cadence: Arc<std::sync::Mutex<Cadence>>,
     control: Arc<Mutex<Input>>,
@@ -311,27 +312,33 @@ impl Cursor {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Viewer {
+    Desktop { automatic: bool },
+    Direct,
+    Rtc,
+}
+
 pub struct Feed {
     publisher: Arc<Publisher>,
     frames: broadcast::Receiver<Frame>,
     cursor: Cursor,
     config: VideoConfig,
-    rtc: bool,
+    viewer: Viewer,
 }
 impl Drop for Feed {
     fn drop(&mut self) {
-        if self.rtc {
+        if !matches!(self.viewer, Viewer::Desktop { .. }) {
+            self.publisher
+                .remote_viewers
+                .fetch_sub(1, Ordering::Relaxed);
+        }
+        if matches!(self.viewer, Viewer::Rtc) {
             self.publisher.rtc_viewers.fetch_sub(1, Ordering::Relaxed);
         }
     }
 }
 impl Feed {
-    pub fn prefer_samples(&mut self) {
-        if !self.rtc {
-            self.publisher.rtc_viewers.fetch_add(1, Ordering::Relaxed);
-            self.rtc = true;
-        }
-    }
     #[cfg(test)]
     pub fn shares_with(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.publisher, &other.publisher)
@@ -435,56 +442,70 @@ impl Feed {
     }
 }
 
-// Exclude the encoder being replaced only when this viewer owns its
-// last subscription. An existing exact match always wins over a new
-// throttled encoder. Never change the requested resolution or bitrate.
-fn for_viewer(
+// A web viewer always gets the requested configuration. Adapt only the
+// local preview, preferring an existing compatible stream over a second
+// hardware encoder. If two browsers disagree, choose deterministically.
+fn for_desktop(
     requested: VideoConfig,
-    replacing: Option<VideoConfig>,
-    active: impl Iterator<Item = (VideoConfig, usize)>,
+    automatic: bool,
+    active: impl Iterator<Item = VideoConfig>,
 ) -> VideoConfig {
     let mut competing = false;
-    for (other, subscribers) in active {
-        if subscribers == 0 || (Some(other) == replacing && subscribers == 1) {
-            continue;
-        }
+    let mut shared: Option<VideoConfig> = None;
+    for other in active {
         if other == requested {
             return requested;
         }
-        if other.full_rate() {
-            competing = true;
+        competing |= other.full_rate();
+        if requested.can_preview(other, automatic)
+            && shared.is_none_or(|s| other.bitrate() > s.bitrate())
+        {
+            shared = Some(other);
         }
     }
-    if competing {
-        requested.concurrent()
-    } else {
-        requested
-    }
+    shared.unwrap_or_else(|| {
+        if competing {
+            requested.background_preview()
+        } else {
+            requested
+        }
+    })
+}
+
+type Sessions = HashMap<Key, Weak<Publisher>>;
+
+fn desktop_config(
+    sessions: &Sessions,
+    serial: &str,
+    requested: VideoConfig,
+    automatic: bool,
+) -> VideoConfig {
+    for_desktop(
+        requested,
+        automatic,
+        sessions.iter().filter_map(|(k, weak)| {
+            if k.serial != serial {
+                return None;
+            }
+            let publisher = weak.upgrade()?;
+            (publisher.remote_viewers.load(Ordering::Relaxed) > 0).then_some(k.config)
+        }),
+    )
 }
 
 impl Pool {
-    // Do not block media delivery behind an encoder that is starting up.
-    // A busy pool is checked again on a later tick.
-    pub fn viewer_config(
+    // The desktop already refreshes its status periodically. Skip a tick
+    // if the pool is busy opening a new stream, rather than blocking it.
+    pub fn desktop_changed(
         &self,
         serial: &str,
         requested: VideoConfig,
-        replacing: VideoConfig,
-    ) -> VideoConfig {
-        if !requested.full_rate() {
-            return requested;
-        }
-        let Ok(sessions) = self.0.try_lock() else {
-            return replacing;
-        };
-        for_viewer(
-            requested,
-            Some(replacing),
-            sessions
-                .iter()
-                .filter(|(k, _)| k.serial == serial)
-                .map(|(key, publisher)| (key.config, publisher.strong_count())),
-        )
+        automatic: bool,
+        actual: VideoConfig,
+    ) -> bool {
+        self.0
+            .try_lock()
+            .is_ok_and(|s| desktop_config(&s, serial, requested, automatic) != actual)
     }
 
     pub async fn subscribe(
@@ -492,8 +513,10 @@ impl Pool {
         adb: &Adb,
         serial: &str,
         config: VideoConfig,
+        automatic: bool,
     ) -> Result<(Feed, Arc<Controller>)> {
-        self.acquire(adb, serial, config, false, None).await
+        self.acquire(adb, serial, config, Viewer::Desktop { automatic })
+            .await
     }
 
     pub async fn viewer(
@@ -501,9 +524,15 @@ impl Pool {
         adb: &Adb,
         serial: &str,
         config: VideoConfig,
-        replacing: Option<VideoConfig>,
+        rtc: bool,
     ) -> Result<(Feed, Arc<Controller>)> {
-        self.acquire(adb, serial, config, true, replacing).await
+        self.acquire(
+            adb,
+            serial,
+            config,
+            if rtc { Viewer::Rtc } else { Viewer::Direct },
+        )
+        .await
     }
 
     async fn acquire(
@@ -511,20 +540,12 @@ impl Pool {
         adb: &Adb,
         serial: &str,
         mut config: VideoConfig,
-        remote: bool,
-        replacing: Option<VideoConfig>,
+        viewer: Viewer,
     ) -> Result<(Feed, Arc<Controller>)> {
         let mut sessions = self.0.lock().await;
         sessions.retain(|_, v| v.strong_count() > 0);
-        if remote && config.full_rate() {
-            config = for_viewer(
-                config,
-                replacing,
-                sessions
-                    .iter()
-                    .filter(|(k, _)| k.serial == serial)
-                    .map(|(key, publisher)| (key.config, publisher.strong_count())),
-            );
+        if let Viewer::Desktop { automatic } = viewer {
+            config = desktop_config(&sessions, serial, config, automatic);
         }
         let jpeg = config.jpeg();
         let key = Key {
@@ -550,6 +571,7 @@ impl Pool {
             let rtc_viewers = Arc::new(AtomicUsize::new(0));
             let cadence = Arc::new(std::sync::Mutex::new(Cadence::default()));
             let publisher = Arc::new(Publisher {
+                remote_viewers: AtomicUsize::new(0),
                 rtc_viewers: rtc_viewers.clone(),
                 cadence: cadence.clone(),
                 frames: tx.downgrade(),
@@ -565,6 +587,12 @@ impl Pool {
             sessions.insert(key, Arc::downgrade(&publisher));
             (publisher, frames)
         };
+        if !matches!(viewer, Viewer::Desktop { .. }) {
+            publisher.remote_viewers.fetch_add(1, Ordering::Relaxed);
+        }
+        if matches!(viewer, Viewer::Rtc) {
+            publisher.rtc_viewers.fetch_add(1, Ordering::Relaxed);
+        }
         let controller = Arc::new(Controller {
             input: publisher.control.clone(),
             id: Uuid::new_v4(),
@@ -572,7 +600,7 @@ impl Pool {
         Ok((
             Feed {
                 publisher,
-                rtc: false,
+                viewer,
                 frames,
                 cursor: Cursor {
                     low_rate_hevc: config.low_rate_hevc(),
@@ -717,30 +745,33 @@ mod tests {
     }
 
     #[test]
-    fn only_a_second_distinct_full_rate_encoder_is_limited() {
-        use aaphone_core::mirror::VideoOptions;
-        let full = VideoOptions::avc(0, 60).resolve(false).unwrap();
-        let reduced = full.for_bandwidth(2_000_000, false);
-        let sized = full.for_bandwidth(2_000_000, true);
-        let pick = |target, old, set: &[(VideoConfig, usize)]| {
-            for_viewer(target, old, set.iter().copied())
-        };
-        assert_eq!(pick(full, None, &[(full, 1)]), full);
-        assert_eq!(pick(reduced, Some(full), &[(full, 1)]), reduced);
-        let limited = pick(reduced, Some(full), &[(full, 2)]);
-        assert_eq!(limited.fps(), 40);
-        assert_eq!(
-            pick(reduced, Some(reduced), &[(full, 1), (reduced, 1)]),
-            limited
-        );
-        assert_eq!(limited.bitrate(), reduced.bitrate());
-        assert_eq!(pick(reduced, None, &[(full, 1), (reduced, 1)]), reduced);
-        assert_eq!(pick(sized, None, &[(full, 2)]), sized);
-        assert_eq!(
-            pick(reduced, Some(limited), &[(full, 0), (limited, 1)]),
-            reduced
-        );
-        assert_eq!(pick(full, Some(limited), &[(limited, 1), (full, 1)]), full);
+    fn desktop_yields_to_web_without_changing_explicit_bitrate_or_resolution() {
+        use aaphone_core::mirror::{VideoCodec, VideoOptions};
+        let settings = VideoOptions::avc(0, 60);
+        let full = settings.resolve(false).unwrap();
+        let web = full.for_bandwidth(16_000_000, false);
+        let lower = full.for_bandwidth(4_000_000, false);
+        let scaled = full.for_bandwidth(4_000_000, true);
+        let hevc = VideoOptions {
+            codec: VideoCodec::H265,
+            ..settings
+        }
+        .resolve(false)
+        .unwrap();
+        let pick = |auto, set: &[VideoConfig]| for_desktop(full, auto, set.iter().copied());
+        assert_eq!(pick(true, &[web]), web);
+        assert_eq!(pick(true, &[web, lower]), web);
+        assert_eq!(pick(true, &[lower, web]), web);
+        assert_eq!(pick(true, &[lower, full]), full);
+        assert_eq!(pick(true, &[]), full);
+        assert_eq!(pick(true, &[scaled]), full);
+        assert_eq!(pick(false, &[full.h264_baseline()]), full.h264_baseline());
+        for v in [pick(false, &[web]), pick(true, &[hevc])] {
+            assert_eq!(v.bitrate(), full.bitrate());
+            assert_eq!(v.fps(), 30);
+        }
+        assert_eq!(web.fps(), 60);
+        assert_eq!(web.bitrate(), 16_000_000);
     }
 
     fn format(size: u8) -> Arc<Format> {

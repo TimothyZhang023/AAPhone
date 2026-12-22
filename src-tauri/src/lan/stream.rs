@@ -210,25 +210,18 @@ struct Switch<'a> {
 }
 
 impl<'a> Switch<'a> {
-    fn new(app: &'a Service, config: VideoConfig, old: VideoConfig) -> Self {
+    fn new(app: &'a Service, config: VideoConfig, rtc: bool) -> Self {
         Self {
             rate: config.bitrate(),
-            opening: Box::pin(
-                app.pool
-                    .viewer(&app.host.adb, &app.serial, config, Some(old)),
-            ),
+            opening: Box::pin(app.pool.viewer(&app.host.adb, &app.serial, config, rtc)),
             ready: None,
             deadline: Instant::now() + Duration::from_secs(5),
         }
     }
 
-    async fn next(&mut self, full: bool, tcp: bool, rtc: bool) -> Result<Candidate> {
+    async fn next(&mut self, full: bool, tcp: bool) -> Result<Candidate> {
         if self.ready.is_none() {
-            let mut subscription = timeout_at(self.deadline, &mut self.opening).await??;
-            if rtc {
-                subscription.0.prefer_samples();
-            }
-            self.ready = Some(subscription);
+            self.ready = Some(timeout_at(self.deadline, &mut self.opening).await??);
         }
         if full {
             // Feedback or a delivery timeout re-enters select with new credit.
@@ -277,7 +270,7 @@ pub(super) async fn session(
     };
     let session = app
         .pool
-        .viewer(&app.host.adb, &app.serial, config, None)
+        .viewer(&app.host.adb, &app.serial, config, link.is_some())
         .await;
     let Ok((mut video, control)) = session else {
         let _ = socket.send(Message::Text("unavailable".into())).await;
@@ -291,9 +284,6 @@ pub(super) async fn session(
     });
     let (notify, mut feedback) = mpsc::channel(16);
     let rtc = link.is_some();
-    if rtc {
-        video.prefer_samples();
-    }
     video.set_tcp(!rtc);
     let (media, packets) = mpsc::channel(1);
     let relay = async {
@@ -319,7 +309,6 @@ pub(super) async fn session(
         let mut switching: Option<Switch<'_>> = None;
         let mut skipped = 0;
         let mut reported = (bitrate.current(), 0, config.fps());
-        let mut next_load_check = Instant::now() + Duration::from_secs(5);
         let mut last_report = None;
         loop {
             let sending_rate = switching
@@ -389,33 +378,23 @@ pub(super) async fn session(
                         && (rate < bitrate.current() || control.lock().await.contact.is_none())
                     {
                         let requested = config.for_bandwidth(rate, scaled);
-                        switching = Some(Switch::new(&app, requested, video.config()));
+                        switching = Some(Switch::new(&app, requested, rtc));
                     }
                     continue;
                 }
                 // Do not extend the send timeout on a blocked video window.
                 _ = ticks.tick(), if !full => {
                     let now = Instant::now();
-                    if config.full_rate() && now >= next_load_check && switching.is_none() {
-                        next_load_check = now + Duration::from_secs(5);
-                        let requested = config.for_bandwidth(bitrate.current(), scaled);
-                        if video.config() != app.pool.viewer_config(&app.serial, requested, video.config())
-                            && control.lock().await.contact.is_none()
-                        {
-                            switching = Some(Switch::new(&app, requested, video.config()));
-                        }
-                    }
-                    if let Some(ping) = probe.start(Instant::now())
+                    if let Some(ping) = probe.start(now)
                         && !matches!(timeout(Duration::from_secs(5), output.send(ping)).await, Ok(Ok(()))) {
                         break;
                     }
                     continue;
                 }
                 result = async {
-                    switching.as_mut().unwrap().next(full, !rtc || tcp.is_some(), rtc).await
+                    switching.as_mut().unwrap().next(full, !rtc || tcp.is_some()).await
                 }, if switching.is_some() => {
                     let rate = switching.take().unwrap().rate;
-                    next_load_check = Instant::now() + Duration::from_secs(5);
                     let mut active = control.lock().await;
                     if let Ok((replacement, controller, first)) = result {
                         skipped += video.discarded_on_switch();

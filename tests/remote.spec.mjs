@@ -502,8 +502,9 @@ test('a slow decoder waits for a new keyframe on the same connection and reports
   await expect.poll(() => requests.sync).toBe(1)
   await expect(page.locator('#display')).toBeVisible()
   expect(await page.evaluate(() => window.decoded)).toEqual([['key', 0]])
-  sendVideo(JSON.stringify({ bitrate: 12_000_000, skipped: 0, encoderFps: 40 }))
-  await expect(page.locator('#network-info')).toContainText('暂限 40 FPS')
+  sendVideo(JSON.stringify({ bitrate: 12_000_000, skipped: 0, encoderFps: 60 }))
+  await expect(page.locator('#network-info')).toContainText('弱网调节中')
+  await expect(page.locator('#network-info')).not.toContainText('暂限')
   sendVideo(JSON.stringify({ bitrate: 4_000_000, skipped: 9, encoderFps: 30 }))
   packet(true, 51000)
   await expect

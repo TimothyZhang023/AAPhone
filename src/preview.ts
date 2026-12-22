@@ -49,6 +49,7 @@ export class Preview {
   private maxFps = 60
   private codec: 'h264' | 'h265' = 'h264'
   private mbps = 0
+  private effective?: { bitrate: number; fps: number }
   private still = false
   private decoder?: WebCodecsVideoDecoder
   private timer?: number
@@ -208,7 +209,19 @@ export class Preview {
     void this.start()
   }
 
+  // Wait for both the browser gesture and the last queued Up to finish.
+  // Ignore stale status replies if this preview was paused or replaced.
+  followRemote(id: number) {
+    const idle = () => this.id === id && this.mode === 'live' && !this.input.active && !document.hidden
+    if (!idle()) return
+    const pending = this.touches
+    void pending.then(() => {
+      if (idle() && this.touches === pending) void this.start()
+    })
+  }
+
   private stop() {
+    this.effective = undefined
     this.rate.reset()
     this.input.reset()
     const id = this.id++
@@ -270,8 +283,11 @@ export class Preview {
             canvas.height,
             Number(quality.value),
             this.maxFps,
-            this.mbps,
-          )
+            this.effective ? this.effective.bitrate / 1_000_000 : this.mbps,
+          ) +
+          (this.effective && this.effective.fps < this.maxFps
+            ? ' · 远程优先，本机上限 ' + this.effective.fps + ' FPS'
+            : '')
         : ''
     if (summary) streamLabel.title = 'scrcpy · ' + summary
     if (details) {
@@ -391,7 +407,7 @@ export class Preview {
             })
             .catch(failed)
       })
-      await call('mirror_start', {
+      const effective = await call<{ bitrate: number; fps: number }>('mirror_start', {
         serial,
         id,
         options,
@@ -400,6 +416,8 @@ export class Preview {
       if (this.id !== id) {
         await call('mirror_stop', { id })
       } else {
+        this.effective = effective
+        this.updateDetails()
         this.timer = window.setTimeout(() => {
           if (id === this.id && this.mode === 'starting') failed(new Error('未收到解码画面'))
         }, 6000)

@@ -480,10 +480,8 @@ function live(id, jpeg, player) {
       }
       if (!canvas.hidden) describeLive(canvas.width, canvas.height, player)
     }
-    if (Number(fpsLimit.value) > encoderFps) {
-      if (encoderFps === 40) messages.push('手机正在同时编码多路原画，此路暂限 40 FPS')
-      if (hevc && encoderFps === 30) messages.push('弱网下 H.265 暂限 30 FPS')
-    }
+    if (hevc && encoderFps === 30 && Number(fpsLimit.value) > encoderFps)
+      messages.push('弱网下 H.265 暂限 30 FPS')
     if (skipped) messages.push('转发时已跳过 ' + skipped + ' 帧')
     if (skipped >= 16 && !jpeg && Number(bitrate.value) > minAutoMbps) {
       messages.push('如仍卡顿，建议改用自动码率')

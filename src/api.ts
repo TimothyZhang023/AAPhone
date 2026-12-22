@@ -6,6 +6,7 @@ export type Device = {
   transport: 'usb' | 'wireless'
 }
 export type Status = {
+  reconfigurePreview?: number | null
   devices: Device[]
   selected: string | null
   active: string | null
