@@ -29,6 +29,19 @@ npm run test:ui
 
 默认的 MCP 测试使用临时数据库和不存在的 ADB 路径。Playwright 使用已构建的前端，在 IPC 边界模拟设备，默认使用本机 Edge。若使用其他受支持的浏览器，可设置 `AAPHONE_BROWSER`。
 
+## GitHub Actions
+
+推送到 `main`、提交或更新 PR 时，`.github/workflows/ci.yml` 在 Windows 2025 x64 上运行。也可在仓库的 Actions → CI → Run workflow 手动触发。使用 Node.js 24、Temurin JDK 21、Android SDK 36 和 Rust 1.100.1。依赖缓存覆盖 npm、Gradle 和 Cargo 下载。工作流无需连接手机、登录 Codex 或配置签名密钥。
+
+本地复现时在干净的 Windows 检出中运行下面两条命令。第一条会重新安装依赖并覆盖 `out/` 里的同名产物。
+
+```powershell
+./scripts/build.ps1 -CleanInstall -Check -Installer
+./scripts/check-artifacts.ps1
+```
+
+构建成功后，在该次运行的 Artifacts 中下载 `AAPhone-windows-x64-*`，默认保留 14 天。内含 Windows 程序和安装包、APK、便携包、两个插件包、第三方声明和 `SHA256SUMS`。CI 不会发布 GitHub Release。APK 使用运行器生成的临时开发签名，通常无法覆盖安装本机或其他运行生成的 APK。需要保留手机数据时，请使用原签名在本地构建升级包。
+
 ## 实体手机验收
 
 普通构建不会操作手机。真机检查前用 USB 或无线调试连接已授权的手机，在桌面端选定目标。安装本次 APK，允许通知访问和发送测试通知，保持手机解锁。运行期间不要在手机上做其他操作。

@@ -72,6 +72,8 @@ node ./scripts/check-codex.mjs
 
 ## 从源码构建
 
+推送到 `main` 或提交 PR 后，可以在 GitHub Actions 的 **CI** 运行页面下载已校验的构建产物。CI 使用临时 Android 签名。手动触发、构建环境及本地复现步骤见 [GitHub Actions 说明](docs/development.md#github-actions)。
+
 Windows x64 需要 PowerShell 7、Node.js 24、Rust 1.92 或更新的稳定版（MSVC、rustfmt、Clippy）、Visual Studio C++ 构建工具、CMake、WebView2、JDK 17 或 21 和 Android SDK。配置 `JAVA_HOME` 和 `ANDROID_HOME`，安装 SDK Platform 36、Build Tools 36.0.0、Platform Tools。首次构建需要联网下载依赖。测试默认使用本机 Edge。
 
 ```powershell
