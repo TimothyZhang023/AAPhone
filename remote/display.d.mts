@@ -8,7 +8,15 @@ export function streamSummary(
   mbps: number,
 ): string
 export function bitrateMenu(select: HTMLSelectElement, size: number, fps: number, mbps: number): void
-export function frameRate(label: HTMLElement): { reset(): void; tick(): void }
+export function formatBandwidth(bytes: number, elapsedMs: number): string
+export function frameRate(
+  label: HTMLElement,
+  bandwidth: HTMLElement,
+): {
+  reset(): void
+  received(size?: number): void
+  tick(): void
+}
 export type RotationMode =
   'auto' | 'lock' | 'portrait' | 'landscape' | 'reverse_landscape' | 'reverse_portrait'
 export interface Rotation {

@@ -43,7 +43,7 @@ export class Preview {
   private serial: string | null = null
   private id = 0
   private mode: Mode = 'offline'
-  private rate = frameRate($('fps'))
+  private rate = frameRate($('fps'), $('bandwidth'))
   private maxFps = 60
   private codec: 'h264' | 'h265' = 'h264'
   private mbps = 0
@@ -358,6 +358,7 @@ export class Preview {
           return
         }
         const data = new Uint8Array(raw, 12)
+        this.rate.received(data.byteLength)
         if (flags & 0x40) void writer.write({ type: 'configuration', data }).catch(failed)
         else
           void writer
@@ -394,6 +395,7 @@ export class Preview {
       const bitmap = await createImageBitmap(new Blob([png], { type: 'image/png' }))
       try {
         if (this.id !== id) return
+        this.rate.received(png.byteLength)
         this.size(bitmap.width, bitmap.height)
         context.drawImage(bitmap, 0, 0)
         this.rate.tick()

@@ -1,6 +1,6 @@
 {
   "name": "aaphone",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "description": "通过本机 ADB 操作 Android 手机、读取界面和查询通知，支持按条件等待新消息。",
   "author": {
     "name": "AAPhone"

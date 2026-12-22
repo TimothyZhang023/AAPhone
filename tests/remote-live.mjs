@@ -232,6 +232,10 @@ async function browserTest(engine, mobile) {
       await page.click('#more')
       const transport = rtcHevc ? { rtc: '1', codec: 'h265' } : { rtc: '1' }
       await page.selectOption('#stream-mode', rtcHevc ? 'rtc-hevc' : 'rtc')
+      if (process.env.AAPHONE_WEB_TCP === '1') {
+        transport.transport = 'tcp'
+        await page.selectOption('#rtc-transport', 'tcp')
+      }
       await assertPicture(page)
       assert.deepEqual(lastQuery, { size: '0', fps: '60', ...transport })
       const active = () =>
@@ -245,6 +249,13 @@ async function browserTest(engine, mobile) {
               !v.srcObject.getAudioTracks().length,
           )
       assert(await active(), 'Missing WebRTC video')
+      await page.locator('#route-info').waitFor()
+      const path = await page.locator('#route-info').textContent()
+      assert.match(path, transport.transport === 'tcp' ? /TCP/ : /TCP|UDP/)
+      await page
+        .locator('#bandwidth')
+        .filter({ hasText: /^[0-9<]/ })
+        .waitFor()
       assert.equal(wireSize, undefined, 'Video was sent over the signalling socket')
       assert.match(
         await page.locator('#state').getAttribute('title'),
@@ -285,6 +296,7 @@ async function browserTest(engine, mobile) {
       console.log(
         'WebRTC',
         rtcHevc ? 'H.265' : 'H.264',
+        path,
         'native, 1080, 4 Mbps, fullscreen controls, direct recovery PASS',
       )
     }

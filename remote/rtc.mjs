@@ -1,41 +1,61 @@
 // Use the negotiated receiver's own counters. The sender still uses RTCP
-// if getStats is unavailable. Send only a rare congestion hint, never pixels.
-function watchLoss(receiver, socket) {
+// if getStats is unavailable. Only TCP needs periodic delivery feedback:
+// retransmission can hide a growing queue from RTP loss reports.
+function watchReceiver(receiver, pc, socket, automatic, measure, tcp) {
   let last,
     timer,
     stopped = false,
+    lastUpdate = -Infinity,
     sent = -Infinity
   async function poll() {
     try {
       const reports = await receiver.getStats()
       if (stopped) return
+      let video = false
       for (const sample of reports.values()) {
         if (sample.type !== 'inbound-rtp' || sample.kind === 'audio') continue
+        if (!Number.isSafeInteger(sample.bytesReceived) || sample.bytesReceived < 0) continue
+        video = true
         const old = last
         last = sample
-        if (!old || old.ssrc !== sample.ssrc) continue
+        const same = old && old.ssrc === sample.ssrc
+        const bytes = sample.bytesReceived - (same ? old.bytesReceived : 0)
+        if (bytes > 0) lastUpdate = performance.now()
+        measure(Math.max(0, bytes))
+        if (!automatic || socket.readyState !== WebSocket.OPEN) continue
+        if (tcp()) {
+          if (bytes > 0) socket.send('rtc-rx:' + sample.bytesReceived)
+          continue
+        }
+        if (!same) continue
         const ms = sample.timestamp - old.timestamp
         const lost = sample.packetsLost - old.packetsLost
         const received = sample.packetsReceived - old.packetsReceived
-        const kbps = Math.round(((sample.bytesReceived - old.bytesReceived) * 8) / ms)
+        const kbps = Math.round((bytes * 8) / ms)
         if (
           ms >= 100 &&
           ms < 600 &&
+          received + lost >= 32 &&
           lost >= 8 &&
           lost > received / 8 &&
           kbps > 0 &&
           kbps <= 100000 &&
-          sample.timestamp - sent >= 1000 &&
-          socket.readyState === WebSocket.OPEN
+          sample.timestamp - sent >= 1000
         ) {
           socket.send('rtc-loss:' + kbps)
           sent = sample.timestamp
         }
       }
+      if (!video && last) measure()
     } catch {
-      return
+      if (stopped) return
+      // Some receivers expose getStats but implement it only on the peer.
+      receiver = pc
+      measure()
     }
-    if (!stopped) timer = setTimeout(poll, 160)
+    // A paused encoder produces no new packets. Reduce stats polling too.
+    const quiet = performance.now() - lastUpdate > 500
+    if (!stopped) timer = setTimeout(poll, quiet || !automatic ? 250 : tcp() ? 46 : 160)
   }
   void poll()
   return () => {
@@ -58,16 +78,22 @@ export function offersHevc() {
 
 // Receive-only. The only signalling connection is the site's authenticated
 // WebSocket. No microphone, camera, external ICE service or TURN account.
-export function receiveRtc(video, socket, { hevc, automatic, present, fail }) {
+export function receiveRtc(video, socket, { hevc, automatic, present, fail, unreachable, received }) {
   const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' })
   let closed = false,
-    answered = false
-  let callback, disconnected, incoming, stopWatching
+    answered = false,
+    tcp = false
+  let callback, disconnected, checking, incoming, stopWatching, firstFrame
   const error = (reason) => {
     if (!closed) fail(reason)
   }
   function shown() {
-    if (!closed && video.videoWidth && video.videoHeight) present(video.videoWidth, video.videoHeight)
+    if (!closed && video.videoWidth && video.videoHeight) {
+      clearTimeout(checking)
+      clearTimeout(firstFrame)
+      video.onloadeddata = null
+      present(video.videoWidth, video.videoHeight)
+    }
   }
   function frame() {
     if (closed) return
@@ -84,23 +110,30 @@ export function receiveRtc(video, socket, { hevc, automatic, present, fail }) {
       // Keep the browser's buffer policy.
     }
     incoming = track
-    if (automatic && receiver.getStats) stopWatching = watchLoss(receiver, socket)
+    const stats = receiver.getStats ? receiver : pc
+    if (stats.getStats) stopWatching = watchReceiver(stats, pc, socket, automatic, received, () => tcp)
     video.muted = true
     video.playsInline = true
     // A hidden video may never receive a presentation callback on iOS.
     // loadeddata also covers a static first frame before animation starts.
     video.hidden = false
-    video.onloadeddata = shown
     video.srcObject = new MediaStream([track])
-    if (typeof video.requestVideoFrameCallback === 'function')
+    if (typeof video.requestVideoFrameCallback === 'function') {
+      // Avoid double-counting the initial frame in FPS. Keep loadeddata as
+      // a fallback if the compositor never schedules that first callback.
+      video.onloadeddata = () => {
+        firstFrame = setTimeout(shown, 100)
+      }
       callback = video.requestVideoFrameCallback(frame)
-    else video.ontimeupdate = video.onresize = shown
+    } else video.onloadeddata = video.ontimeupdate = video.onresize = shown
     track.onended = () => error('WebRTC 视频轨已停止')
     video.play().catch(() => error('浏览器无法播放 WebRTC 视频'))
   }
   pc.oniceconnectionstatechange = () => {
+    if (closed) return
     clearTimeout(disconnected)
-    if (pc.iceConnectionState === 'failed') error('WebRTC 无法建立局域网 UDP 连接')
+    if (['connected', 'completed'].includes(pc.iceConnectionState)) clearTimeout(checking)
+    if (pc.iceConnectionState === 'failed') unreachable()
     if (pc.iceConnectionState === 'disconnected')
       disconnected = setTimeout(() => error('WebRTC 连接中断'), 4000)
   }
@@ -116,9 +149,17 @@ export function receiveRtc(video, socket, { hevc, automatic, present, fail }) {
   }
   socket.onopen = () => void offer().catch(() => error('此浏览器无法启动 WebRTC'))
   return {
+    transport(path) {
+      tcp = path === 'tcp'
+    },
     answer(sdp) {
       if (closed || answered) return
       answered = true
+      // Bound the connectivity check only. Low frame rates after a successful
+      // handshake, including a completely still phone, are not a timeout.
+      checking = setTimeout(() => {
+        if (!closed && ['new', 'checking'].includes(pc.iceConnectionState)) unreachable()
+      }, 4800)
       pc.setRemoteDescription({ type: 'answer', sdp }).catch(() => error('WebRTC 协商失败'))
     },
     close() {
@@ -126,6 +167,8 @@ export function receiveRtc(video, socket, { hevc, automatic, present, fail }) {
       closed = true
       stopWatching?.()
       clearTimeout(disconnected)
+      clearTimeout(checking)
+      clearTimeout(firstFrame)
       socket.onopen = pc.ontrack = pc.oniceconnectionstatechange = null
       if (callback !== undefined) video.cancelVideoFrameCallback(callback)
       video.onloadeddata = video.ontimeupdate = video.onresize = null

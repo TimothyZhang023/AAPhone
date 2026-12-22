@@ -101,7 +101,10 @@
         <div class="stage-tools">
           <div id="stream-state" class="stream-state">
             <i class="lamp"></i><span id="stream-label">等待连接</span>
-            <span id="fps" title="实际显示帧率，画面静止时会降低">— FPS</span>
+            <span class="metrics">
+              <span id="fps" title="实际显示帧率，画面静止时会降低">— FPS</span>
+              <span id="bandwidth" title="每秒收到的实际视频数据量，静止时可降至零">— Mbps</span>
+            </span>
           </div>
           <div class="spacer"></div>
           <label class="quality" title="投屏分辨率 · 最长边上限">

@@ -1,8 +1,17 @@
 import test from 'node:test'
 import { hevcFixture } from './hevc-fixture.mjs'
-import { targetMbps, streamSummary } from '../remote/display.mjs'
+import { formatBandwidth, targetMbps, streamSummary } from '../remote/display.mjs'
 import assert from 'node:assert/strict'
 import { configuration, initialization, fragment, playVideo } from '../remote/mse.mjs'
+
+test('the video meter uses received bytes and elapsed time, including idle intervals', () => {
+  assert.equal(formatBandwidth(0, 1000), '0 kbps')
+  assert.equal(formatBandwidth(40, 1000), '<1 kbps')
+  assert.equal(formatBandwidth(62500, 1000), '500 kbps')
+  assert.equal(formatBandwidth(125000, 1000), '1.0 Mbps')
+  assert.equal(formatBandwidth(3000000, 1000), '24.0 Mbps')
+  assert.equal(formatBandwidth(3000000, 1600), '15.0 Mbps')
+})
 
 // Synthetic NALs only. The payloads need not be decodable for a container test.
 const params = Uint8Array.of(0, 0, 0, 1, 0x67, 0x64, 0, 0x2a, 0x12, 0, 0, 1, 0x68, 0x33)

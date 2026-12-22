@@ -59,13 +59,17 @@ pub(super) async fn run(listener: TcpListener, tls: TlsAcceptor, app: App) {
         };
         let _ = socket.set_nodelay(true);
         let tls = tls.clone();
+        let rtc_tcp = app.rtc_tcp.clone();
         let closed = app.shutdown.clone();
         let router = router.clone().layer(Extension(peer));
         tokio::spawn(async move {
             let _permit = permit;
             let connection = async {
-                let Ok(Ok(socket)) = timeout(Duration::from_secs(6), tls.accept(socket)).await
-                else {
+                let handshake = async {
+                    let socket = rtc_tcp.https(socket).await?;
+                    tls.accept(socket).await.ok()
+                };
+                let Ok(Some(socket)) = timeout(Duration::from_secs(6), handshake).await else {
                     return;
                 };
                 let mut builder = http1::Builder::new();
@@ -346,12 +350,14 @@ struct StreamOptions {
     mbps: u16,
     adaptive: Option<String>,
     rtc: Option<String>,
+    transport: Option<rtc::Transport>,
 }
 impl StreamOptions {
     fn resolve(self) -> Result<VideoConfig, Code> {
         if !matches!(self.jpeg.as_deref(), None | Some("1"))
             || !matches!(self.rtc.as_deref(), None | Some("1"))
             || self.rtc.is_some() && self.jpeg.is_some()
+            || self.transport.is_some() && self.rtc.is_none()
             || !matches!(self.adaptive.as_deref(), None | Some("1"))
             || (self.adaptive.is_some() && (self.jpeg.is_some() || self.mbps != 0))
         {
@@ -386,6 +392,7 @@ async fn websocket(
         local: peer.local,
         peer: peer.ip,
         codec: options.codec,
+        transport: options.transport,
     });
     let limit = if endpoint.is_some() { 32 * 1024 } else { 2048 };
     let config = options.resolve()?;
@@ -428,7 +435,13 @@ mod tests {
         assert_eq!(parse("rtc=1"), parse(""));
         assert_eq!(parse("rtc=1&codec=h265"), parse("codec=h265"));
         assert!(parse("rtc=1&mbps=6&size=1080&fps=30").is_ok());
+        assert_eq!(parse("rtc=1&transport=tcp"), parse(""));
+        assert_eq!(parse("rtc=1&transport=udp&codec=h265"), parse("codec=h265"));
         for bad in [
+            "transport=tcp",
+            "jpeg=1&transport=udp",
+            "rtc=1&transport=unknown",
+            "rtc=1&transport=udp&transport=tcp",
             "rtc=0",
             "rtc=1&jpeg=1",
             "rtc=1&codec=h265&jpeg=1",

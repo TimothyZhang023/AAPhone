@@ -20,7 +20,15 @@ async function fixture(page, { live = false, hevc = false, rtc = false } = {}) {
   const actions = []
   const events = []
   const streams = []
-  const requests = { screenshots: 0, streams: [], credentials: [], rotations: [], sync: 0, loss: [] }
+  const requests = {
+    screenshots: 0,
+    streams: [],
+    credentials: [],
+    rotations: [],
+    sync: 0,
+    loss: [],
+    delivered: [],
+  }
   let active
   let hevcSocket
   const sendFormat = async (width, height, beforeKey) => {
@@ -41,18 +49,18 @@ async function fixture(page, { live = false, hevc = false, rtc = false } = {}) {
       hevcSocket.send(Buffer.concat([header, nal]))
     }
   }
-  const jpeg = async (width, height) => {
+  const jpeg = async (width, height, color = '#306657') => {
     const bytes = await page.evaluate(
-      ([width, height]) => {
+      ([width, height, color]) => {
         const c = document.createElement('canvas')
         c.width = width
         c.height = height
         const g = c.getContext('2d')
-        g.fillStyle = '#306657'
+        g.fillStyle = color
         g.fillRect(0, 0, width, height)
         return c.toDataURL('image/jpeg').split(',')[1]
       },
-      [width, height],
+      [width, height, color],
     )
     return Buffer.from(bytes, 'base64')
   }
@@ -63,8 +71,8 @@ async function fixture(page, { live = false, hevc = false, rtc = false } = {}) {
     for (const height of [720, 1080, 1600, 1920, 2400])
       previews.set(height, await jpeg(Math.round(height * 0.45), height))
   }
-  const video = async (width, height) => {
-    active.send(await jpeg(width, height))
+  const video = async (width, height, color) => {
+    active.send(await jpeg(width, height, color))
     await expect
       .poll(() => page.locator('#display').evaluate((c) => [c.width, c.height]))
       .toEqual([width, height])
@@ -116,12 +124,17 @@ async function fixture(page, { live = false, hevc = false, rtc = false } = {}) {
     requests.streams.push(Object.fromEntries(params))
     ws.onMessage((raw) => {
       if (raw === 'keepalive') return
+      if (rtc && params.has('rtc') && raw.startsWith('rtc-rx:')) {
+        requests.delivered.push(Number(raw.slice(7)))
+        return
+      }
       if (rtc && params.has('rtc') && raw.startsWith('rtc-loss:')) {
         requests.loss.push(Number(raw.slice(9)))
         return
       }
       if (rtc && params.has('rtc') && raw.startsWith('v=0')) {
         ws.send('v=0\r\na=sendonly\r\n')
+        if (params.has('transport')) ws.send(JSON.stringify({ transport: params.get('transport') }))
         return
       }
       if (raw === 'sync') {
@@ -562,7 +575,7 @@ test('WebRTC renders a receive-only video, preserves touch mapping and releases 
                 packetsReceived: n * 60,
                 packetsLost: n * 25,
               }
-              n++
+              if (!window.staticScreen) n++
               return [sample]
             },
           },
@@ -582,6 +595,7 @@ test('WebRTC renders a receive-only video, preserves touch mapping and releases 
   await page.selectOption('#stream-mode', 'rtc')
   await expect(page.locator('#stream-details')).toHaveText('WebRTC · H.264 · 480 × 1080 · 目标 8 Mbps')
   await page.click('#tools [data-close]')
+  await expect(page.locator('#bandwidth')).toHaveText(/^[1-4]\.\d Mbps$/)
   expect(requests.streams).toEqual([{ size: '1080', fps: '60', mbps: '8', rtc: '1' }])
   expect(
     await page.evaluate(() => {
@@ -620,6 +634,17 @@ test('WebRTC renders a receive-only video, preserves touch mapping and releases 
   })
   await page.selectOption('#bitrate', '0')
   await expect.poll(() => requests.loss).toEqual([3300])
+  await page.selectOption('#rtc-transport', 'tcp')
+  await expect(page.locator('#route-info')).toHaveText('视频通道 · TCP 8843')
+  await expect.poll(() => requests.delivered.length).toBeGreaterThan(1)
+  await page.evaluate(() => {
+    window.staticScreen = true
+  })
+  await expect(page.locator('#bandwidth')).toHaveText('0 kbps')
+  await expect(page.locator('#fps')).toHaveText('0 FPS')
+  expect(requests.loss).toEqual([3300])
+  expect(requests.delivered[1]).toBeGreaterThan(requests.delivered[0])
+  expect(requests.streams.at(-1)).toMatchObject({ rtc: '1', codec: 'h265', transport: 'tcp' })
   await page.selectOption('#stream-mode', 'direct')
   await expect(page.locator('#recovery')).toBeVisible()
   expect(
@@ -628,6 +653,68 @@ test('WebRTC renders a receive-only video, preserves touch mapping and releases 
   expect(
     await page.locator('#native-video').evaluate((v) => v.hidden && v.srcObject === null),
   ).toBeTruthy()
+  expect(requests.screenshots).toBe(0)
+})
+
+test('WebRTC network failure retains the codec and quality, while UDP only stays explicit', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.RTCRtpReceiver = class {
+      static getCapabilities() {
+        return { codecs: [{ mimeType: 'video/H265' }] }
+      }
+    }
+    window.RTCPeerConnection = class {
+      addTransceiver() {}
+      async createOffer() {
+        return { type: 'offer', sdp: 'v=0\r\na=rtpmap:108 H264/90000\r\na=rtpmap:112 H265/90000\r\n' }
+      }
+      async setLocalDescription() {}
+      async setRemoteDescription() {
+        window.failIce = () => {
+          this.iceConnectionState = 'failed'
+          this.oniceconnectionstatechange()
+        }
+      }
+      close() {
+        delete window.failIce
+      }
+    }
+  })
+  const { login, requests } = await fixture(page, { rtc: true })
+  await login(false)
+  await page.click('#more')
+  await expect(page.locator('#rtc-transport')).toBeHidden()
+  await page.selectOption('#resolution', '1080')
+  await page.selectOption('#fps-limit', '30')
+  await page.check('#adaptive-size')
+  await page.selectOption('#stream-mode', 'rtc-hevc')
+  await expect(page.locator('#rtc-transport')).toHaveValue('auto')
+  const failIce = async () => {
+    await page.waitForFunction(() => !!window.failIce)
+    await page.evaluate(() => window.failIce())
+  }
+  await failIce()
+  const hevc = { size: '1080', fps: '30', codec: 'h265', adaptive: '1' }
+  await expect.poll(() => requests.streams.slice(-2)).toEqual([{ ...hevc, rtc: '1' }, hevc])
+  await expect(page.locator('#stream-mode')).toHaveValue('h265')
+  await expect(page.locator('#rtc-transport')).toBeHidden()
+  await page.selectOption('#bitrate', '8')
+  await page.selectOption('#stream-mode', 'rtc')
+  await page.selectOption('#rtc-transport', 'udp')
+  await failIce()
+  await expect(page.locator('#hint')).toContainText('UDP 未接通')
+  const fixed = { size: '1080', fps: '30', mbps: '8' }
+  expect(requests.streams.at(-1)).toEqual({ ...fixed, rtc: '1', transport: 'udp' })
+  await expect(page.locator('#stream-mode')).toHaveValue('rtc')
+  await page.selectOption('#rtc-transport', 'tcp')
+  await failIce()
+  await expect
+    .poll(() => requests.streams.slice(-2))
+    .toEqual([{ ...fixed, rtc: '1', transport: 'tcp' }, fixed])
+  await expect(page.locator('#stream-mode')).toHaveValue('direct')
+  expect(requests.streams.some((s) => s.jpeg)).toBeFalsy()
   expect(requests.screenshots).toBe(0)
 })
 
@@ -788,6 +875,50 @@ async function assertLayout(page) {
   return { rect, dims }
 }
 
+test('fullscreen blends the backdrop across rotations and clears both samples on exit', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const { login, video } = await fixture(page, { live: true })
+  await login()
+  await expect(page.locator('#display')).toBeVisible()
+  await page.click('#fullscreen')
+  const overlay = page.locator('#ambient-next')
+  const colors = () =>
+    page
+      .locator('#backdrop canvas')
+      .evaluateAll((nodes) =>
+        nodes.map((n) => Array.from(n.getContext('2d').getImageData(0, 0, 1, 1).data)),
+      )
+  await overlay.evaluate((node) => {
+    node.addEventListener(
+      'transitionrun',
+      () => {
+        const fade = node.getAnimations()[0]
+        if (!fade) return
+        fade.pause()
+        fade.currentTime = fade.effect.getTiming().duration / 2
+        node.dataset.midpoint = getComputedStyle(node).opacity
+        fade.play()
+      },
+      { once: true },
+    )
+  })
+  await video(1080, 480, '#ff0000')
+  await expect(overlay).toHaveAttribute('data-midpoint', /0\.\d+/)
+  const [first, second] = await colors()
+  expect(first[1]).toBeGreaterThan(first[0])
+  expect(second[0]).toBeGreaterThan(246)
+  await expect(overlay).toHaveCSS('opacity', '1')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(overlay).toHaveCSS('transition-duration', '0s')
+  await video(480, 1080, '#0000ff')
+  await expect(overlay).toHaveCSS('opacity', '0')
+  expect((await colors())[0][2]).toBeGreaterThan(246)
+  await page.click('#leave')
+  expect(await colors()).toEqual(Array(2).fill([0, 0, 0, 0]))
+})
+
 test('Home Screen fullscreen uses reachable height and keeps controls off the picture', async ({
   browser,
 }) => {
@@ -835,7 +966,7 @@ test('Home Screen fullscreen uses reachable height and keeps controls off the pi
         expect(rect.height).toBeCloseTo(816, 0)
         expect(home.y + home.height).toBeCloseTo(h - bottom, 0)
       }
-      for (const selector of ['#more', '#leave', '#quality', '#fps']) {
+      for (const selector of ['#more', '#leave', '#quality', '#fps', '#bandwidth']) {
         const control = await page.locator(selector).boundingBox()
         expect(control.x).toBeGreaterThanOrEqual(rect.x + rect.width - 0.5)
         expect(control.x + control.width).toBeLessThanOrEqual(w - side + 0.5)
@@ -898,6 +1029,14 @@ test('native resolution, live quality and bottom navigation track the picture ac
       await video(cw, ch)
       const { rect, dims } = await assertLayout(page)
       expect(dims).toEqual([cw, ch])
+      for (const id of ['#fps', '#bandwidth', '#more']) {
+        const label = page.locator(id)
+        await expect(label).toBeInViewport({ ratio: 1 })
+        const b = await label.boundingBox()
+        expect(
+          b.y + b.height <= rect.y + 1 || b.x >= rect.x + rect.width - 1 || b.x + b.width <= rect.x + 1,
+        ).toBeTruthy()
+      }
       if (w === 320 && full && cw < ch) {
         // In the narrow side rail, a custom arrow replaces the native select indicator.
         const shortcut = page.locator('.aside.compact #quality')

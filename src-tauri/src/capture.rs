@@ -30,12 +30,43 @@ pub struct Pool(Arc<Mutex<HashMap<Key, Weak<Publisher>>>>);
 
 struct Publisher {
     frames: broadcast::WeakSender<Frame>,
+    cadence: Arc<std::sync::Mutex<Cadence>>,
     control: Arc<Mutex<Input>>,
     task: JoinHandle<()>,
 }
 impl Drop for Publisher {
     fn drop(&mut self) {
         self.task.abort()
+    }
+}
+
+// Measure the encoder before fan-out. A slow viewer can stall its own
+// send queue without the Android screen ever becoming idle.
+#[derive(Default)]
+struct Cadence {
+    recent: [Option<Instant>; 3],
+    since: Option<Instant>,
+}
+
+impl Cadence {
+    fn record(&mut self, now: Instant) {
+        if self.recent[2].is_none_or(|t| now.duration_since(t) > Duration::from_millis(200)) {
+            self.since = None;
+            self.recent = [None; 3];
+        }
+        self.recent.rotate_left(1);
+        self.recent[2] = Some(now);
+        self.since = self.recent[0]
+            .filter(|t| now.duration_since(*t) <= Duration::from_millis(300))
+            .map(|first| self.since.unwrap_or(first));
+    }
+
+    fn active_since(&self, now: Instant) -> Option<Instant> {
+        let last = self.recent[2]?;
+        self.since.filter(|first| {
+            now.duration_since(last) <= Duration::from_millis(200)
+                && last.duration_since(*first) >= Duration::from_millis(160)
+        })
     }
 }
 
@@ -122,6 +153,10 @@ impl Frame {
         ))
     }
 
+    pub fn payload_size(&self) -> usize {
+        self.data.len().saturating_sub(12)
+    }
+
     pub fn packets(self) -> impl Iterator<Item = Bytes> {
         let (session, config) = match self.format {
             Some(f) => (Some(f.session.clone()), Some(f.config.clone())),
@@ -188,6 +223,10 @@ impl Feed {
 
     pub fn skipped(&self) -> u64 {
         self.cursor.skipped
+    }
+
+    pub fn active_since(&self, now: Instant) -> Option<Instant> {
+        self.publisher.cadence.lock().ok()?.active_since(now)
     }
 
     pub fn resync(&mut self) {
@@ -283,7 +322,9 @@ impl Pool {
             let (video, control) = Video::with_config(adb, serial, config).await?;
             let converter = jpeg.then(Converter::new).transpose()?;
             let (tx, frames) = broadcast::channel(if jpeg { 2 } else { 16 });
+            let cadence = Arc::new(std::sync::Mutex::new(Cadence::default()));
             let publisher = Arc::new(Publisher {
+                cadence: cadence.clone(),
                 frames: tx.downgrade(),
                 control: Arc::new(Mutex::new(Input {
                     channel: control,
@@ -291,7 +332,7 @@ impl Pool {
                     last_reset: None,
                 })),
                 task: tokio::spawn(async move {
-                    let _ = publish(video, tx, converter).await;
+                    let _ = publish(video, tx, converter, cadence).await;
                 }),
             });
             sessions.insert(key, Arc::downgrade(&publisher));
@@ -317,6 +358,7 @@ async fn publish(
     mut video: Video,
     tx: broadcast::Sender<Frame>,
     mut converter: Option<Converter>,
+    cadence: Arc<std::sync::Mutex<Cadence>>,
 ) -> Result<()> {
     let mut session = None;
     let mut format = None;
@@ -346,6 +388,9 @@ async fn publish(
             }
             packet
         };
+        if let Ok(mut cadence) = cadence.lock() {
+            cadence.record(captured);
+        }
         tx.send(Frame {
             data: data.into(),
             format: format.clone(),
@@ -358,6 +403,36 @@ async fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_refreshes_and_the_first_burst_do_not_prove_network_load() {
+        let start = Instant::now();
+        let t = |ms| start + Duration::from_millis(ms);
+        let mut source = Cadence::default();
+        for ms in [0, 800, 1600, 1750, 1950, 2200, 3000, 3016, 3032] {
+            source.record(t(ms));
+            assert_eq!(source.active_since(t(ms)), None);
+        }
+        assert_eq!(source.active_since(t(3180)), None);
+        for interval in [67, 33, 16] {
+            let at = t(4000 + interval * 200);
+            let mut source = Cadence::default();
+            for n in 0..=20 {
+                source.record(at + Duration::from_millis(interval * n));
+            }
+            let last = at + Duration::from_millis(interval * 20);
+            assert_eq!(source.active_since(last), Some(at));
+            let idle = last + Duration::from_millis(450);
+            assert_eq!(source.active_since(idle), None);
+            for n in 0..=3 {
+                source.record(idle + Duration::from_millis(67 * n));
+            }
+            assert_eq!(
+                source.active_since(idle + Duration::from_millis(201)),
+                Some(idle)
+            );
+        }
+    }
 
     fn format(size: u8) -> Arc<Format> {
         Arc::new(Format {

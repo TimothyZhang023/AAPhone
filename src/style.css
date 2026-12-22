@@ -446,13 +446,27 @@ svg {
   gap: 8px;
   text-shadow: 0 1px white;
 }
-#fps {
+.stream-state .metrics {
+  display: flex;
+  gap: 8px;
   font-variant-numeric: tabular-nums;
-  min-width: 42px;
   white-space: nowrap;
+  line-height: 1.35;
 }
-.stream-state:not(.online) #fps {
+#fps {
+  min-width: 42px;
+}
+#bandwidth {
+  min-width: 68px;
+}
+.stream-state:not(.online) .metrics {
   display: none;
+}
+@container (max-width: 555px) {
+  .stream-state .metrics {
+    flex-direction: column;
+    gap: 1px;
+  }
 }
 @container (max-width: 430px) {
   .stage-tools {

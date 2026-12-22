@@ -284,6 +284,8 @@ test('desktop keeps direct mode until the user explicitly selects screenshots', 
   await chooseScreenshots(page)
   await expect(page.locator('#fps')).toHaveText(/^\d+ FPS$/)
   await expect(page.locator('#fps')).toBeInViewport()
+  await expect(page.locator('#bandwidth')).toBeInViewport()
+  await expect(page.locator('#bandwidth')).toHaveText(/^[<\d.]+ [kM]bps$/)
   await page.click('#display-settings')
   await page.selectOption('#stream-mode', 'direct')
   await expect(page.locator('#stream-label')).toHaveText('直传失败')

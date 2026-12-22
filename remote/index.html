@@ -67,7 +67,10 @@
       </form>
     </main>
     <section id="remote" hidden>
-      <canvas id="ambient" width="4" height="12" aria-hidden="true"></canvas>
+      <div id="backdrop" aria-hidden="true">
+        <canvas id="ambient" width="4" height="12"></canvas>
+        <canvas id="ambient-next" width="4" height="12"></canvas>
+      </div>
       <header id="toolbar">
         <div class="brand">
           <img src="/icon.png" width="26" height="26" alt="AAPhone" />
@@ -75,7 +78,10 @@
         </div>
         <span class="status" id="state" role="status">连接中</span>
         <span id="dimensions"></span>
-        <span id="fps" title="实际显示帧率，画面静止时会降低">— FPS</span>
+        <span id="metrics">
+          <span id="fps" title="实际显示帧率，画面静止时会降低">— FPS</span>
+          <span id="bandwidth" title="每秒收到的实际视频数据量，静止时可降至零">— Mbps</span>
+        </span>
         <div class="actions">
           <select id="quality" aria-label="投屏分辨率" title="投屏分辨率" autocomplete="off">
             <option value="0" selected>原画</option>
@@ -139,6 +145,12 @@
           <option value="jpeg">JPEG 兼容模式</option>
           <option value="still">截图模式</option>
         </select>
+        <label for="rtc-transport" hidden>网络路径</label>
+        <select id="rtc-transport" autocomplete="off" hidden>
+          <option value="auto" selected>自动 · 优先 UDP</option>
+          <option value="tcp">TCP · 适合 VPN</option>
+          <option value="udp">仅 UDP</option>
+        </select>
         <label for="resolution">分辨率</label>
         <select id="resolution" autocomplete="off"></select>
         <label for="bitrate">目标码率</label>
@@ -155,6 +167,7 @@
         弱网时允许降低分辨率
       </label>
       <p class="small" id="stream-details" role="status"></p>
+      <p class="small" id="route-info" role="status" hidden></p>
       <p class="small" id="network-info" hidden></p>
       <p class="small" id="mode-info"></p>
       <div class="preferences">

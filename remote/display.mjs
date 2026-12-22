@@ -17,28 +17,53 @@ export function bitrateMenu(select, size, fps, mbps) {
   select.value = String(mbps)
 }
 
-// Count frames after presentation. Android sends very few frames on a static screen.
-export function frameRate(label) {
-  let timer, count, start
+// Decimal bit/s of compressed video received, independent of the configured
+// encoder target. A still screen can deliver zero bytes on a healthy link.
+export function formatBandwidth(bytes, elapsedMs) {
+  const kbps = (bytes * 8) / elapsedMs
+  if (kbps >= 1000) return (kbps / 1000).toFixed(kbps >= 100000 ? 0 : 1) + ' Mbps'
+  return (kbps > 0 && kbps < 1 ? '<1' : Math.round(kbps)) + ' kbps'
+}
+
+export function frameRate(label, bandwidth) {
+  let timer, count, start, bytes, measured
   function reset() {
     clearInterval(timer)
     timer = undefined
+    count = bytes = 0
+    measured = false
     label.textContent = '— FPS'
+    bandwidth.textContent = '— Mbps'
+  }
+  function begin() {
+    if (timer !== undefined) return
+    start = performance.now()
+    timer = setInterval(() => {
+      const now = performance.now()
+      const elapsed = now - start
+      label.textContent = Math.round((count * 1000) / elapsed) + ' FPS'
+      if (measured) bandwidth.textContent = formatBandwidth(bytes, elapsed)
+      count = bytes = 0
+      start = now
+    }, 1000)
   }
   reset()
   return {
     reset,
-    tick() {
-      if (timer === undefined) {
-        count = 0
-        start = performance.now()
-        timer = setInterval(() => {
-          const now = performance.now()
-          label.textContent = Math.round((count * 1000) / (now - start)) + ' FPS'
-          count = 0
-          start = now
-        }, 1000)
+    received(size) {
+      if (size === undefined) {
+        measured = false
+        bytes = 0
+        bandwidth.textContent = '— Mbps'
+        return
       }
+      if (!Number.isSafeInteger(size) || size < 0) return
+      begin()
+      measured = true
+      bytes += size
+    },
+    tick() {
+      begin()
       count++
     },
   }

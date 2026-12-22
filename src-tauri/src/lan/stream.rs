@@ -1,7 +1,7 @@
 use super::{
     Service,
     access::Grant,
-    flow::{AutoRate, Window},
+    flow::{AutoRate, TcpDelivery, Window},
     rtc,
 };
 use crate::capture::{Controller, Feed, Frame};
@@ -65,8 +65,10 @@ struct Active {
 }
 
 pub(super) enum Feedback {
+    Path(&'static str),
     Report { rtt: Option<Duration>, loss: f32 },
     ReceiverLoss(u32),
+    Received(u64, Instant),
     Delivered(u64, Instant),
     Resync,
 }
@@ -97,10 +99,14 @@ pub(super) async fn session(
         let result = tokio::select! {
             _ = app.shutdown.cancelled() => return,
             _ = grant.ended() => return,
-            result = timeout(Duration::from_secs(8), rtc::Link::open(&mut socket, peer)) => result,
+            result = timeout(Duration::from_secs(8), rtc::Link::open(&mut socket, peer, &app.rtc_tcp)) => result,
         };
         match result {
             Ok(Ok(link)) if app.target().await.is_ok() => Some(link),
+            Err(_) => {
+                let _ = socket.send(Message::Text("rtc-timeout".into())).await;
+                return;
+            }
             _ => {
                 let _ = socket.send(Message::Text("unavailable".into())).await;
                 return;
@@ -136,6 +142,7 @@ pub(super) async fn session(
     };
     let frames = async {
         let mut window = Window::new(config.jpeg());
+        let mut tcp = None::<TcpDelivery>;
         let scaled = adaptation == Adaptation::BitrateAndSize;
         let floor = if adaptation == Adaptation::Fixed {
             config.bitrate()
@@ -148,23 +155,44 @@ pub(super) async fn session(
         let mut reported = (bitrate.current(), 0);
         let mut last_report = None;
         loop {
-            let full = window.full(bitrate.current());
-            // While reducing the bitrate, let already sent data drain
-            // instead of filling the bottleneck with more high-rate frames.
-            let reducing = switching
+            // During a downshift, drain to the *new* queue budget before
+            // requesting its first keyframe. A full high-rate window can
+            // otherwise leave seconds of queued video on a slow VPN.
+            let sending_rate = switching.as_ref().map_or(bitrate.current(), |(next, _)| {
+                (*next).min(bitrate.current())
+            });
+            let reducing = sending_rate < bitrate.current();
+            let blocked = tcp
                 .as_ref()
-                .is_some_and(|(rate, _)| *rate < bitrate.current());
+                .and_then(|delivery| delivery.blocked_until(sending_rate, Instant::now()));
+            let full = blocked.is_some() || window.full(bitrate.current());
             let frame = tokio::select! {
                 biased;
                 event = feedback.recv() => {
+                    // Always retire acknowledged bytes and service keyframe
+                    // requests. Only estimate capacity while the source moves.
+                    let since = video.active_since(Instant::now());
+                    let active = switching.is_none() && bitrate.active(since);
                     let target = match event {
+                        Some(Feedback::Path(transport)) => {
+                            tcp = (transport == "tcp" && adaptation != Adaptation::Fixed).then(TcpDelivery::default);
+                            let status = serde_json::json!({ "transport": transport });
+                            let send = output.send(Message::Text(status.to_string().into()));
+                            if !matches!(timeout(Duration::from_secs(5), send).await, Ok(Ok(()))) {
+                                break;
+                            }
+                            None
+                        }
                         Some(Feedback::Resync) => { video.resync(); None },
                         Some(Feedback::Delivered(sequence, at)) => window.acknowledge(sequence, at, bitrate.current())
-                            .filter(|_| switching.is_none()).and_then(|sample| bitrate.observe(sample, at)),
-                        Some(Feedback::Report { rtt, loss }) if switching.is_none() =>
+                            .filter(|_| active).and_then(|sample| bitrate.observe(sample, at)),
+                        Some(Feedback::Received(total, at)) => tcp.as_mut()
+                            .and_then(|delivery| delivery.received(total, at, bitrate.current(), since.filter(|_|active)))
+                            .and_then(|kbps| bitrate.receiver_limit(kbps, at)),
+                        Some(Feedback::Report { rtt, loss }) if active =>
                             bitrate.observe_rtcp(rtt, loss, Instant::now()),
-                        Some(Feedback::ReceiverLoss(kbps)) if switching.is_none() =>
-                            bitrate.receiver_loss(kbps, Instant::now()),
+                        Some(Feedback::ReceiverLoss(kbps)) if active =>
+                            bitrate.receiver_limit(kbps, Instant::now()),
                         Some(Feedback::Report {..} | Feedback::ReceiverLoss(_)) => None,
                         None => break,
                     };
@@ -202,6 +230,7 @@ pub(super) async fn session(
                     },
                     Err(_) => break,
                 },
+                _ = async { tokio::time::sleep_until(blocked.unwrap()).await }, if blocked.is_some() => continue,
                 _ = sleep(Duration::from_secs(8)), if full => break,
             };
             let now = Instant::now();
@@ -220,6 +249,9 @@ pub(super) async fn session(
                     reported = stats;
                 }
                 if rtc {
+                    if let Some(delivery) = tcp.as_mut() {
+                        delivery.push(frame.payload_size());
+                    }
                     media
                         .send((frame, bitrate.current()))
                         .await
@@ -257,6 +289,11 @@ pub(super) async fn session(
                 Message::Text(data) if rtc && data.len() <= 16 && data.starts_with("rtc-loss:") => {
                     if let Ok(kbps) = data[9..].parse() {
                         let _ = notify.try_send(Feedback::ReceiverLoss(kbps));
+                    }
+                }
+                Message::Text(data) if rtc && data.len() <= 27 && data.starts_with("rtc-rx:") => {
+                    if let Ok(total) = data[7..].parse() {
+                        let _ = notify.try_send(Feedback::Received(total, Instant::now()));
                     }
                 }
                 Message::Pong(bytes) if !rtc => {

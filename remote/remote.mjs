@@ -6,9 +6,10 @@ import { bindPhoneInput } from './input.mjs'
 const $ = (id) => document.getElementById(id)
 const canvas = $('display')
 const native = $('native-video')
-const rate = frameRate($('fps'))
+const rate = frameRate($('fps'), $('bandwidth'))
 const details = $('stream-details')
 const network = $('network-info')
+const routeInfo = $('route-info')
 let effectiveMbps = 0
 const quality = $('quality')
 const resolution = $('resolution')
@@ -48,7 +49,11 @@ function state(label, mode = 'waiting') {
 const installed = navigator.standalone || matchMedia('(display-mode: standalone)').matches
 const view = $('view')
 const screenBox = $('screen')
+const backdrop = $('backdrop')
 const ambient = $('ambient').getContext('2d')
+const alternate = $('ambient-next').getContext('2d')
+// Sample only once per fade. All blending is handled by the compositor.
+const tintInterval = 680
 let nextTint = 0,
   tintTimer
 function tint() {
@@ -66,9 +71,13 @@ function tint() {
   if (source === native && (!native.videoWidth || native.readyState < 2)) return
   // The backdrop must never interrupt playback, even if the browser denies
   // drawing video into a canvas. No pixel readback or extra stream.
-  nextTint = performance.now() + 1000
+  const useOverlay = !!alternate && nextTint !== 0 && !backdrop.classList.contains('alternate')
+  const buffer = useOverlay ? alternate : ambient
+  nextTint = performance.now() + tintInterval
   try {
-    ambient.drawImage(source, 0, 0, ambient.canvas.width, ambient.canvas.height)
+    buffer.drawImage(source, 0, 0, buffer.canvas.width, buffer.canvas.height)
+    backdrop.classList.add('ready')
+    backdrop.classList.toggle('alternate', useOverlay)
   } catch {
     clearTint()
     nextTint = Infinity
@@ -77,7 +86,9 @@ function tint() {
 function clearTint() {
   clearTimeout(tintTimer)
   tintTimer = undefined
-  ambient?.clearRect(0, 0, ambient.canvas.width, ambient.canvas.height)
+  backdrop.classList.remove('ready', 'alternate')
+  for (const buffer of [ambient, alternate])
+    buffer?.clearRect(0, 0, buffer.canvas.width, buffer.canvas.height)
   nextTint = 0
 }
 
@@ -133,7 +144,7 @@ function describeLive(w, h, player) {
   )
   if (isRtc()) {
     details.textContent = 'WebRTC · ' + details.textContent
-    $('state').title = details.textContent
+    $('state').title = details.textContent + (routeInfo.hidden ? '' : ' · ' + routeInfo.textContent)
   } else $('state').title = details.textContent + ' · ' + (player ? '原生播放器' : 'WebCodecs')
 }
 function present(w, h, mode, player = false) {
@@ -144,7 +155,6 @@ function present(w, h, mode, player = false) {
   if (!w || !h || w > 8192 || h > 8192) throw Error('画面尺寸异常')
   if (canvas.width !== w || canvas.height !== h || canvas.hidden) {
     input.cancel()
-    clearTint()
     canvas.width = w
     canvas.height = h
     $('dimensions').textContent = w + ' × ' + h
@@ -181,6 +191,8 @@ function reset(message) {
   details.classList.add('pending')
   if (effectiveMbps) showTarget(0)
   network.hidden = true
+  routeInfo.hidden = true
+  routeInfo.textContent = ''
   quality.title = '投屏分辨率'
   generation++
   clearTimeout(streamTimer)
@@ -213,6 +225,8 @@ function signedOut(message = '') {
   $('password').value = ''
   if (!message) $('remember').checked = false
   mode.value = 'direct'
+  transport.value = 'auto'
+  fallback = ''
   adaptiveSize.checked = false
   describeMode()
   $('password').type = 'password'
@@ -287,6 +301,8 @@ async function snapshot(id) {
   if (id !== generation) return
   try {
     const blob = await (await api('frame')).blob()
+    if (id !== generation) return
+    rate.received(blob.size)
     const url = URL.createObjectURL(blob)
     try {
       const image = new Image()
@@ -320,6 +336,8 @@ function unavailable(reason) {
 }
 
 const mode = $('stream-mode')
+const transport = $('rtc-transport')
+let fallback = ''
 const fpsLimit = $('fps-limit')
 const bitrate = $('bitrate')
 const adaptiveSize = $('adaptive-size')
@@ -331,6 +349,7 @@ const codec = () => (mode.value === 'h265' || mode.value === 'rtc-hevc' ? 'h265'
 const codecName = () => (codec() === 'h265' ? 'H.265' : 'H.264')
 // Start every visit in direct mode, even if the browser restored form fields.
 mode.value = 'direct'
+transport.value = 'auto'
 adaptiveSize.checked = false
 function showTarget(mbps) {
   effectiveMbps = mbps
@@ -338,6 +357,7 @@ function showTarget(mbps) {
   bitrate.options[0].text = '自动 · ' + auto + ' Mbps'
 }
 function describeMode() {
+  transport.hidden = $('tools').querySelector('label[for="rtc-transport"]').hidden = !isRtc()
   resolution.value = quality.value
   resolution.disabled = quality.disabled = fpsLimit.disabled = mode.value === 'still'
   bitrate.disabled = mode.value === 'jpeg' || mode.value === 'still'
@@ -347,9 +367,13 @@ function describeMode() {
   $('tools').querySelector('label[for="bitrate"]').hidden = bitrate.disabled
   bitrateMenu(bitrate, Number(quality.value), Number(fpsLimit.value), Number(bitrate.value))
   $('mode-info').textContent = {
-    direct: '自动码率会随网络状况调整，最高值取决于分辨率和帧率。手动选择后保持固定。',
-    h265: '自动码率会随网络状况调整，手动选择后保持固定。编码器可能会略微缩小画面尺寸。',
-    rtc: '视频走局域网 UDP 8844–8847，控制继续走加密连接。弱网建议使用自动码率，连接失败可切回 H.264 直传。',
+    direct: '直传使用加密连接 TCP 8843。自动码率随网络调整，手动选择后保持固定。',
+    h265: '直传使用加密连接 TCP 8843。手动选择码率后保持固定。编码器可能会略微缩小画面尺寸。',
+    rtc: {
+      auto: '优先使用 UDP 8844–8847，也可走 TCP 8843。网络不通时改用同编码直传。',
+      tcp: '通过 TCP 8843 连接，不使用 UDP。若浏览器无法建立连接，将改用同编码直传。',
+      udp: '仅尝试 UDP 8844–8847。通过 VPN 访问时，建议选择自动或 TCP。',
+    }[transport.value],
     jpeg: '可调整分辨率。电脑逐帧转为 JPEG，不使用视频码率，最多 20 FPS。',
     still: '定时获取原始尺寸的手机截图。切换到直传模式可调整分辨率、码率和帧率。',
   }[isRtc() ? 'rtc' : mode.value]
@@ -386,6 +410,10 @@ function live(id, jpeg, player) {
   const format = codec()
   const hevc = format === 'h265'
   const name = codecName()
+  if (fallback && !rtc && !jpeg) {
+    routeInfo.textContent = fallback
+    routeInfo.hidden = false
+  }
   let config,
     width,
     height,
@@ -397,7 +425,14 @@ function live(id, jpeg, player) {
   let lastDraw = -Infinity
   let changingSize = false
   function report(data) {
-    const { bitrate: bits, skipped } = JSON.parse(data)
+    const { bitrate: bits, skipped, transport: path } = JSON.parse(data)
+    if (rtc && (path === 'tcp' || path === 'udp')) {
+      decoder.transport(path)
+      routeInfo.textContent = path === 'tcp' ? '视频通道 · TCP 8843' : '视频通道 · UDP'
+      routeInfo.hidden = false
+      if (!canvas.hidden) describeLive(canvas.width, canvas.height, player)
+      return
+    }
     if (!Number.isSafeInteger(bits) || bits < 1 || !Number.isSafeInteger(skipped) || skipped < 0) return
     const messages = []
     if (!jpeg && bitrate.value === '0') {
@@ -428,6 +463,19 @@ function live(id, jpeg, player) {
     if (id !== generation) return
     if (canvas.hidden) fail(message)
     else reconnect('WebRTC 连接中断，正在重新连接…')
+  }
+  function unreachable() {
+    if (id !== generation) return
+    if (!canvas.hidden) return reconnect('WebRTC 连接中断，正在重新连接…')
+    if (transport.value === 'udp') return fail('UDP 未接通，请在网络路径中选择「TCP · 适合 VPN」')
+    if (typeof VideoDecoder !== 'function' && !mediaSource()) return fail('WebRTC 网络未接通')
+    // Keep HEVC/AVC, resolution, rate and the existing login. Never enable
+    // JPEG, change codecs, or replay an input on the replacement socket.
+    mode.value = hevc ? 'h265' : 'direct'
+    fallback = 'WebRTC 未接通，已切换到 ' + name + ' 直传 · TCP 8843'
+    describeMode()
+    toast(fallback)
+    void start()
   }
   function fail(message) {
     if (generation === id) unavailable(message + '。请重试或在设置里更改传输模式。')
@@ -574,6 +622,7 @@ function live(id, jpeg, player) {
     const params = new URLSearchParams({ size: quality.value, fps: fpsLimit.value })
     if (jpeg) params.set('jpeg', '1')
     if (rtc) params.set('rtc', '1')
+    if (rtc && transport.value !== 'auto') params.set('transport', transport.value)
     if (adaptiveSize.checked && !adaptiveSize.disabled) params.set('adaptive', '1')
     if (hevc) params.set('codec', format)
     if (!jpeg && bitrate.value !== '0') params.set('mbps', bitrate.value)
@@ -583,32 +632,32 @@ function live(id, jpeg, player) {
       decoder = receiveRtc(native, socket, {
         hevc,
         automatic: bitrate.value === '0',
+        received: rate.received,
         present: (w, h) => {
           if (id === generation) present(w, h, 'live', true)
         },
         fail: rtcError,
+        unreachable,
       })
     }
     socket.binaryType = 'arraybuffer'
     heartbeat = setInterval(() => {
       if (socket.readyState === 1) socket.send('keepalive')
     }, 18000)
-    streamTimer = setTimeout(
-      () => fail(rtc ? 'WebRTC 未收到视频，请检查局域网 UDP 连接' : '等待投屏超时'),
-      rtc ? 13000 : 10000,
-    )
+    streamTimer = setTimeout(() => (rtc ? unreachable() : fail('等待投屏超时')), rtc ? 13000 : 10000)
     socket.onclose = () => {
       if (id !== generation) return
-      if (rtc) return rtcError('WebRTC 已断开，请检查局域网 UDP 连接')
+      if (rtc) return rtcError('WebRTC 已断开，请检查网络连接')
       if (canvas.hidden) fail(hevc ? '手机未能启动 H.265 投屏' : '投屏连接失败')
       else reconnect('正在重新连接投屏…')
     }
     socket.onmessage = ({ data }) => {
       if (id !== generation) return
+      if (rtc && data === 'rtc-timeout') return unreachable()
       if (data === 'unavailable')
         return fail(
           rtc
-            ? 'WebRTC 连接失败，请检查浏览器 ' + name + ' 支持和局域网 UDP 连接'
+            ? 'WebRTC 连接失败，请检查浏览器 ' + name + ' 支持和网络路径'
             : '手机未能启动 ' + name + ' 编码',
         )
       if (rtc && typeof data === 'string' && data.startsWith('v=0')) return decoder.answer(data)
@@ -622,6 +671,7 @@ function live(id, jpeg, player) {
         return
       }
       if (!(data instanceof ArrayBuffer) || data.byteLength < 12) return fail('视频数据异常')
+      rate.received(jpeg ? data.byteLength : data.byteLength - 12)
       if (jpeg) return void imagePacket(data)
       try {
         packet(data)
@@ -669,9 +719,14 @@ resolution.onchange = () => {
   quality.value = resolution.value
   applyStreamSettings()
 }
-for (const select of [quality, mode, bitrate, fpsLimit, adaptiveSize])
+for (const select of [quality, transport, bitrate, fpsLimit, adaptiveSize])
   select.onchange = applyStreamSettings
+mode.onchange = () => {
+  fallback = ''
+  applyStreamSettings()
+}
 $('use-avc').onclick = () => {
+  fallback = ''
   mode.value = 'direct'
   applyStreamSettings()
 }

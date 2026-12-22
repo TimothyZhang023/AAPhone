@@ -102,6 +102,81 @@ impl Window {
     }
 }
 
+// TCP retransmits losses below WebRTC. Compare submitted video bytes with
+// cumulative RTP payload received by this viewer. Do not compare the codec's
+// configured target with the bitrate of a quiet or easily compressed scene.
+#[derive(Default)]
+pub(super) struct TcpDelivery {
+    pending: u64,
+    last: Option<(Instant, u64)>,
+    slow: Option<(Instant, u64)>,
+}
+
+impl TcpDelivery {
+    const EXPIRY: Duration = Duration::from_millis(500);
+
+    fn budget(rate: u32) -> u64 {
+        // About two browser measurement intervals plus room for one burst.
+        (u64::from(rate) * 96 / 8000).max(36 * 1024)
+    }
+
+    pub fn push(&mut self, bytes: usize) {
+        if self.last.is_some() {
+            // Leave headroom for differences between Annex B and RTP payload
+            // sizes. This is a short-lived queue estimate, never a byte quota.
+            self.pending = self.pending.saturating_add((bytes as u64) * 99 / 100);
+        }
+    }
+
+    // Optional browser statistics must never stall a stream indefinitely.
+    pub fn blocked_until(&self, rate: u32, now: Instant) -> Option<Instant> {
+        let expiry = self.last?.0 + Self::EXPIRY;
+        (now < expiry && self.pending >= Self::budget(rate)).then_some(expiry)
+    }
+
+    pub fn received(
+        &mut self,
+        total: u64,
+        at: Instant,
+        rate: u32,
+        active_since: Option<Instant>,
+    ) -> Option<u32> {
+        let (last, old) = self.last.replace((at, total))?;
+        if old > total || at.saturating_duration_since(last) >= Self::EXPIRY {
+            self.pending = 0;
+            self.slow = None;
+            return None;
+        }
+        let delivered = total - old;
+        let interval = at.saturating_duration_since(last).as_millis() as u64;
+        let budget = Self::budget(rate);
+        let timely = delivered.saturating_mul(12_000) >= u64::from(rate) * interval.max(1);
+        // A full pipe on a high-latency route can have a large but *stable*
+        // amount of data in flight. Rebase when that pipe drains at speed.
+        if timely || (interval >= 135 && delivered >= budget / 3) {
+            self.pending = 0;
+            self.slow = None;
+            return None;
+        }
+        self.pending = self.pending.saturating_sub(delivered);
+        if self.pending < budget * 2 / 3 || active_since.is_none_or(|start| last < start) {
+            self.slow = None;
+            return None;
+        }
+        // Do not mix the last burst from a faster link into the estimate.
+        let (start, base) = *self.slow.get_or_insert((at, total));
+        let ms = at.saturating_duration_since(start).as_millis() as u64;
+        if ms < 75 {
+            return None;
+        }
+        self.slow = None;
+        let kbps = (total - base).saturating_mul(8) / ms;
+        // A stable propagation delay or a single large keyframe is not
+        // evidence of a collapse. Require sustained debt AND low delivery.
+        (kbps > 0 && kbps < u64::from(rate) / 1500).then_some(kbps as u32)
+    }
+}
+
 pub(super) struct Sample {
     delay: Duration,
     full: bool,
@@ -117,6 +192,7 @@ struct Congestion {
 pub(super) struct AutoRate {
     ceiling: u32,
     current: u32,
+    active_since: Option<Instant>,
     pressure: Option<Congestion>,
     rtcp_pressure: Option<Instant>,
     last_slow: Instant,
@@ -132,6 +208,7 @@ impl AutoRate {
         Self {
             ceiling,
             current: ceiling,
+            active_since: None,
             floor,
             pressure: None,
             rtcp_pressure: None,
@@ -147,10 +224,20 @@ impl AutoRate {
         self.current
     }
 
+    // A pause is neither congestion nor recovery. Forget incomplete evidence
+    // across gaps, even if no acknowledgements arrived while the phone was idle.
+    pub fn active(&mut self, since: Option<Instant>) -> bool {
+        if self.active_since != since {
+            self.active_since = since;
+            self.clear_samples();
+        }
+        since.is_some() && self.floor != self.ceiling
+    }
+
     // The receiver can observe a sudden bandwidth collapse before a
     // transport report makes the round trip. Treat this as a downshift
     // hint only, allowing for retransmits and bursty Android encoders.
-    pub fn receiver_loss(&mut self, kbps: u32, now: Instant) -> Option<u32> {
+    pub fn receiver_limit(&mut self, kbps: u32, now: Instant) -> Option<u32> {
         if self.floor == self.ceiling || !(1..=100_000).contains(&kbps) {
             return None;
         }
@@ -226,7 +313,12 @@ impl AutoRate {
     // A full window alone is normal on a high-RTT link. React only to
     // sustained delay or a severe shortfall in delivered throughput.
     pub fn observe(&mut self, sample: Sample, now: Instant) -> Option<u32> {
-        if self.floor == self.ceiling || now < self.cooldown {
+        if self.floor == self.ceiling
+            || now < self.cooldown
+            || self
+                .active_since
+                .is_some_and(|start| now.saturating_duration_since(start) < sample.delay)
+        {
             return None;
         }
         // Tiny delta frames can arrive quickly even over a narrow link.
@@ -307,13 +399,17 @@ impl AutoRate {
         None
     }
 
-    pub fn switched(&mut self, rate: u32, now: Instant) {
-        self.current = rate;
+    fn clear_samples(&mut self) {
         self.rtcp_pressure = None;
         self.burst_limit = None;
         self.pressure = None;
         self.good_frames = 0;
         self.fast_frames = 0;
+    }
+
+    pub fn switched(&mut self, rate: u32, now: Instant) {
+        self.current = rate;
+        self.clear_samples();
         self.last_slow = now;
         self.cooldown = now + Duration::from_secs(3);
     }
@@ -326,6 +422,98 @@ mod tests {
     const RATE: u32 = 24_000_000;
 
     #[test]
+    fn tcp_uses_progress_and_queued_bytes_instead_of_low_bitrate_alone() {
+        let start = Instant::now();
+        let t = |ms| start + Duration::from_millis(ms);
+        let mut tcp = TcpDelivery::default();
+        assert!(tcp.blocked_until(RATE, start).is_none());
+        let active = Some(start);
+        assert_eq!(tcp.received(0, start, RATE, active), None);
+        // 1 Mbps of actual video with a 24 Mbps target still drains on time.
+        for i in 1..=5 {
+            tcp.push(10_000);
+            assert_eq!(tcp.received(i * 10_000, t(i * 80), RATE, active), None);
+        }
+        tcp.push(550_000);
+        assert!(tcp.blocked_until(RATE, t(405)).is_some());
+        assert_eq!(tcp.received(85_000, t(480), RATE, active), None);
+        assert_eq!(tcp.received(120_000, t(560), RATE, active), Some(3500));
+        // An idle source and an expired or restarted browser counter clear the estimate.
+        tcp.push(500_000);
+        assert_eq!(tcp.received(130_000, t(720), RATE, None), None);
+        assert!(tcp.blocked_until(RATE, t(1230)).is_none());
+        assert_eq!(tcp.received(140_000, t(1240), RATE, active), None);
+        assert_eq!(tcp.pending, 0);
+        tcp.push(500_000);
+        assert_eq!(tcp.received(1, t(1320), RATE, active), None);
+        assert_eq!(tcp.pending, 0);
+    }
+
+    #[test]
+    fn tcp_rebases_after_propagation_delay_and_ignores_old_acknowledgements() {
+        let start = Instant::now();
+        let t = |ms| start + Duration::from_millis(ms);
+        let mut tcp = TcpDelivery::default();
+        let active = Some(start);
+        tcp.received(0, start, RATE, active);
+        tcp.push(600_000);
+        assert!(tcp.blocked_until(RATE, t(100)).is_some());
+        assert_eq!(tcp.received(180_000, t(160), RATE, active), None);
+        assert!(tcp.blocked_until(RATE, t(161)).is_none());
+        for i in 1..=8 {
+            tcp.push(180_000);
+            assert_eq!(
+                tcp.received((i + 1) * 180_000, t(160 + i * 60), RATE, active),
+                None
+            );
+        }
+        let mut auto = AutoRate::new(RATE, 500_000, start);
+        assert!(auto.active(Some(t(1000))));
+        assert_eq!(auto.observe(sample(600), t(1200)), None);
+        assert!(auto.pressure.is_none());
+    }
+
+    #[test]
+    fn idle_breaks_partial_congestion_and_recovery_samples_on_both_transports() {
+        let start = Instant::now();
+        let mut rate = AutoRate::new(RATE, 500_000, start);
+        let late = Some(Duration::from_millis(160));
+        assert!(rate.active(Some(start)));
+        assert_eq!(
+            rate.observe(sample(175), start + Duration::from_millis(180)),
+            None
+        );
+        assert_eq!(rate.observe_rtcp(late, 0.5, start), None);
+        let next = start + Duration::from_millis(900);
+        // A new run of frames, with no feedback during the pause.
+        assert!(rate.active(Some(next)));
+        assert_eq!(
+            rate.observe(sample(175), next + Duration::from_millis(180)),
+            None
+        );
+        assert_eq!(rate.observe_rtcp(late, 0.5, next), None);
+        assert!(!rate.active(None));
+        assert_eq!(rate.current(), RATE);
+        assert!(rate.pressure.is_none() && rate.rtcp_pressure.is_none());
+        rate.switched(1_500_000, next);
+        let later = next + Duration::from_secs(6);
+        assert!(rate.active(Some(later)));
+        for _ in 0..59 {
+            assert_eq!(
+                rate.observe(sample(14), later + Duration::from_millis(20)),
+                None
+            );
+        }
+        assert!(!rate.active(None));
+        assert!(rate.active(Some(later + Duration::from_secs(9))));
+        assert_eq!(
+            rate.observe(sample(14), later + Duration::from_millis(9020)),
+            None
+        );
+        assert_eq!(rate.current(), 1_500_000);
+    }
+
+    #[test]
     fn rtcp_reacts_to_loss_and_only_recovers_on_healthy_feedback() {
         let start = Instant::now();
         let mut rate = AutoRate::new(RATE, 1_000_000, start);
@@ -333,10 +521,10 @@ mod tests {
         let queued = Some(Duration::from_millis(175));
         let manual = &mut AutoRate::new(RATE, RATE, start);
         assert_eq!(manual.observe_rtcp(queued, 0.94, start), None);
-        assert_eq!(manual.receiver_loss(3300, start), None);
-        assert_eq!(rate.receiver_loss(3300, start), Some(1_500_000));
+        assert_eq!(manual.receiver_limit(3300, start), None);
+        assert_eq!(rate.receiver_limit(3300, start), Some(1_500_000));
         for invalid in [0, 25000, u32::MAX] {
-            assert_eq!(rate.receiver_loss(invalid, start), None);
+            assert_eq!(rate.receiver_limit(invalid, start), None);
         }
         assert_eq!(rate.observe_rtcp(queued, 0.0, start), None);
         assert_eq!(rate.observe_rtcp(quick, 0.01, start), None);
@@ -372,20 +560,20 @@ mod tests {
         let queued = Some(Duration::from_millis(200));
         assert_eq!(rate.observe_rtcp(queued, 0.65, start), None);
         assert_eq!(
-            rate.receiver_loss(3350, start + Duration::from_millis(90)),
+            rate.receiver_limit(3350, start + Duration::from_millis(90)),
             Some(1_500_000)
         );
         rate.switched(6_000_000, start);
         assert_eq!(
-            rate.receiver_loss(3300, start + Duration::from_millis(800)),
+            rate.receiver_limit(3300, start + Duration::from_millis(800)),
             None
         );
         assert_eq!(
-            rate.receiver_loss(5500, start + Duration::from_millis(1400)),
+            rate.receiver_limit(5500, start + Duration::from_millis(1400)),
             None
         );
         assert_eq!(
-            rate.receiver_loss(3300, start + Duration::from_millis(1400)),
+            rate.receiver_limit(3300, start + Duration::from_millis(1400)),
             Some(1_500_000)
         );
         let t = start + Duration::from_secs(4);

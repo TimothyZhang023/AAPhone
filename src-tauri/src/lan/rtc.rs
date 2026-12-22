@@ -1,5 +1,8 @@
 //! LAN-only WebRTC video. Signalling and commands stay on the authenticated
 //! WebSocket. ICE Lite only answers a browser at the same address as that socket.
+mod tcp;
+pub(super) use tcp::Hub as TcpHub;
+
 use super::stream::Feedback;
 use crate::capture::Frame;
 use aaphone_core::mirror::VideoCodec;
@@ -17,18 +20,26 @@ use str0m::{
     Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig,
     change::SdpOffer,
     media::{MediaTime, Mid, Pt},
-    net::{Protocol, Receive},
+    net::{Protocol, Receive, TcpType},
     rtp::Extension,
 };
 use tokio::{net::UdpSocket, sync::mpsc, time::sleep_until};
 
 const RTX_PACKETS: usize = 1536;
 
+#[derive(serde::Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Transport {
+    Udp,
+    Tcp,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Endpoint {
     pub local: IpAddr,
     pub peer: IpAddr,
     pub codec: VideoCodec,
+    pub transport: Option<Transport>,
 }
 
 impl Endpoint {
@@ -178,8 +189,10 @@ impl Payloads {
 pub(super) struct Link {
     pacer: Pacer,
     rtc: Rtc,
-    socket: UdpSocket,
-    local: SocketAddr,
+    udp: Option<UdpSocket>,
+    tcp: Option<tcp::Channel>,
+    tcp_local: SocketAddr,
+    path: Option<Protocol>,
     peer: IpAddr,
     track: Option<Mid>,
     payloads: Payloads,
@@ -196,13 +209,17 @@ impl Link {
         self.payloads.hevc.is_none() && !self.payloads.has_high()
     }
 
-    pub async fn open(ws: &mut WebSocket, endpoint: Endpoint) -> Result<Self> {
+    pub async fn open(ws: &mut WebSocket, endpoint: Endpoint, hub: &TcpHub) -> Result<Self> {
         let Some(Ok(Message::Text(text))) = ws.recv().await else {
             bail!("expected offer")
         };
         let offer = video_offer(&text)?;
-        let socket = endpoint.bind().await?;
-        let local = socket.local_addr()?;
+        let udp = match endpoint.transport {
+            Some(Transport::Tcp) => None,
+            Some(Transport::Udp) => Some(endpoint.bind().await?),
+            None => endpoint.bind().await.ok(),
+        };
+        let tcp_local = SocketAddr::new(endpoint.local, super::PORT);
         let now = Instant::now();
         let mut config = RtcConfig::new()
             .set_ice_lite(true)
@@ -230,8 +247,23 @@ impl Link {
             }
         };
         let mut rtc = config.build(now);
-        rtc.add_local_candidate(Candidate::host(local, "udp")?)
-            .context("local UDP address")?;
+        if let Some(socket) = &udp {
+            rtc.add_local_candidate(Candidate::host(socket.local_addr()?, Protocol::Udp)?)
+                .context("local UDP address")?;
+        }
+        let mut registration = if endpoint.transport != Some(Transport::Udp) {
+            let candidate = Candidate::builder()
+                .tcp()
+                .host(tcp_local)
+                .tcptype(TcpType::Passive)
+                .build()?;
+            rtc.add_local_candidate(candidate)
+                .context("local TCP address")?;
+            let ufrag = rtc.direct_api().local_ice_credentials().ufrag;
+            Some(hub.register(tcp_local, endpoint.peer, ufrag)?)
+        } else {
+            None
+        };
         let answer = rtc.sdp_api().accept_offer(offer)?.to_sdp_string();
         ensure!(
             answer.contains("a=sendonly") && answer.contains(codec),
@@ -241,8 +273,10 @@ impl Link {
         let mut link = Self {
             pacer: Pacer::default(),
             rtc,
-            socket,
-            local,
+            udp,
+            tcp: None,
+            tcp_local,
+            path: None,
             peer: endpoint.peer,
             track: None,
             payloads: Payloads::default(),
@@ -260,29 +294,63 @@ impl Link {
                 return Ok(link);
             }
             tokio::select! {
-                result = link.socket.recv_from(&mut buf) => {
-                    let (n, source) = result?;
-                    link.receive(source, &buf[..n])?;
+                incoming = async { registration.as_mut().unwrap().rx.recv().await }, if registration.is_some() && link.tcp.is_none() => {
+                    if let Some(pending) = incoming {
+                        link.accept(pending)?;
+                    }
                 }
+                result = link.read(&mut buf) => result?,
                 _ = sleep_until(wake.into()) => link.rtc.handle_input(Input::Timeout(Instant::now()))?,
                 _ = ws.recv() => bail!("viewer left during negotiation"),
             }
         }
     }
 
-    fn receive(&mut self, source: SocketAddr, buf: &[u8]) -> Result<()> {
-        if source.ip() == self.peer
-            && let Ok(contents) = buf.try_into()
-        {
-            self.rtc.handle_input(Input::Receive(
-                Instant::now(),
-                Receive {
-                    proto: Protocol::Udp,
-                    source,
-                    destination: self.local,
-                    contents,
-                },
-            ))?;
+    fn accept(&mut self, incoming: tcp::Incoming) -> Result<()> {
+        let request = Input::Receive(
+            Instant::now(),
+            Receive {
+                proto: Protocol::Tcp,
+                source: incoming.channel.peer,
+                destination: self.tcp_local,
+                contents: incoming.first.as_ref().try_into()?,
+            },
+        );
+        // Matching an ICE username only routes a packet. Let the ICE
+        // stack check the binding before assigning the session's TCP slot.
+        if incoming.channel.peer.ip() == self.peer && self.rtc.accepts(&request) {
+            self.rtc.handle_input(request)?;
+            self.tcp = Some(incoming.channel);
+        }
+        Ok(())
+    }
+
+    async fn read(&mut self, buf: &mut [u8]) -> Result<()> {
+        tokio::select! {
+            result = async {self.udp.as_ref().unwrap().recv_from(buf).await}, if self.udp.is_some() => {
+                let (n, source) = result?;
+                if source.ip() == self.peer && let Ok(contents) = buf[..n].try_into() {
+                    self.rtc.handle_input(Input::Receive(Instant::now(), Receive {
+                        proto: Protocol::Udp, source,
+                        destination: self.udp.as_ref().unwrap().local_addr()?, contents,
+                    }))?;
+                }
+            }
+            packet = async {self.tcp.as_mut().unwrap().read().await}, if self.tcp.is_some() => {
+                if let Some(packet) = packet {
+                    let source = self.tcp.as_ref().unwrap().peer;
+                    if let Ok(contents) = packet.as_ref().try_into() {
+                        self.rtc.handle_input(Input::Receive(Instant::now(), Receive {
+                            proto: Protocol::Tcp, source, destination: self.tcp_local, contents,
+                        }))?;
+                    }
+                } else {
+                    self.tcp = None;
+                    // A browser may close the unused TCP check after nominating UDP.
+                    ensure!(self.path != Some(Protocol::Tcp), "TCP media closed");
+                }
+            }
+            else => std::future::pending::<()>().await,
         }
         Ok(())
     }
@@ -290,15 +358,29 @@ impl Link {
     async fn flush(&mut self, tx: Option<&mpsc::Sender<Feedback>>) -> Result<Instant> {
         while self.rtc.is_alive() {
             match self.rtc.poll_output()? {
-                Output::Timeout(wake) => return Ok(wake),
+                Output::Timeout(wake) => {
+                    if let Some(channel) = &mut self.tcp {
+                        channel.flush().await?;
+                    }
+                    return Ok(wake);
+                }
                 Output::Transmit(data) => {
-                    if data.destination.ip() == self.peer {
+                    if data.destination.ip() != self.peer {
+                        continue;
+                    }
+                    if data.proto == Protocol::Tcp {
+                        if let Some(channel) = &mut self.tcp
+                            && data.destination == channel.peer
+                        {
+                            channel.send(Vec::from(data.contents).into()).await?;
+                        }
+                    } else if data.proto == Protocol::Udp
+                        && let Some(udp) = &self.udp
+                    {
                         if let Some(at) = self.pacer.send_at(data.contents.len(), Instant::now()) {
                             sleep_until(at.into()).await;
                         }
-                        self.socket
-                            .send_to(&data.contents, data.destination)
-                            .await?;
+                        udp.send_to(&data.contents, data.destination).await?;
                     }
                 }
                 Output::Event(Event::IceConnectionStateChange(
@@ -334,6 +416,19 @@ impl Link {
                     }
                 }
                 Output::Event(Event::PeerStats(stats)) => {
+                    if let Some(pair) = stats.selected_candidate_pair
+                        && let Some(tx) = tx
+                        && self.path != Some(pair.protocol)
+                    {
+                        let name = if pair.protocol == Protocol::Tcp {
+                            "tcp"
+                        } else {
+                            "udp"
+                        };
+                        if tx.try_send(Feedback::Path(name)).is_ok() {
+                            self.path = Some(pair.protocol);
+                        }
+                    }
                     if let Some(loss) = stats.egress_loss_fraction
                         && let Some(tx) = tx
                     {
@@ -411,10 +506,7 @@ impl Link {
         loop {
             let wake = self.flush(Some(&tx)).await?;
             tokio::select! {
-                result = self.socket.recv_from(&mut buf) => {
-                    let (n,source) = result?;
-                    self.receive(source,&buf[..n])?;
-                }
+                result = self.read(&mut buf) => result?,
                 _ = sleep_until(wake.into()) => self.rtc.handle_input(Input::Timeout(Instant::now()))?,
                 frame = frames.recv() => {
                     let Some((frame, rate)) = frame else {return Ok(())};
