@@ -15,6 +15,7 @@ description: '通过 AAPhone 和本机 ADB 操作已授权的 Android 实体手�
 
 - `android_info` 给出前台包名和实际屏幕尺寸。优先使用 `android_ui` 的可见节点，必要时用 `android_screenshot` 查看图像。脚本模式用 `node scripts/phone.mjs android_screenshot --image screen.png` 将截图保存到当前任务的临时目录。安全界面可能返回黑屏。
 - 优先用 `android_tap_node` 精确匹配唯一标签、描述或资源 ID。坐标用原图像素，左上角为原点。用 `android_tap`、`android_swipe`、`android_key` 操作。长按用相同起止点，时长至少 600 毫秒。旋转或界面改变后重新读取。
+- 编辑文字时，`android_key` 的 `delete` 删除光标前的字符，`forward_delete` 删除光标后的字符。核对光标所在输入框和结果后再继续。
 - 用 `android_apps` 确认包名，系统应用需设置 `include_system`。`android_launch` 打开应用，`android_panel` 打开通知栏、设置或配套程序。仅在用户要求强行停止时使用 `android_stop`。
 - 确认输入焦点后用 `android_type`。部分中文输入法会改写按键输入的英文字母和句点。输入后先核对屏幕实际内容，发现不符时不要重复输入或提交。中文、换行或字面量 `%s` 需要 `paste=true`，会覆盖手机剪贴板。输入和提交是两个动作。核验结果后再决定是否重复或继续，尤其是发送、购买和删除等操作。
 

@@ -36,7 +36,7 @@ type Diagnostics = { database: string; plugin_files: boolean; license: string }
 export class Devices {
   private state?: Status
   private info?: Info
-  private preview = new Preview()
+  private preview = new Preview((value) => this.inputDialog(value))
   private reading?: Promise<void>
   private infoId = 0
   private detailsAt = 0
@@ -378,11 +378,12 @@ export class Devices {
     toast('截图已保存至 ' + file)
   }
 
-  private inputDialog() {
+  private inputDialog(initial = '') {
     const serial = this.target()
     const active = show('输入文字')
     const text = el('textarea', 'field')
     text.rows = 4
+    text.value = initial
     text.maxLength = 2048
     text.placeholder = '输入要写入手机的文字'
     text.setAttribute('aria-label', '输入文字')
@@ -396,6 +397,7 @@ export class Devices {
         ? '粘贴会覆盖手机剪贴板，适用于中文和多行文字。请先选中手机输入框。'
         : '请先选中手机输入框。仅输入文字，不会自动提交。'
     }
+    sync()
     text.oninput = sync
     paste.control.onchange = sync
     body.append(text, paste.holder, warning)
@@ -403,6 +405,7 @@ export class Devices {
       '写入手机',
       async () => {
         if (!text.value) throw new Error('请填写文字')
+        if (text.value.length > text.maxLength) throw new Error('请缩短到 2048 个字符以内')
         await this.operate({ op: 'text', text: text.value, paste: paste.control.checked }, serial)
         if (active()) close()
         toast('输入请求已发送，请核对手机画面')
@@ -411,7 +414,7 @@ export class Devices {
       'Keyboard',
     )
     text.onkeydown = (e) => {
-      if (e.key === 'Enter' && e.ctrlKey) {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
         e.preventDefault()
         submit.click()
       }

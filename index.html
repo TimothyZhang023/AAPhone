@@ -105,14 +105,24 @@
           <div class="spacer"></div>
           <label class="quality" title="投屏最长边">
             <select id="quality" aria-label="投屏清晰度">
+              <option value="0" selected>原画</option>
               <option value="720">流畅 720</option>
-              <option selected value="1080">高清 1080</option>
+              <option value="1080">高清 1080</option>
               <option value="1600">精细 1600</option>
-              <option value="1920">原画 1920</option></select
+              <option value="1920">超清 1920</option></select
             ><i data-icon="ChevronDown"></i>
           </label>
           <button class="icon-btn" data-phone id="pause" aria-label="暂停投屏" title="暂停投屏">
             <i data-icon="Pause"></i>
+          </button>
+          <button
+            class="icon-btn"
+            id="retry-stream"
+            data-phone
+            title="重新启动投屏"
+            aria-label="重新启动投屏"
+          >
+            <i data-icon="RotateCw"></i>
           </button>
           <button class="icon-btn" id="focus" aria-label="专注模式" title="专注模式">
             <i data-icon="Maximize"></i>
@@ -123,6 +133,17 @@
             <canvas id="display" aria-label="手机画面，点击或拖动以操作" tabindex="0"></canvas>
             <div class="veil" id="veil">
               <i data-icon="LoaderCircle" class="spin"></i><span>启动投屏中</span>
+            </div>
+            <div class="nav-keys" aria-label="安卓导航">
+              <button data-phone data-key="back" title="返回" aria-label="返回">
+                <i data-icon="Triangle" class="back"></i>
+              </button>
+              <button data-phone data-key="home" title="主屏幕" aria-label="主屏幕">
+                <i data-icon="Circle"></i>
+              </button>
+              <button data-phone data-key="recents" title="最近任务" aria-label="最近任务">
+                <i data-icon="Square"></i>
+              </button>
             </div>
           </div>
           <div id="offline" class="offline">
@@ -135,22 +156,6 @@
             <p id="empty-message">用数据线连接手机并开启 USB 调试。<br />已授权的手机会自动连接。</p>
             <button class="btn primary" id="offline-connect"><i data-icon="Wifi"></i>无线连接</button>
           </div>
-        </div>
-        <div class="stage-foot">
-          <div class="nav-keys" aria-label="安卓导航">
-            <button data-phone data-key="back" title="返回" aria-label="返回">
-              <i data-icon="Triangle" class="back"></i>
-            </button>
-            <button data-phone data-key="home" title="主屏幕" aria-label="主屏幕">
-              <i data-icon="Circle"></i>
-            </button>
-            <button data-phone data-key="recents" title="最近任务" aria-label="最近任务">
-              <i data-icon="Square"></i>
-            </button>
-          </div>
-          <button id="retry-stream" class="retry" title="重新启动投屏" data-phone>
-            <i data-icon="RotateCw"></i>重连投屏
-          </button>
         </div>
       </section>
       <aside class="inbox">

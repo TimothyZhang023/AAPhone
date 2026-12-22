@@ -1,17 +1,23 @@
 use super::{Service, access::Grant};
-use aaphone_core::mirror::{Touch, TouchAction, Video};
+use aaphone_core::mirror::{StreamInput, Video};
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use std::{sync::Arc, time::Duration};
 use tokio::time::{sleep, timeout};
 
-pub(super) async fn session(mut socket: WebSocket, app: Arc<Service>, grant: Grant, jpeg: bool) {
+pub(super) async fn session(
+    mut socket: WebSocket,
+    app: Arc<Service>,
+    grant: Grant,
+    jpeg: bool,
+    size: u16,
+) {
     // A browser has its own scrcpy session, so a paused/minimized Tauri preview
     // cannot interrupt it. Each session is always pinned to the shared serial.
     let session = if jpeg {
-        Video::compatible(&app.host.adb, &app.serial).await
+        Video::compatible(&app.host.adb, &app.serial, size).await
     } else {
-        Video::open(&app.host.adb, &app.serial, 1080).await
+        Video::open(&app.host.adb, &app.serial, size).await
     };
     let Ok((mut video, mut control)) = session else {
         let _ = socket.send(Message::Text("fallback".into())).await;
@@ -61,10 +67,10 @@ pub(super) async fn session(mut socket: WebSocket, app: Arc<Service>, grant: Gra
             match message {
                 Message::Text(data) if data.as_str() == "keepalive" => continue,
                 Message::Text(data) => {
-                    let Ok(touch) = serde_json::from_str::<Touch>(data.as_str()) else {
+                    let Ok(event) = serde_json::from_str::<StreamInput>(data.as_str()) else {
                         break;
                     };
-                    if matches!(touch.action, TouchAction::Down) {
+                    if event.requires_selection() {
                         let Ok(selection) = app.host.db.settings() else {
                             break;
                         };
@@ -76,7 +82,7 @@ pub(super) async fn session(mut socket: WebSocket, app: Arc<Service>, grant: Gra
                             break;
                         }
                     }
-                    if control.touch(touch).await.is_err() {
+                    if control.input(event).await.is_err() {
                         break;
                     }
                 }

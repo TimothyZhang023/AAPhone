@@ -2,7 +2,7 @@ use aaphone_core::{
     Host,
     adb::resolve,
     android::{Action, Info, Node},
-    mirror::{Control, Touch, Video},
+    mirror::{Control, StreamInput, Video},
     store::{Page, Query, now},
 };
 use anyhow::Result;
@@ -266,13 +266,13 @@ pub async fn touch(
     mirror: State<'_, MirrorSlot>,
     serial: String,
     id: u32,
-    event: Touch,
+    event: StreamInput,
 ) -> Reply<()> {
     let Some(controller) = mirror.controller(&serial, Some(id)).await else {
         return Err("预览会话已结束".into());
     };
     let mut control = controller.lock().await;
-    control.touch(event).await.map_err(message)
+    control.input(event).await.map_err(message)
 }
 
 #[tauri::command]

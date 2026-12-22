@@ -16,7 +16,7 @@
 | `android_tap_node`     | `serial, selector`                       | 重新读取界面后精确匹配唯一的标签、描述或资源 ID                                                |
 | `android_tap`          | `serial, x, y`                           | 在原图像素坐标点击。原点为左上角                                                               |
 | `android_swipe`        | `serial, x1, y1, x2, y2, duration_ms`    | 滑动时长 50–5000 毫秒。起止点相同可长按                                                        |
-| `android_key`          | `serial, key`                            | 按键名称如 `back`、`home`、`recents`、`enter`、`wake`，完整枚举见 `tools/list`                 |
+| `android_key`          | `serial, key`                            | `delete` 退格，`forward_delete` 向前删除。返回、主页、回车等按键见 `tools/list`                |
 | `android_type`         | `serial, text, paste`                    | 默认输入可打印 ASCII。中文或多行设 `paste=true`，替换手机剪贴板，最多 8192 字节                |
 | `android_apps`         | `serial, include_system, filter, offset` | 默认列出用户安装的包，每页最多 150 项，按 `next_offset` 翻页                                   |
 | `android_launch`       | `serial, package`                        | 解析并启动包的主 Activity                                                                      |

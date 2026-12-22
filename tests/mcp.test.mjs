@@ -76,6 +76,7 @@ test('MCP advertises typed Android tools and a single subscribable resource', as
   assert.equal(byName.android_stop.annotations.destructiveHint, true)
   assert.ok(byName.notifications_recent.inputSchema.properties.before_id)
   assert.match(JSON.stringify(byName.android_panel.inputSchema), /background_settings/)
+  assert.match(JSON.stringify(byName.android_key.inputSchema), /"forward_delete"/)
   assert.equal(byName.android_swipe.inputSchema.additionalProperties, false)
   const { resources } = await client.request('resources/list')
   assert.deepEqual(

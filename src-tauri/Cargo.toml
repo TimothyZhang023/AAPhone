@@ -11,7 +11,7 @@ tauri-build = { version = "2", features = [] }
 aaphone-core.workspace = true
 anyhow.workspace = true
 argon2 = "0.5"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 futures-util = { version = "0.3", features = ["sink"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }

@@ -1,6 +1,6 @@
 //! scrcpy 5.0.1 is pinned: 5.x has session records and 61-bit PTS.
 //! Only individually scoped ADB tunnels are used. Neither audio nor clipboard sync is enabled.
-use crate::adb::Adb;
+use crate::{adb::Adb, android::Key};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::{
@@ -29,7 +29,9 @@ pub struct Control {
     adb: Adb,
     serial: String,
     last_touch: Option<Instant>,
-    touching: bool,
+    finger: Option<Finger>,
+    warmup: Option<tokio::task::JoinHandle<Option<Instant>>>,
+    last_probe: Option<Instant>,
 }
 
 #[derive(Debug, Copy, Clone, Deserialize)]
@@ -49,6 +51,42 @@ pub struct Touch {
     pub y: u16,
     pub width: u16,
     pub height: u16,
+    #[serde(default)]
+    pub elapsed_ms: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum StreamInput {
+    Touch(Touch),
+    Command(StreamCommand),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StreamCommand {
+    Prepare,
+    Key { key: Key },
+    Text { text: String },
+}
+
+impl StreamInput {
+    pub fn requires_selection(&self) -> bool {
+        matches!(
+            self,
+            Self::Touch(Touch {
+                action: TouchAction::Down,
+                ..
+            }) | Self::Command(StreamCommand::Key { .. } | StreamCommand::Text { .. })
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Finger {
+    last: Touch,
+    down: Instant,
+    sent: Instant,
 }
 
 impl Touch {
@@ -87,6 +125,11 @@ struct Session {
     child: Child,
 }
 
+// Zero is scrcpy's native-resolution mode, independent of device orientation.
+pub fn valid_size(size: u16) -> bool {
+    matches!(size, 0 | 720 | 1080 | 1600 | 1920)
+}
+
 impl Session {
     async fn open(
         adb: &Adb,
@@ -95,10 +138,7 @@ impl Session {
         max_size: u16,
         compatible: bool,
     ) -> Result<Self> {
-        ensure!(
-            matches!(max_size, 720 | 1080 | 1600 | 1920),
-            "不支持的预览尺寸"
-        );
+        ensure!(valid_size(max_size), "不支持的预览尺寸");
         let scid = format!("{:08x}", Uuid::new_v4().as_fields().0 & 0x7fff_ffff);
         let remote = format!("/data/local/tmp/aaphone-{scid}.jar");
         let socket_name = format!("scrcpy_{scid}");
@@ -117,8 +157,15 @@ impl Session {
         } else {
             (30, "")
         };
+        let bitrate = match max_size {
+            0 => 16_000_000,
+            1920 => 12_000_000,
+            1600 => 9_000_000,
+            1080 => 6_000_000,
+            _ => 3_000_000,
+        };
         let shell = format!(
-            "trap 'rm -f {remote}' EXIT; CLASSPATH={remote} app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid} log_level=warn tunnel_forward=true audio=false video={video} video_codec=h264 max_size={max_size} max_fps={fps} video_bit_rate=6000000 control=true send_device_meta=false power_on=false clipboard_autosync=false cleanup=false{codec_options}"
+            "trap 'rm -f {remote}' EXIT; CLASSPATH={remote} app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid} log_level=warn tunnel_forward=true audio=false video={video} video_codec=h264 max_size={max_size} max_fps={fps} video_bit_rate={bitrate} control=true send_device_meta=false power_on=false clipboard_autosync=false cleanup=false{codec_options}"
         );
         let mut process = adb.launch(serial, &["shell", &shell])?;
         let result = timeout(Duration::from_secs(12), async {
@@ -159,7 +206,9 @@ impl Session {
                 adb: adb.clone(),
                 serial: serial.to_owned(),
                 last_touch: None,
-                touching: false,
+                finger: None,
+                warmup: None,
+                last_probe: None,
             },
             child: process,
         })
@@ -172,8 +221,8 @@ impl Video {
     }
 
     /// Bound bandwidth and encoding work when the desktop must supply JPEG frames.
-    pub async fn compatible(adb: &Adb, serial: &str) -> Result<(Self, Control)> {
-        Self::open_stream(adb, serial, 1080, true).await
+    pub async fn compatible(adb: &Adb, serial: &str, max_size: u16) -> Result<(Self, Control)> {
+        Self::open_stream(adb, serial, max_size, true).await
     }
 
     async fn open_stream(
@@ -182,7 +231,8 @@ impl Video {
         max_size: u16,
         compatible: bool,
     ) -> Result<(Self, Control)> {
-        let session = Session::open(adb, serial, true, max_size, compatible).await?;
+        let mut session = Session::open(adb, serial, true, max_size, compatible).await?;
+        session.control.warmup();
         Ok((
             Self {
                 socket: session.video.context("scrcpy 未返回画面")?,
@@ -224,28 +274,195 @@ fn payload_size(header: &[u8; 12]) -> Result<usize> {
     Ok(value)
 }
 
+// scrcpy timestamps the events when Android receives them. Keep the source timeline
+// even if a brightness probe or a network burst queues several points at once.
+struct Motion {
+    from: Touch,
+    to: Touch,
+    steps: u32,
+    start: Instant,
+    duration: Duration,
+}
+
+impl Finger {
+    fn motion(self, to: Touch, now: Instant) -> Motion {
+        let dx = i32::from(to.x) - i32::from(self.last.x);
+        let dy = i32::from(to.y) - i32::from(self.last.y);
+        let distance = dx.unsigned_abs().max(dy.unsigned_abs());
+        let short_edge = u32::from(to.width.min(to.height)).max(1);
+        let mut steps = (distance * 10).div_ceil(short_edge).min(6);
+        // Some mouse drivers report just Down and Up. Android pagers need a
+        // Move to cross touch slop and further Moves to scroll before release.
+        if matches!(self.last.action, TouchAction::Down) && distance * 20 >= short_edge {
+            steps = steps.max(3);
+        }
+        let source = self.down + Duration::from_millis(u64::from(to.elapsed_ms));
+        // A sparse movement may arrive after all of its intended send times.
+        // Start interpolation now so Android sees distinct samples. A normal
+        // one-point event can be dispatched immediately if already overdue.
+        let start = if steps > 1 { now } else { self.sent };
+        let desired = source
+            .saturating_duration_since(start)
+            .min(Duration::from_millis(48));
+        let floor = Duration::from_millis(6 * u64::from(steps));
+        let duration = desired.max(floor);
+        Motion {
+            from: self.last,
+            to,
+            steps,
+            start,
+            duration,
+        }
+    }
+}
+
+impl Motion {
+    fn point(&self, index: u32) -> (Instant, Touch) {
+        let blend = |a: u16, b: u16| {
+            let sum = u32::from(a) * (self.steps - index) + u32::from(b) * index;
+            ((sum + self.steps / 2) / self.steps) as u16
+        };
+        let at = self.start + self.duration * index / self.steps;
+        (
+            at,
+            Touch {
+                action: TouchAction::Move,
+                x: blend(self.from.x, self.to.x),
+                y: blend(self.from.y, self.to.y),
+                ..self.to
+            },
+        )
+    }
+}
+
+fn text_packet(text: &str) -> Result<Vec<u8>> {
+    ensure!(
+        !text.is_empty() && text.len() <= 300 && text.bytes().all(|b| (32..=126).contains(&b)),
+        "直接输入需要 1–300 个可打印 ASCII 字符"
+    );
+    let mut bytes = Vec::with_capacity(text.len() + 5);
+    bytes.push(1);
+    bytes.extend_from_slice(&(text.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(text.as_bytes());
+    Ok(bytes)
+}
+
+fn key_packet(key: Key) -> [u8; 28] {
+    // A complete key down/up pair. The repeat count and modifier mask are zero.
+    let mut out = [0; 28];
+    out[15] = 1;
+    for offset in [2, 16] {
+        out[offset..offset + 4].copy_from_slice(&key.keycode().to_be_bytes());
+    }
+    out
+}
+
 impl Control {
-    pub async fn touch(&mut self, touch: Touch) -> Result<()> {
-        let packet = touch.packet()?;
-        if matches!(touch.action, TouchAction::Down) {
-            self.touching = false;
-            // No extra ADB work on moves, quick taps or a drag's release.
-            if self
-                .last_touch
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(4))
-            {
-                self.adb.prepare_touch(&self.serial).await?;
-            }
-        } else if !self.touching {
-            // An up event may already be queued when the first down was rejected.
+    fn warmup(&mut self) {
+        if self.finger.is_some()
+            || self
+                .last_probe
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
+        {
+            return;
+        }
+        let adb = self.adb.clone();
+        let serial = self.serial.clone();
+        self.last_probe = Some(Instant::now());
+        self.warmup = Some(tokio::spawn(async move {
+            let start = Instant::now();
+            adb.screen_bright(&serial).await.then_some(start)
+        }));
+    }
+
+    async fn prepare(&mut self) -> Result<()> {
+        let fresh = |t: Instant| t.elapsed() < Duration::from_secs(4);
+        if self.last_touch.is_some_and(fresh) {
             return Ok(());
         }
-        timeout(Duration::from_secs(2), self.socket.write_all(&packet)).await??;
-        self.last_touch = Some(Instant::now());
-        self.touching = matches!(touch.action, TouchAction::Down | TouchAction::Move);
+        if let Some(task) = self.warmup.take()
+            && task.await.ok().flatten().is_some_and(fresh)
+        {
+            return Ok(());
+        }
+        self.adb.prepare_touch(&self.serial).await
+    }
+
+    async fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        timeout(Duration::from_secs(2), self.socket.write_all(bytes)).await??;
         Ok(())
     }
 
+    pub async fn input(&mut self, input: StreamInput) -> Result<()> {
+        match input {
+            StreamInput::Touch(event) => self.touch(event).await,
+            StreamInput::Command(StreamCommand::Prepare) => {
+                self.warmup();
+                Ok(())
+            }
+            StreamInput::Command(StreamCommand::Key { key }) => self.write(&key_packet(key)).await,
+            StreamInput::Command(StreamCommand::Text { text }) => {
+                self.write(&text_packet(&text)?).await
+            }
+        }
+    }
+
+    async fn touch(&mut self, touch: Touch) -> Result<()> {
+        let packet = touch.packet()?;
+        if matches!(touch.action, TouchAction::Down) {
+            self.finger = None;
+            self.prepare().await?;
+            self.write(&packet).await?;
+            let now = Instant::now();
+            self.finger = Some(Finger {
+                last: touch,
+                down: now,
+                sent: now,
+            });
+            self.last_touch = Some(now);
+            return Ok(());
+        }
+        let Some(finger) = self.finger.take() else {
+            return Ok(());
+        };
+        if matches!(touch.action, TouchAction::Cancel)
+            || (touch.width, touch.height) != (finger.last.width, finger.last.height)
+        {
+            let cancel = Touch {
+                action: TouchAction::Cancel,
+                ..finger.last
+            };
+            return self.write(&cancel.packet()?).await;
+        }
+        let path = finger.motion(touch, Instant::now());
+        for index in 1..=path.steps {
+            let (at, point) = path.point(index);
+            if at > Instant::now() {
+                tokio::time::sleep_until(at.into()).await;
+            }
+            self.write(&point.packet()?).await?;
+        }
+        if matches!(touch.action, TouchAction::Up) {
+            // Do not turn a stationary hold into a click when Down was delayed.
+            // Never let client timestamps block the control channel indefinitely.
+            if path.steps == 0 && touch.elapsed_ms >= 450 {
+                let held = Duration::from_millis(u64::from(touch.elapsed_ms));
+                let remaining = held.saturating_sub(finger.down.elapsed());
+                if !remaining.is_zero() {
+                    sleep(remaining.min(Duration::from_millis(250))).await;
+                }
+            }
+            self.write(&packet).await?;
+        } else {
+            self.finger = Some(Finger {
+                last: touch,
+                sent: Instant::now(),
+                ..finger
+            });
+        }
+        self.last_touch = Some(Instant::now());
+        Ok(())
+    }
     pub async fn paste(&mut self, text: &str) -> Result<()> {
         ensure!(
             !text.is_empty() && text.len() <= 8192 && !text.contains('\0'),
@@ -282,6 +499,131 @@ pub async fn paste(adb: &Adb, serial: &str, value: &str) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn native_video_and_sizes_are_bounded() {
+        for size in [0, 720, 1080, 1600, 1920] {
+            assert!(valid_size(size));
+        }
+        for size in [1, 480, 1081, 8192, u16::MAX] {
+            assert!(!valid_size(size));
+        }
+    }
+
+    #[test]
+    fn key_and_text_wire_format_and_scope() {
+        for (key, value) in [
+            (Key::Enter, 66),
+            (Key::Delete, 67),
+            (Key::ForwardDelete, 112),
+        ] {
+            let p = key_packet(key);
+            assert_eq!(&p[..6], &[0, 0, 0, 0, 0, value]);
+            assert_eq!(&p[14..20], &[0, 1, 0, 0, 0, value]);
+            assert_eq!(&p[6..14], &[0; 8]);
+            assert_eq!(&p[20..], &[0; 8]);
+        }
+        assert_eq!(text_packet("a !").unwrap(), [1, 0, 0, 0, 3, 97, 32, 33]);
+        assert!(text_packet(&"x".repeat(300)).is_ok());
+        for t in ["", "中文", "x\ny", "\0", &"x".repeat(301)] {
+            assert!(text_packet(t).is_err());
+        }
+        let parse = serde_json::from_str::<StreamInput>;
+        assert!(
+            parse(r#"{"op":"key","key":"delete"}"#)
+                .unwrap()
+                .requires_selection()
+        );
+        assert!(
+            parse(r#"{"op":"text","text":"A"}"#)
+                .unwrap()
+                .requires_selection()
+        );
+        assert!(!parse(r#"{"op":"prepare"}"#).unwrap().requires_selection());
+        for data in [
+            r#"{"op":"launch","package":"app.test"}"#,
+            r#"{"op":"key","key":"invalid"}"#,
+            r#"{"op":"text","text":"test","paste":true}"#,
+            r#"{"op":"key","key":"enter","action":"down","x":1,"y":1,"width":2,"height":2}"#,
+        ] {
+            assert!(parse(data).is_err());
+        }
+    }
+
+    fn finger() -> Finger {
+        let now = Instant::now();
+        Finger {
+            last: Touch {
+                action: TouchAction::Down,
+                x: 810,
+                y: 1200,
+                width: 1080,
+                height: 2400,
+                elapsed_ms: 0,
+            },
+            down: now,
+            sent: now,
+        }
+    }
+
+    #[test]
+    fn sparse_drag_always_crosses_touch_slop_before_lift() {
+        let f = finger();
+        for (x, y) in [(270, 1200), (670, 1200), (810, 370), (0, 0), (1079, 2399)] {
+            let up = Touch {
+                action: TouchAction::Up,
+                x,
+                y,
+                elapsed_ms: 120,
+                ..f.last
+            };
+            let now = f.down + Duration::from_millis(130);
+            let path = f.motion(up, now);
+            assert!((3..=6).contains(&path.steps));
+            let mut previous = now;
+            for i in 1..=path.steps {
+                let (time, p) = path.point(i);
+                assert!(time > previous);
+                previous = time;
+                assert!(matches!(p.action, TouchAction::Move));
+                assert!(p.packet().is_ok());
+                if i == path.steps {
+                    assert_eq!((p.x, p.y), (x, y));
+                }
+            }
+            assert!(previous.duration_since(now) <= Duration::from_millis(48));
+        }
+    }
+
+    #[test]
+    fn taps_stay_taps_and_network_bursts_preserve_timing() {
+        let f = finger();
+        let tap = Touch {
+            action: TouchAction::Up,
+            elapsed_ms: 90,
+            ..f.last
+        };
+        assert_eq!(f.motion(tap, f.sent).steps, 0);
+        let point = Touch {
+            action: TouchAction::Move,
+            elapsed_ms: 30,
+            x: 790,
+            ..f.last
+        };
+        let single = f.motion(point, f.sent);
+        assert_eq!(single.steps, 1);
+        assert_eq!(single.point(1).0 - f.sent, Duration::from_millis(30));
+        let now = f.sent + Duration::from_millis(100);
+        assert!(f.motion(point, now).point(1).0 <= now);
+        let extreme = Touch {
+            elapsed_ms: u32::MAX,
+            ..point
+        };
+        assert_eq!(
+            f.motion(extreme, f.sent).duration,
+            Duration::from_millis(48)
+        );
+    }
+
+    #[test]
     fn validate_media_before_allocation() {
         assert_eq!(
             payload_size(&[0x80, 0, 0, 0, 0, 0, 3, 0, 0, 0, 5, 0]).unwrap(),
@@ -302,6 +644,7 @@ mod tests {
             y: 150,
             width: 720,
             height: 1600,
+            elapsed_ms: 0,
         };
         let p = t.packet().unwrap();
         assert_eq!(&p[18..24], &[2, 208, 6, 64, 255, 255]);

@@ -69,6 +69,7 @@ button:disabled {
   cursor: default;
 }
 button:focus-visible,
+select:focus-visible,
 input:focus-visible,
 textarea:focus-visible {
   outline: 2px solid var(--green);
@@ -198,7 +199,7 @@ textarea {
   height: 100vh;
   height: 100dvh;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
   padding: var(--top) var(--right) var(--bottom) var(--left);
   user-select: none;
@@ -238,6 +239,25 @@ header strong {
 .status[data-mode='still'] {
   color: #ffd19c;
 }
+#quality {
+  font: inherit;
+  font-size: 14px;
+  font-weight: 550;
+  cursor: pointer;
+  border-radius: 12px;
+  background: #1b2a2e;
+  color: #e0f7f0;
+  border: 1px solid #344a4e;
+  padding: 0 6px;
+  height: 36px;
+  width: 78px;
+}
+#dimensions {
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
 #view {
   display: grid;
   place-items: center;
@@ -246,14 +266,37 @@ header strong {
   overflow: hidden;
   position: relative;
 }
+.phone-keyboard {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  top: 0;
+  left: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  opacity: 0;
+  font-size: 16px;
+  pointer-events: none;
+}
+#screen {
+  background: black;
+  box-shadow: 0 5px 24px #0005;
+  max-width: 100%;
+  min-width: 0;
+}
+#screen:has(#display[hidden]) {
+  visibility: hidden;
+}
 #display {
+  width: 100%;
   display: block;
   touch-action: none;
   outline: 0;
   cursor: crosshair;
   -webkit-touch-callout: none;
   background: black;
-  box-shadow: 0 4px 24px #0004;
+  user-select: none;
 }
 #waiting {
   position: absolute;
@@ -278,43 +321,78 @@ header strong {
   }
 }
 nav {
-  padding: 4px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  justify-self: center;
-  align-self: center;
-  gap: 5px;
-  margin: 12px auto;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+  height: 46px;
+  background: #060809;
 }
 nav button {
-  min-width: 70px;
+  width: 100%;
+  min-width: 0;
+  border-radius: 0;
+  height: 100%;
+  padding: 0;
+  color: #e2e6e8;
+}
+nav button:focus-visible {
+  outline-offset: -2px;
+}
+nav svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 2;
 }
 #leave {
   display: none;
-  position: absolute;
-  z-index: 2;
-  right: calc(var(--right) + 6px);
-  top: calc(var(--top) + 6px);
-  background: #142022b5;
-  opacity: 0.7;
-  border: 1px solid #ffffff2e;
-  border-radius: 50%;
-}
-.focus #leave {
-  display: flex;
 }
 .focus #remote {
   background: black;
-  display: block;
 }
-.focus #view {
-  width: 100%;
-  height: 100%;
-}
-.focus header,
-.focus nav {
+.focus header .brand,
+.focus .status,
+.focus #type,
+.focus #more,
+.focus #fullscreen {
   display: none;
+}
+.focus header {
+  padding: 0 6px 0 14px;
+  gap: 8px;
+}
+.focus #leave {
+  display: inline-flex;
+}
+.focus #remote.aside {
+  grid-template-rows: minmax(0, 1fr);
+}
+.aside header {
+  position: absolute;
+  top: calc(var(--top) + 8px);
+  right: calc(var(--right) + 8px);
+  padding: 0;
+  z-index: 1;
+}
+.aside .actions {
+  flex-direction: column-reverse;
+  align-items: flex-end;
+}
+.aside #dimensions {
+  display: none;
+}
+.aside.compact #view {
+  margin-right: 54px;
+}
+.aside.compact header {
+  right: calc(var(--right) + 5px);
+}
+.aside.compact #quality {
+  appearance: none;
+  text-align: center;
+  text-align-last: center;
+  padding: 0;
+  width: 44px;
+  height: 44px;
 }
 dialog {
   padding: 20px;
@@ -326,6 +404,7 @@ dialog {
   border: 1px solid var(--line);
   box-shadow: 0 20px 70px #0007;
   overscroll-behavior: contain;
+  overflow-y: auto;
 }
 dialog::backdrop {
   background: #030809aa;
@@ -394,41 +473,47 @@ dialog > button {
   .actions {
     gap: 0;
   }
-  nav {
-    margin: 6px auto;
+  body:not(.focus) #dimensions {
+    display: none;
+  }
+  #quality {
+    width: 71px;
+    font-size: 13px;
   }
 }
 @media (max-width: 368px) {
-  header .brand img {
+  header .brand img,
+  body:not(.focus) .status {
     display: none;
   }
   .actions button {
     min-width: 39px;
   }
 }
+@media (pointer: coarse) and (hover: none) {
+  #type {
+    display: none;
+  }
+}
 @media (orientation: landscape) and (max-height: 580px) {
-  #remote {
-    grid-template-columns: 54px minmax(0, 1fr) 54px;
+  body:not(.focus) #remote {
+    grid-template-columns: 82px minmax(0, 1fr) 82px;
     grid-template-rows: minmax(0, 1fr);
   }
-  header,
-  .actions,
-  nav {
+  body:not(.focus) header,
+  body:not(.focus) .actions {
     flex-direction: column;
     padding: 0;
-    align-self: center;
     margin: auto;
+    align-self: center;
   }
-  header .brand,
+  body:not(.focus) header .brand,
+  body:not(.focus) #dimensions,
   .status {
     display: none;
   }
   nav {
-    background: none;
-    border: none;
-  }
-  nav button {
-    min-width: 44px;
+    height: 44px;
   }
   #login {
     display: block;

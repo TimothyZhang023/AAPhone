@@ -1,20 +1,11 @@
 import { Channel } from '@tauri-apps/api/core'
 import { ScrcpyVideoCodecId } from '@yume-chan/scrcpy'
 import { WebCodecsVideoDecoder } from '@yume-chan/scrcpy-decoder-webcodecs'
-import { call, action, type Info } from './api'
+import { bindPhoneInput } from '../remote/input.mjs'
+import { call, action } from './api'
 import { $, bind, el, icon, setIcon, toast } from './ui'
 
-type Point = { x: number; y: number }
-type Contact = 'down' | 'move' | 'up' | 'cancel'
 type Mode = 'offline' | 'starting' | 'paused' | 'live' | 'compat'
-type Gesture = Point & {
-  pointer: number
-  start: number
-  width: number
-  height: number
-  serial: string
-  id: number
-}
 
 const viewport = $('viewport')
 const frame = $('phone')
@@ -33,13 +24,11 @@ export class Preview {
   private decoder?: WebCodecsVideoDecoder
   private timer?: number
   private reconnectTimer?: number
-  private gesture?: Gesture
+  private input: ReturnType<typeof bindPhoneInput>
   private touches = Promise.resolve()
   private lastSize = [9, 20]
-  private wheelAt = 0
-  private lastMove = 0
 
-  constructor() {
+  constructor(compose: (text: string) => void) {
     new ResizeObserver(() => this.fit()).observe(viewport)
     bind('pause', () => (this.mode === 'paused' ? this.start() : this.pause()))
     bind('retry-stream', () => this.start())
@@ -51,41 +40,29 @@ export class Preview {
       if ($<HTMLDialogElement>('dialog').open) return
       if (event.key === 'Escape' && document.body.classList.contains('focus')) this.focus()
     })
-    canvas.addEventListener('pointerdown', this.down)
-    canvas.addEventListener('pointermove', this.move)
-    canvas.addEventListener('pointerup', (event) => this.end(event, 'up'))
-    canvas.addEventListener('pointercancel', (event) => this.end(event, 'cancel'))
-    canvas.addEventListener('lostpointercapture', (event) => this.end(event, 'cancel'))
-    canvas.addEventListener('wheel', this.wheel, { passive: false })
-    canvas.addEventListener('contextmenu', (event) => {
-      event.preventDefault()
-      if (this.serial && this.ready)
-        void action(this.serial, { op: 'key', key: 'back' }).catch(this.warn)
+    this.input = bindPhoneInput(canvas, {
+      ready: () => this.ready && !!this.serial && !$<HTMLDialogElement>('dialog').open,
+      live: () => this.mode === 'live',
+      send: (event) => this.enqueue((serial, id) => call('touch', { serial, id, event })),
+      fallback: (data) => this.enqueue((serial) => action(serial, data)),
+      compose,
     })
-    canvas.addEventListener('keydown', (event) => {
-      const map: Record<string, string> = {
-        Backspace: 'delete',
-        Enter: 'enter',
-        Home: 'home',
-        ArrowDown: 'down',
-        ArrowUp: 'up',
-        ArrowLeft: 'left',
-        ArrowRight: 'right',
-        Escape: 'back',
-      }
-      if (
-        !this.serial ||
-        !this.ready ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        !map[event.key]
-      )
-        return
-      if (event.key === 'Escape' && document.body.classList.contains('focus')) return
-      event.preventDefault()
-      void action(this.serial, { op: 'key', key: map[event.key] }).catch(this.warn)
-    })
+  }
+
+  private enqueue(task: (serial: string, id: number) => Promise<void>) {
+    const serial = this.serial,
+      id = this.id
+    if (!serial) return
+    this.touches = this.touches
+      .then(async () => {
+        if (id === this.id && serial === this.serial) await task(serial, id)
+      })
+      .catch((err) => {
+        if (id === this.id) {
+          this.input.cancel()
+          this.warn(err)
+        }
+      })
   }
 
   private get ready() {
@@ -114,8 +91,8 @@ export class Preview {
   }
 
   private stop() {
+    this.input.reset()
     const id = this.id++
-    this.gesture = undefined
     if (this.timer) window.clearTimeout(this.timer)
     if (this.reconnectTimer) window.clearTimeout(this.reconnectTimer)
     this.decoder?.dispose()
@@ -152,8 +129,7 @@ export class Preview {
   private size(width: number, height: number) {
     if (width === canvas.width && height === canvas.height) return
     // Never replay an old pointer position onto a rotated or resized display.
-    if (this.gesture && this.mode === 'live') this.send(this.gesture, this.gesture, 'cancel')
-    this.gesture = undefined
+    this.input.cancel()
     this.lastSize = [width, height]
     canvas.width = width
     canvas.height = height
@@ -164,7 +140,7 @@ export class Preview {
     const [width, height] = this.lastSize
     const scale = Math.max(
       0,
-      Math.min((viewport.clientWidth - 54) / width, (viewport.clientHeight - 22) / height),
+      Math.min((viewport.clientWidth - 54) / width, (viewport.clientHeight - 62) / height),
     )
     frame.style.width = Math.floor(width * scale) + 'px'
     frame.style.height = Math.floor(height * scale) + 'px'
@@ -196,7 +172,7 @@ export class Preview {
         const fallbackId = this.id
         const reconnect = () => {
           if (fallbackId !== this.id || this.serial !== serial) return
-          if (this.gesture) this.reconnectTimer = window.setTimeout(reconnect, 500)
+          if (this.input.active) this.reconnectTimer = window.setTimeout(reconnect, 500)
           else void this.start(index + 1)
         }
         this.reconnectTimer = window.setTimeout(reconnect, reconnectDelays[index])
@@ -216,7 +192,7 @@ export class Preview {
             if (this.mode !== 'live') {
               liveSince = performance.now()
               this.indicate('live', '实时投屏')
-              streamLabel.title = 'scrcpy · H.264'
+              streamLabel.title = 'scrcpy · H.264 · ' + canvas.width + ' × ' + canvas.height
             }
           },
         },
@@ -280,101 +256,5 @@ export class Preview {
       streamLabel.title = String(e)
     }
     if (this.id === id) this.timer = window.setTimeout(() => void this.snapshot(serial, id), 1000)
-  }
-
-  private position(event: PointerEvent): Point {
-    const rect = canvas.getBoundingClientRect()
-    const clamp = (value: number, max: number) => Math.max(0, Math.min(max - 1, Math.floor(value)))
-    return {
-      x: clamp(((event.clientX - rect.left) / rect.width) * canvas.width, canvas.width),
-      y: clamp(((event.clientY - rect.top) / rect.height) * canvas.height, canvas.height),
-    }
-  }
-
-  private send(g: Gesture, at: Point, action: Contact) {
-    this.touches = this.touches
-      .then(async () => {
-        if (this.id !== g.id) return
-        await call('touch', {
-          serial: g.serial,
-          id: g.id,
-          event: { action, x: at.x, y: at.y, width: g.width, height: g.height },
-        })
-      })
-      .catch((err) => {
-        if (this.id === g.id) {
-          this.gesture = undefined
-          this.warn(err)
-        }
-      })
-  }
-
-  private down = (event: PointerEvent) => {
-    if (!this.serial || event.button !== 0 || this.gesture || !this.ready) return
-    canvas.focus({ preventScroll: true })
-    canvas.setPointerCapture(event.pointerId)
-    const start = this.position(event)
-    this.gesture = {
-      ...start,
-      serial: this.serial,
-      id: this.id,
-      pointer: event.pointerId,
-      start: performance.now(),
-      width: canvas.width,
-      height: canvas.height,
-    }
-    if (this.mode === 'live') this.send(this.gesture, start, 'down')
-  }
-  private move = (event: PointerEvent) => {
-    const g = this.gesture
-    if (
-      !g ||
-      this.mode !== 'live' ||
-      event.pointerId !== g.pointer ||
-      performance.now() - this.lastMove < 14
-    )
-      return
-    this.lastMove = performance.now()
-    this.send(g, this.position(event), 'move')
-  }
-  private end(event: PointerEvent, actionName: Contact) {
-    const g = this.gesture
-    if (!g || event.pointerId !== g.pointer) return
-    this.gesture = undefined
-    const at = this.position(event)
-    if (this.mode === 'live') this.send(g, at, actionName)
-    else if (actionName === 'up' && this.mode === 'compat') {
-      const duration = Math.max(60, Math.min(5000, Math.round(performance.now() - g.start)))
-      const tap = Math.hypot(g.x - at.x, g.y - at.y) < 10 && duration < 450
-      void action(
-        g.serial,
-        tap
-          ? { op: 'tap', x: g.x, y: g.y }
-          : { op: 'swipe', x1: g.x, y1: g.y, x2: at.x, y2: at.y, duration_ms: duration },
-      ).catch(this.warn)
-    }
-  }
-
-  private wheel = (event: WheelEvent) => {
-    event.preventDefault()
-    if (!this.serial || performance.now() - this.wheelAt < 280 || this.gesture || !this.ready) return
-    this.wheelAt = performance.now()
-    const serial = this.serial
-    const id = this.id
-    const down = event.deltaY > 0
-    void call<Info>('device_info', { serial })
-      .then((info) => {
-        if (this.serial !== serial || id !== this.id || !this.ready) return
-        const x = Math.floor(info.width * 0.5)
-        return action(serial, {
-          op: 'swipe',
-          x1: x,
-          x2: x,
-          y1: Math.floor(info.height * (down ? 0.68 : 0.32)),
-          y2: Math.floor(info.height * (down ? 0.32 : 0.68)),
-          duration_ms: 185,
-        })
-      })
-      .catch(this.warn)
   }
 }

@@ -50,11 +50,16 @@ impl Converter {
         };
         let (width, height) = frame.dimensions();
         ensure!(
-            (1..=1088).contains(&width) && (1..=1088).contains(&height),
+            (1..=8192).contains(&width)
+                && (1..=8192).contains(&height)
+                && width * height <= 12_000_000,
             "Unexpected video size"
         );
         let mut bytes = Vec::with_capacity(64 * 1024);
-        Encoder::new(&mut bytes, 82).encode_image(Planar(frame))?;
+        // Preserve small type in full-size screens. Keep scaled streams lighter
+        // for clients that explicitly chose a lower-bandwidth profile.
+        let quality = if width.max(height) > 1600 { 89 } else { 82 };
+        Encoder::new(&mut bytes, quality).encode_image(Planar(frame))?;
         Ok(Some(bytes))
     }
 }

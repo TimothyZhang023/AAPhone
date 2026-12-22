@@ -396,7 +396,7 @@ svg {
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-rows: 60px minmax(0, 1fr) 77px;
+  grid-template-rows: 60px minmax(0, 1fr);
   background-color: #eff3f3;
   background-image: radial-gradient(#c4ccce83 0.85px, transparent 1px);
   background-size: 16px 16px;
@@ -458,6 +458,7 @@ svg {
   flex: none;
   box-sizing: content-box;
   border: 6px solid #172024;
+  padding-bottom: 40px;
   outline: 1.5px solid #4d575a;
   box-shadow:
     0 3px 0 1px #101a1e,
@@ -483,9 +484,22 @@ svg {
   top: 35%;
   height: 6%;
 }
+.phone-keyboard {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  top: 0;
+  left: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  opacity: 0;
+  font-size: 16px;
+  pointer-events: none;
+}
 #display,
 .veil {
-  border-radius: var(--corner, 24px);
+  border-radius: var(--corner, 24px) var(--corner, 24px) 0 0;
   width: 100%;
   height: 100%;
   display: block;
@@ -505,6 +519,7 @@ svg {
   box-shadow: 0 0 0 3px #54daba;
 }
 .veil {
+  height: calc(100% - 40px);
   position: absolute;
   inset: 0;
   display: flex;
@@ -520,20 +535,23 @@ svg {
   width: 24px;
   height: 24px;
 }
-.stage-foot {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.phone .nav-keys {
+  position: absolute;
+  width: 100%;
+  height: 40px;
+  bottom: 0;
+  left: 0;
+  background: #07090a;
+  border-radius: 0 0 var(--corner, 24px) var(--corner, 24px);
+  overflow: hidden;
 }
-.nav-keys {
-  padding: 5px;
-  width: 191px;
-  height: 44px;
-  border-radius: 14px;
-  border: 1px solid #d9e1e1;
-  background: #fff;
-  box-shadow: 0 2px 5px #1e3b4412;
+.phone .nav-keys button {
+  color: #e3e7ea;
+  border-radius: 0;
+}
+.phone .nav-keys button:hover:not(:disabled) {
+  background: #263234;
+  color: white;
 }
 .nav-keys button svg {
   width: 15px;
@@ -543,27 +561,6 @@ svg {
 .nav-keys button svg.back {
   transform: rotate(-90deg);
 }
-.retry {
-  position: absolute;
-  right: 18px;
-  bottom: 29px;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 18px;
-}
-.retry svg {
-  width: 14px;
-  height: 14px;
-}
-.retry:hover {
-  color: var(--accent);
-}
-.retry:disabled {
-  display: none;
-}
 .focus .workspace {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -572,7 +569,7 @@ svg {
   display: none;
 }
 .focus .stage {
-  grid-template-rows: 50px minmax(0, 1fr) 63px;
+  grid-template-rows: 50px minmax(0, 1fr);
 }
 .offline {
   max-width: min(85%, 330px);
@@ -922,14 +919,6 @@ svg {
   .device-symbol {
     width: 28px;
   }
-  .retry {
-    font-size: 0;
-    right: 14px;
-  }
-  .retry svg {
-    height: 18px;
-    width: 18px;
-  }
   .inbox-top {
     padding-inline: 16px;
   }
@@ -962,10 +951,7 @@ svg {
     height: 39px;
   }
   .stage {
-    grid-template-rows: 51px minmax(0, 1fr) 63px;
-  }
-  .retry {
-    bottom: 22px;
+    grid-template-rows: 51px minmax(0, 1fr);
   }
   .rail .companion {
     padding-block: 8px;

@@ -3,7 +3,7 @@ use aaphone_core::android::Action;
 use axum::{
     Extension, Json, Router,
     body::Body,
-    extract::{DefaultBodyLimit, Request, State, WebSocketUpgrade},
+    extract::{DefaultBodyLimit, Query, Request, State, WebSocketUpgrade},
     http::{HeaderMap, Method, StatusCode as Code, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -110,6 +110,15 @@ fn routes(app: App) -> Router {
                 static_file(
                     "text/javascript; charset=utf-8",
                     include_str!("../../../remote/remote.mjs"),
+                )
+            }),
+        )
+        .route(
+            "/input.mjs",
+            get(|| async {
+                static_file(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../../../remote/input.mjs"),
                 )
             }),
         )
@@ -275,12 +284,22 @@ async fn input(
     }
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct StreamOptions {
+    size: u16,
+    jpeg: Option<String>,
+}
+
 async fn websocket(
     State(app): State<App>,
     Extension(grant): Extension<Grant>,
-    uri: axum::http::Uri,
+    Query(options): Query<StreamOptions>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Code> {
+    if !aaphone_core::mirror::valid_size(options.size) {
+        return Err(Code::BAD_REQUEST);
+    }
     let permit = app
         .video
         .clone()
@@ -292,7 +311,7 @@ async fn websocket(
         .max_frame_size(2048)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            stream::session(socket, app, grant, uri.query() == Some("jpeg")).await;
+            stream::session(socket, app, grant, options.jpeg.is_some(), options.size).await;
         }))
 }
 

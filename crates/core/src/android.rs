@@ -51,6 +51,7 @@ pub enum Key {
     Sleep,
     Enter,
     Delete,
+    ForwardDelete,
     Tab,
     Escape,
     Up,
@@ -68,27 +69,28 @@ impl Key {
     pub fn from_name(value: &str) -> Result<Self> {
         serde_json::from_value(json!(value)).context("不支持的 Android 按键")
     }
-    fn keycode(self) -> &'static str {
+    pub(crate) fn keycode(self) -> u32 {
         match self {
-            Self::Home => "3",
-            Self::Back => "4",
-            Self::Recents => "187",
-            Self::Power => "26",
-            Self::Wake => "224",
-            Self::Sleep => "223",
-            Self::Enter => "66",
-            Self::Delete => "67",
-            Self::Tab => "61",
-            Self::Escape => "111",
-            Self::Up => "19",
-            Self::Down => "20",
-            Self::Left => "21",
-            Self::Right => "22",
-            Self::VolumeUp => "24",
-            Self::VolumeDown => "25",
-            Self::Mute => "164",
-            Self::PlayPause => "85",
-            Self::Menu => "82",
+            Self::Home => 3,
+            Self::Back => 4,
+            Self::Recents => 187,
+            Self::Power => 26,
+            Self::Wake => 224,
+            Self::Sleep => 223,
+            Self::Enter => 66,
+            Self::Delete => 67,
+            Self::ForwardDelete => 112,
+            Self::Tab => 61,
+            Self::Escape => 111,
+            Self::Up => 19,
+            Self::Down => 20,
+            Self::Left => 21,
+            Self::Right => 22,
+            Self::VolumeUp => 24,
+            Self::VolumeDown => 25,
+            Self::Mute => 164,
+            Self::PlayPause => 85,
+            Self::Menu => 82,
         }
     }
 }
@@ -325,14 +327,22 @@ impl Adb {
         Ok(primary_display(&self.shell(serial, &[probe]).await?))
     }
 
+    // Passive only. A mouse entering the preview must never wake a sleeping device.
+    pub(crate) async fn screen_bright(&self, serial: &str) -> bool {
+        matches!(self.display_state(serial).await, Ok(DisplayState::Bright))
+    }
+
     /// Some phones consume the first touch after the idle timeout. Only brighten
     /// an already-on main display, and never replay the user's gesture.
     pub(crate) async fn prepare_touch(&self, serial: &str) -> Result<()> {
         match self.display_state(serial).await? {
             DisplayState::Off => bail!("屏幕已关闭，请先唤醒手机并核对界面"),
             DisplayState::Dim => {
-                self.shell(serial, &["input", "keyevent", Key::Wake.keycode()])
-                    .await?;
+                self.shell(
+                    serial,
+                    &["input", "keyevent", &Key::Wake.keycode().to_string()],
+                )
+                .await?;
                 for _ in 0..4 {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     if self.display_state(serial).await? == DisplayState::Bright {
@@ -469,7 +479,7 @@ impl Adb {
                 .await?
             }
             Key { key } => {
-                self.shell(serial, &["input", "keyevent", key.keycode()])
+                self.shell(serial, &["input", "keyevent", &key.keycode().to_string()])
                     .await?
             }
             Text { text, paste: true } => {

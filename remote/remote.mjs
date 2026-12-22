@@ -1,3 +1,5 @@
+import { bindPhoneInput } from './input.mjs'
+
 const $ = (id) => document.getElementById(id)
 const canvas = $('display')
 const ctx = canvas.getContext('2d', { alpha: false })
@@ -10,11 +12,9 @@ let generation = 0,
   decoder,
   streamTimer,
   heartbeat,
-  gesture,
   toastTimeout
 let forceStill = false,
   focus = false,
-  wheelAt = 0,
   pending = Promise.resolve()
 function toast(message) {
   const t = $('toast')
@@ -29,19 +29,32 @@ function state(label, mode = 'waiting') {
   $('state').dataset.mode = mode
 }
 function fit() {
-  if (!canvas.width || !canvas.height) return
-  const { clientWidth: w, clientHeight: h } = $('view')
-  const scale = Math.min(w / canvas.width, h / canvas.height)
-  canvas.style.width = Math.floor(scale * canvas.width) + 'px'
-  canvas.style.height = Math.floor(scale * canvas.height) + 'px'
+  if (!canvas.width || !canvas.height || remote.hidden) return
+  const view = $('view')
+  const aspect = canvas.width / canvas.height
+  const bar = $('navigation').offsetHeight
+  // Compare a 44px row with a 54px side rail, using the usable area before
+  // placing controls. Neither layout overlaps the phone's status bar.
+  const padding = getComputedStyle(remote)
+  const w = remote.clientWidth - parseFloat(padding.paddingLeft) - parseFloat(padding.paddingRight)
+  const h = remote.clientHeight - parseFloat(padding.paddingTop) - parseFloat(padding.paddingBottom)
+  const gap = w - (h - bar) * aspect
+  const compact = focus && gap < 190 && aspect > 1 && gap > 54 - 44 * aspect
+  remote.classList.toggle('aside', focus && (gap >= 190 || compact))
+  remote.classList.toggle('compact', compact)
+  const width = Math.max(1, Math.min(view.clientWidth, (view.clientHeight - bar) * aspect))
+  $('screen').style.width = width + 'px'
+  canvas.style.height = width / aspect + 'px'
 }
 new ResizeObserver(fit).observe($('view'))
 function draw(frame, w, h, live) {
   if (!w || !h || w > 8192 || h > 8192) throw Error('画面尺寸异常')
   if (canvas.width !== w || canvas.height !== h || canvas.hidden) {
-    if (gesture) endGesture(null, true)
+    input.cancel()
     canvas.width = w
     canvas.height = h
+    $('dimensions').textContent = w + ' × ' + h
+    $('quality').title = '投屏画质 · ' + w + ' × ' + h
     fit()
   }
   ctx.drawImage(frame, 0, 0, w, h)
@@ -53,10 +66,12 @@ function draw(frame, w, h, live) {
 }
 
 function reset(message) {
+  input.reset()
+  $('dimensions').textContent = ''
+  $('quality').title = '投屏画质'
   generation++
   clearTimeout(streamTimer)
   clearInterval(heartbeat)
-  gesture = null
   if (ws) {
     ws.onclose = null
     ws.close()
@@ -231,7 +246,9 @@ function live(id, jpeg) {
     void snapshot(next)
   }
   try {
-    const socket = new WebSocket('wss://' + location.host + '/api/stream' + (jpeg ? '?jpeg' : ''))
+    const params = new URLSearchParams({ size: $('quality').value })
+    if (jpeg) params.set('jpeg', '1')
+    const socket = new WebSocket('wss://' + location.host + '/api/stream?' + params)
     ws = socket
     socket.binaryType = 'arraybuffer'
     heartbeat = setInterval(() => {
@@ -329,128 +346,22 @@ function action(data) {
   })
   return pending
 }
-function point(e) {
-  const rect = canvas.getBoundingClientRect()
-  const coord = (part, size) => Math.max(0, Math.min(size - 1, Math.floor(part * size)))
-  return {
-    x: coord((e.clientX - rect.left) / rect.width, canvas.width),
-    y: coord((e.clientY - rect.top) / rect.height, canvas.height),
-  }
-}
-function contact(p, action) {
-  if (ws?.readyState === 1)
-    ws.send(JSON.stringify({ action, ...p, width: canvas.width, height: canvas.height }))
-}
-canvas.onpointerdown = (e) => {
-  if (gesture || canvas.hidden || e.button !== 0 || !e.isPrimary) return
-  e.preventDefault()
-  canvas.focus({ preventScroll: true })
-  canvas.setPointerCapture(e.pointerId)
-  const pos = point(e)
-  gesture = {
-    from: pos,
-    last: pos,
-    at: performance.now(),
-    moved: 0,
-    pointer: e.pointerId,
-    live: ws?.readyState === 1,
-  }
-  if (gesture.live) contact(pos, 'down')
-}
-canvas.onpointermove = (e) => {
-  if (!gesture || e.pointerId !== gesture.pointer || !gesture.live) return
-  if (performance.now() - gesture.moved < 14) return
-  gesture.last = point(e)
-  gesture.moved = performance.now()
-  contact(gesture.last, 'move')
-}
-function endGesture(e, cancel) {
-  const g = gesture
-  if (!g || (e && g.pointer !== e.pointerId)) return
-  gesture = null
-  const pos = cancel ? g.last : point(e)
-  if (g.live) {
-    contact(pos, cancel ? 'cancel' : 'up')
-    return
-  }
-  if (cancel) return
-  const duration = Math.max(60, Math.min(5000, Math.round(performance.now() - g.at)))
-  if (duration < 450 && Math.hypot(g.from.x - pos.x, g.from.y - pos.y) < 10) {
-    void action({ op: 'tap', ...g.from })
-  } else {
-    void action({ op: 'swipe', x1: g.from.x, y1: g.from.y, x2: pos.x, y2: pos.y, duration_ms: duration })
-  }
-}
-canvas.onpointerup = (e) => endGesture(e, false)
-canvas.onpointercancel = canvas.onlostpointercapture = (e) => endGesture(e, true)
-canvas.oncontextmenu = (e) => {
-  e.preventDefault()
-  if (e.pointerType !== 'touch' && !gesture) void action({ op: 'key', key: 'back' })
-}
-canvas.addEventListener(
-  'wheel',
-  (e) => {
-    e.preventDefault()
-    if (!e.deltaY || gesture || performance.now() - wheelAt < 350) return
-    wheelAt = performance.now()
-    const x = Math.floor(canvas.width / 2)
-    const high = Math.floor(canvas.height * 0.3),
-      low = canvas.height - high,
-      down = e.deltaY > 0
-    if (ws?.readyState === 1) {
-      const id = generation
-      const y = down ? low : high,
-        end = down ? high : low
-      gesture = { from: { x, y }, last: { x, y }, pointer: -1, live: true }
-      contact({ x, y }, 'down')
-      let step = 0
-      const timer = setInterval(() => {
-        if (generation !== id || gesture?.pointer !== -1) {
-          clearInterval(timer)
-          return
-        }
-        step++
-        gesture.last = { x, y: Math.round(y + ((end - y) * step) / 9) }
-        contact(gesture.last, step < 9 ? 'move' : 'up')
-        if (step === 9) {
-          gesture = null
-          clearInterval(timer)
-        }
-      }, 20)
-    } else
-      void action({
-        op: 'swipe',
-        x1: x,
-        x2: x,
-        y1: down ? low : high,
-        y2: down ? high : low,
-        duration_ms: 185,
-      })
+const input = bindPhoneInput(canvas, {
+  ready: () => !canvas.hidden && !remote.hidden && !tools.open && !composer.open,
+  live: () => ws?.readyState === WebSocket.OPEN,
+  send: (event) => {
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(event))
   },
-  { passive: false },
-)
-const keys = {
-  Escape: 'back',
-  Home: 'home',
-  Backspace: 'delete',
-  Enter: 'enter',
-  ArrowDown: 'down',
-  ArrowUp: 'up',
-  ArrowLeft: 'left',
-  ArrowRight: 'right',
-}
-document.addEventListener('keydown', (e) => {
-  if (remote.hidden || tools.open || composer.open || e.altKey || e.metaKey || e.ctrlKey) return
-  if (e.key === 'Escape' && focus) {
-    exitFocus()
-    return
-  }
-  if (e.key === 'Enter' && e.target instanceof HTMLButtonElement) return
-  if (keys[e.key]) {
-    e.preventDefault()
-    void action({ op: 'key', key: keys[e.key] })
-  }
+  fallback: action,
+  compose: openComposer,
 })
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && focus && !tools.open && !composer.open) exitFocus()
+})
+$('quality').onchange = () => {
+  forceStill = false
+  void start()
+}
 for (const b of document.querySelectorAll('[data-key],[data-op]')) {
   b.onclick = () => {
     tools.close()
@@ -459,7 +370,7 @@ for (const b of document.querySelectorAll('[data-key],[data-op]')) {
 }
 for (const b of document.querySelectorAll('[data-close]')) b.onclick = () => b.closest('dialog').close()
 $('more').onclick = () => {
-  $('compat').textContent = forceStill ? '恢复自动画质' : '使用截图模式'
+  $('compat').textContent = forceStill ? '恢复实时投屏' : '使用截图模式'
   tools.showModal()
 }
 $('retry').onclick = () => {
@@ -472,15 +383,30 @@ $('compat').onclick = () => {
   forceStill = !forceStill
   void start()
 }
-$('type').onclick = () => {
+function openComposer(value = '') {
+  $('text').value = value
+  $('text').oninput()
   composer.showModal()
   $('text').focus()
 }
+$('type').onclick = () => openComposer()
+$('text').onkeydown = (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+    e.preventDefault()
+    $('write').click()
+  }
+}
 $('text').oninput = () => {
   const t = $('text').value
-  $('write').textContent = needsPaste(t) ? '粘贴并替换手机剪贴板' : '输入'
+  $('write').disabled = !t || t.length > $('text').maxLength
+  $('write').textContent =
+    t.length > $('text').maxLength
+      ? '请缩短到 2000 个字符以内'
+      : needsPaste(t)
+        ? '粘贴并替换手机剪贴板'
+        : '输入'
 }
-const needsPaste = (t) => /[^ -~]/.test(t) || t.includes('%s')
+const needsPaste = (t) => /[^ -~]/.test(t) || t.includes('%s') || t.length > 1024
 $('write').onclick = async () => {
   const text = $('text').value
   if (!text) return
@@ -497,7 +423,9 @@ composer.onclose = () => {
 }
 
 function setFocus(enabled) {
+  input.cancel()
   focus = enabled
+  remote.classList.remove('aside', 'compact')
   document.body.classList.toggle('focus', enabled)
   requestAnimationFrame(fit)
 }
@@ -514,7 +442,7 @@ $('fullscreen').onclick = async () => {
     else if (root.webkitRequestFullscreen) root.webkitRequestFullscreen()
     else throw Error()
   } catch {
-    if (!navigator.standalone) toast('已隐藏控制栏。添加到主屏幕后可获得更大的画面。')
+    // Keep the in-page layout when native fullscreen is unavailable.
   }
 }
 $('leave').onclick = exitFocus
@@ -525,7 +453,6 @@ for (const name of ['fullscreenchange', 'webkitfullscreenchange']) {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    endGesture(null, true)
     reset('已暂停')
   } else if (login.hidden) void start()
 })

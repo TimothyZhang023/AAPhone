@@ -14,7 +14,7 @@ const { url, password, certificate } = JSON.parse(input)
 const base = new URL(url)
 assert.equal(base.protocol, 'https:')
 assert.equal(base.hostname, process.env.AAPHONE_LAN_IP)
-assert.equal(base.port, '8843')
+assert.equal(base.port, '18843')
 const ca = new X509Certificate(Buffer.from(certificate)).toString()
 const serial = process.env.AAPHONE_PHONE_SERIAL
 const binary =
@@ -66,6 +66,89 @@ async function press(page, label, mobile) {
   if (mobile) await page.touchscreen.tap(rect.x + rect.width * x, rect.y + rect.height * y)
   else await page.mouse.click(rect.x + rect.width * x, rect.y + rect.height * y)
   await delay(1000)
+}
+async function assertPicture(page, limit = 0) {
+  const info = await guard()
+  const canvas = page.locator('#display')
+  const native = Math.max(info.width, info.height)
+  const max = Math.min(native, limit || native)
+  await page.waitForFunction((max) => {
+    const c = globalThis.document.getElementById('display')
+    return !c.hidden && Math.abs(Math.max(c.width, c.height) - max) < 16
+  }, max)
+  const [width, height] = await canvas.evaluate((c) => [c.width, c.height])
+  assert(Math.abs(width / height - info.width / info.height) < 0.02, 'Bad picture aspect ratio')
+  const rect = await canvas.boundingBox()
+  const bar = await page.locator('#navigation').boundingBox()
+  assert(
+    bar && Math.abs(bar.width - rect.width) < 1 && Math.abs(bar.y - rect.y - rect.height) < 1,
+    'Incorrect navigation placement',
+  )
+  console.log('Selected', limit || 'native', 'decoded', width, 'x', height, 'aligned controls PASS')
+}
+
+// Use a temporary editor in the companion. Never save the filter or touch the clipboard.
+async function verifyWebInput(page, mobile) {
+  const nodes = async () => {
+    await guard()
+    return (await call('android_ui')).nodes.filter((n) => n.package === pkg && n.enabled)
+  }
+  const editor = (items) => items.find((n) => n.class === 'android.widget.EditText')
+  const has = (items, t) => items.some((n) => n.text === t)
+  const all = '来源范围 · 全部应用'
+  assert(has(await nodes(), all), 'Input check needs default notification scope')
+  await press(page, '选择来源应用', mobile)
+  try {
+    const dialog = await nodes()
+    const field = editor(dialog)
+    assert(field && has(dialog, '取消') && has(dialog, '只同步这些包名'), 'Missing temporary editor')
+    const info = await guard()
+    const [x, y] = field.center
+    const rect = await page.locator('#display').boundingBox()
+    const left = rect.x + (rect.width * x) / info.width
+    const top = rect.y + (rect.height * y) / info.height
+    if (mobile) await page.touchscreen.tap(left, top)
+    else await page.mouse.click(left, top)
+    await delay(650)
+    assert(editor(await nodes())?.focused, 'Browser click missed editor')
+    if (mobile) {
+      assert.equal(await page.locator('input:focus,textarea:focus,[contenteditable]:focus').count(), 0)
+      console.log('Touch focused only the Android editor PASS')
+      return
+    }
+    await guard()
+    await page.keyboard.type('dev.aaphone.check40')
+    await page.keyboard.press('Backspace')
+    await page.keyboard.type('2')
+    await delay(800)
+    assert(
+      editor(await nodes())?.text === 'dev.aaphone.check42',
+      'Typed text and Backspace did not arrive in order',
+    )
+    await guard()
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('Delete')
+    await page.keyboard.type('3')
+    await delay(600)
+    assert(
+      editor(await nodes())?.text === 'dev.aaphone.check43',
+      'Cursor and delete keys did not arrive in order',
+    )
+  } finally {
+    let items = await nodes()
+    if (editor(items) && has(items, '取消')) {
+      await call('android_key', { key: 'back' })
+      await delay(600)
+      items = await nodes()
+    }
+    if (editor(items) && has(items, '取消')) {
+      await call('android_tap_node', { selector: '取消' })
+      await delay(600)
+      items = await nodes()
+    }
+    assert(!editor(items) && has(items, all), 'Original notification scope check failed')
+  }
+  console.log('Keyboard, Backspace, cursor, Delete, cancel and original scope PASS')
 }
 async function browserTest(engine, mobile) {
   const browser = await engine.launch(mobile ? {} : { channel: process.env.AAPHONE_BROWSER || 'msedge' })
@@ -123,6 +206,8 @@ async function browserTest(engine, mobile) {
     )
     if (!mobile) assert.equal(mode, 'live')
     else assert(['live', 'jpeg'].includes(mode), 'WebKit has no live stream')
+    assert.equal(await page.locator('#quality').inputValue(), '0')
+    await assertPicture(page)
     const visible = await page.locator('#display').evaluate((c) => {
       const { data } = c
         .getContext('2d')
@@ -137,17 +222,37 @@ async function browserTest(engine, mobile) {
     await page.click('#fullscreen')
     await page.locator('#leave').waitFor()
     await delay(550)
+    await assertPicture(page)
     await press(page, '后台运行设置', mobile)
+    if (mobile)
+      assert(
+        (await page.locator('input:focus,textarea:focus,[contenteditable]:focus').count()) === 0,
+        'Touch focused a local editor',
+      )
     await target('返回主页')
     await page.click('#leave')
     await page.locator('#fullscreen').waitFor()
     if (mobile) await page.setViewportSize({ width: 844, height: 390 })
     await delay(600)
+    await assertPicture(page)
     await press(page, '返回主页', mobile)
     await target('发送测试通知')
     assert.equal(streams, 1, 'Live stream restarted during interaction')
     assert(liveFrames >= 4, 'Too few frames for the two screen changes')
     assert.equal(await page.locator('#state').getAttribute('data-mode'), mode)
+    if (process.env.AAPHONE_WEB_INPUT === '1') await verifyWebInput(page, mobile)
+    for (const size of [1920, 1600, 1080, 720, 0]) {
+      await page.selectOption('#quality', String(size))
+      await assertPicture(page, size)
+      assert.equal(await page.locator('#state').getAttribute('data-mode'), mode)
+      if (size === 720) {
+        await press(page, '后台运行设置', mobile)
+        await target('返回主页')
+      } else if (!size) {
+        await press(page, '返回主页', mobile)
+        await target('发送测试通知')
+      }
+    }
     await page.click('#more')
     await page.click('#compat')
     await page.locator('#state[data-mode="still"]').waitFor({ state: 'attached' })

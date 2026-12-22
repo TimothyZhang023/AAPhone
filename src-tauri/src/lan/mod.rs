@@ -22,7 +22,8 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-const PORT: u16 = 8843;
+// A disposable test server must never take over an active desktop share.
+const PORT: u16 = if cfg!(test) { 18843 } else { 8843 };
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 struct Network {
@@ -324,7 +325,7 @@ pub async fn lan_revoke(lan: State<'_, Lan>) -> Reply<LanInfo> {
 mod tests {
     use super::*;
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-    #[ignore = "requires the selected phone, local Playwright browsers and a free port 8843"]
+    #[ignore = "requires the selected phone, local Playwright browsers and a free port 18843"]
     async fn browser_phone_round_trip() -> Result<()> {
         use aaphone_core::store::{Settings, Store};
         use std::process::Stdio;

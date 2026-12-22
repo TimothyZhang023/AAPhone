@@ -67,13 +67,21 @@
       </form>
     </main>
     <section id="remote" hidden>
-      <header>
+      <header id="toolbar">
         <div class="brand">
           <img src="/icon.png" width="26" height="26" alt="AAPhone" />
           <strong id="device">Android</strong>
         </div>
         <span class="status" id="state" role="status">连接中</span>
+        <span id="dimensions"></span>
         <div class="actions">
+          <select id="quality" aria-label="投屏画质" title="投屏画质">
+            <option value="0" selected>原画</option>
+            <option value="1920">1920</option>
+            <option value="1600">1600</option>
+            <option value="1080">1080</option>
+            <option value="720">720</option>
+          </select>
           <button title="输入文字" aria-label="输入文字" id="type">
             <svg><use href="#keyboard" /></svg>
           </button>
@@ -83,29 +91,31 @@
           <button title="更多" aria-label="更多" id="more">
             <svg><use href="#menu" /></svg>
           </button>
+          <button id="leave" title="退出全屏" aria-label="退出全屏">
+            <svg><use href="#shrink" /></svg>
+          </button>
         </div>
       </header>
       <div id="view">
-        <canvas id="display" tabindex="0" aria-label="手机画面" hidden></canvas>
+        <div id="screen">
+          <canvas id="display" tabindex="0" aria-label="手机画面，点击或拖动以操作" hidden></canvas>
+          <nav id="navigation" aria-label="手机导航">
+            <button data-key="back" aria-label="返回" title="返回">
+              <svg><use href="#back" /></svg>
+            </button>
+            <button data-key="home" aria-label="主屏幕" title="主屏幕">
+              <svg><use href="#home" /></svg>
+            </button>
+            <button data-key="recents" aria-label="最近任务" title="最近任务">
+              <svg><use href="#apps" /></svg>
+            </button>
+          </nav>
+        </div>
         <div id="waiting" role="status">
           <div class="loader"></div>
           <span id="hint">正在连接手机…</span>
         </div>
       </div>
-      <nav aria-label="手机导航">
-        <button data-key="back" aria-label="返回" title="返回">
-          <svg><use href="#back" /></svg>
-        </button>
-        <button data-key="home" aria-label="主屏幕" title="主屏幕">
-          <svg><use href="#home" /></svg>
-        </button>
-        <button data-key="recents" aria-label="最近任务" title="最近任务">
-          <svg><use href="#apps" /></svg>
-        </button>
-      </nav>
-      <button id="leave" title="退出全屏" aria-label="退出全屏">
-        <svg><use href="#shrink" /></svg>
-      </button>
     </section>
     <dialog id="tools">
       <div class="title">
@@ -122,7 +132,8 @@
       <button id="retry">重新连接投屏</button>
       <button id="compat">使用截图模式</button>
       <p class="small">
-        iPhone 可在 Safari 分享菜单中选择「添加到主屏幕」，从主屏幕打开以隐藏浏览器工具栏。
+        画质数字表示视频最长边的像素数。原画使用手机当前分辨率。iPhone 可在 Safari
+        分享菜单中选择「添加到主屏幕」，从主屏幕打开以隐藏浏览器工具栏。
       </p>
       <button id="logout">退出登录</button>
     </dialog>
@@ -133,7 +144,10 @@
           <svg><use href="#close" /></svg>
         </button>
       </div>
-      <p>先在手机画面中点选输入框。中文和多行文字会使用粘贴，替换手机剪贴板。</p>
+      <p>
+        点选手机输入框后可直接用电脑键盘打字。中文、多行或长文本会替换手机剪贴板，按 Ctrl / ⌘ + Enter
+        确认写入。
+      </p>
       <textarea
         rows="3"
         id="text"

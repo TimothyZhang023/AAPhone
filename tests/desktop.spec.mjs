@@ -115,6 +115,7 @@ async function open(page, serials = ['A']) {
             }
           case 'mirror_start':
             state.streams++
+            state.size = params.maxSize
             if (window.disconnectPreview) {
               params.frames.onmessage(new ArrayBuffer(0))
               return
@@ -387,4 +388,41 @@ test('notification match ignores old, redacted and unrelated events', async ({ p
     window.deviceTest.notify('会议新消息')
   })
   await expect(page.locator('#dialog .callout')).toContainText('匹配成功 · 日历 · 会议新消息')
+})
+
+test('desktop uses native size, attaches navigation and directs typing only into the selected preview', async ({
+  page,
+}) => {
+  await open(page)
+  const display = page.locator('#display')
+  await expect(page.locator('#stream-label')).toHaveText('截图模式')
+  await expect(page.locator('#quality')).toHaveValue('0')
+  expect(await page.evaluate(() => window.deviceTest.size)).toBe(0)
+  for (const focus of [false, true]) {
+    if (focus) await page.click('#focus')
+    const rect = await display.boundingBox()
+    const bar = await page.locator('.nav-keys').boundingBox()
+    expect(Math.abs(bar.width - rect.width)).toBeLessThan(1)
+    expect(Math.abs(bar.y - rect.y - rect.height)).toBeLessThan(1)
+  }
+  await display.click()
+  await page.keyboard.type('z5')
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('Backspace')
+  await expect.poll(() => actions(page)).toHaveLength(5)
+  expect((await actions(page)).slice(1).map((a) => a.action)).toEqual([
+    { op: 'text', text: 'z', paste: false },
+    { op: 'text', text: '5', paste: false },
+    { op: 'key', key: 'left' },
+    { op: 'key', key: 'delete' },
+  ])
+  await page.keyboard.insertText('测试')
+  await expect(page.locator('textarea')).toHaveValue('测试')
+  await expect(page.getByRole('checkbox')).toBeChecked()
+  await page.keyboard.press('Escape')
+  await page.selectOption('#quality', '720')
+  await expect.poll(() => page.evaluate(() => window.deviceTest.size)).toBe(720)
+  await page.click('#pause')
+  await page.keyboard.type('ignore')
+  expect(await actions(page)).toHaveLength(5)
 })
