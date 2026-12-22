@@ -323,8 +323,14 @@ fn primary_display(output: &str) -> DisplayState {
 
 impl Adb {
     async fn display_state(&self, serial: &str) -> Result<DisplayState> {
-        let probe = "dumpsys display | grep -E '^[[:space:]]*(mDisplayId=|mPowerRequest=policy=|mScreenState=)' || true";
-        Ok(primary_display(&self.shell(serial, &[probe]).await?))
+        const PROBE: &str = "dumpsys display | grep -E '^[[:space:]]*(mDisplayId=|mPowerRequest=policy=|mScreenState=)' || true";
+        if let Ok(output) = crate::transport::probe(serial, PROBE).await {
+            let state = primary_display(&output);
+            if !matches!(state, DisplayState::Unknown) {
+                return Ok(state);
+            }
+        }
+        Ok(primary_display(&self.shell(serial, &[PROBE]).await?))
     }
 
     // Passive only. A mouse entering the preview must never wake a sleeping device.

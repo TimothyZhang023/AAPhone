@@ -15,4 +15,4 @@ export function bindPhoneInput(
     fallback(action: Action): void
     compose(text: string): void
   },
-): { readonly active: boolean; cancel(): void; reset(): void }
+): { readonly active: boolean; cancel(): void; adapt(): void; reset(): void }

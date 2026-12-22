@@ -260,6 +260,35 @@ async function chooseScreenshots(page) {
   await page.selectOption('#stream-mode', 'still')
   await expect(page.locator('#stream-label')).toHaveText('截图模式')
 }
+test('hiding the desktop releases the local preview only and respects manual pause', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await open(page)
+  await expect(page.locator('#stream-label')).toHaveText('直传失败')
+  await chooseScreenshots(page)
+  const visibility = async (hidden) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, hidden)
+  await visibility(true)
+  await page.clock.fastForward(1800)
+  await expect(page.locator('#stream-label')).toHaveText('桌面预览已隐藏')
+  const count = () => page.evaluate(() => window.deviceTest.snapshots)
+  const stopped = await count()
+  await page.clock.fastForward(5000)
+  expect(await count()).toBe(stopped)
+  await visibility(false)
+  await expect(page.locator('#stream-label')).toHaveText('截图模式')
+  await expect.poll(count).toBeGreaterThan(stopped)
+  await page.click('#pause')
+  await visibility(true)
+  await page.clock.fastForward(1800)
+  await visibility(false)
+  await expect(page.locator('#stream-label')).toHaveText('已暂停')
+})
+
 test('desktop keeps direct mode until the user explicitly selects screenshots', async ({ page }) => {
   await page.setViewportSize({ width: 880, height: 600 })
   await open(page)

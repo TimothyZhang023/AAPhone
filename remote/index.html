@@ -78,9 +78,12 @@
         </div>
         <span class="status" id="state" role="status">连接中</span>
         <span id="dimensions"></span>
-        <span id="metrics">
+        <span id="metrics" role="group" aria-label="网络与投屏状态">
+          <span id="path"><span id="delivery">—</span> <span id="protocol"></span></span>
           <span id="fps" title="实际显示帧率，画面静止时会降低">— FPS</span>
           <span id="bandwidth" title="每秒收到的实际视频数据量，静止时可降至零">— Mbps</span>
+          <span id="rtt">— ms</span>
+          <span id="loss">丢包 —</span>
         </span>
         <div class="actions">
           <select id="quality" aria-label="投屏分辨率" title="投屏分辨率" autocomplete="off">
@@ -168,6 +171,7 @@
       </label>
       <p class="small" id="stream-details" role="status"></p>
       <p class="small" id="route-info" role="status" hidden></p>
+      <p class="small" id="link-details" hidden></p>
       <p class="small" id="network-info" hidden></p>
       <p class="small" id="mode-info"></p>
       <div class="preferences">

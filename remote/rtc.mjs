@@ -1,19 +1,52 @@
+// Only the selected ICE pair describes the media route. A browser may
+// also expose succeeded pairs it is not currently using.
+export function selectedRtt(reports, transportId) {
+  let selected = reports.get?.(transportId)?.selectedCandidatePairId
+  let nominated
+  for (const item of reports.values()) {
+    if (item.type === 'transport' && !selected) selected = item.selectedCandidatePairId
+    if (item.type === 'candidate-pair' && item.state === 'succeeded' && item.nominated) {
+      if (nominated) nominated = null
+      else if (nominated === undefined) nominated = item
+    }
+  }
+  const pair = selected ? reports.get?.(selected) : nominated
+  if (pair?.state === 'succeeded') return pair.currentRoundTripTime
+}
+
 // Use the negotiated receiver's own counters. The sender still uses RTCP
 // if getStats is unavailable. Only TCP needs periodic delivery feedback:
 // retransmission can hide a growing queue from RTP loss reports.
-function watchReceiver(receiver, pc, socket, automatic, measure, tcp) {
+function watchReceiver(receiver, pc, socket, automatic, measure, tcp, stats) {
   let last,
     timer,
     stopped = false,
     lastUpdate = -Infinity,
+    fullReport = -Infinity,
     sent = -Infinity
   async function poll() {
+    let full = false
     try {
-      const reports = await receiver.getStats()
+      // Reuse a regular poll for ICE. Some Safari receivers only include
+      // the candidate pair in peer statistics, not receiver statistics.
+      full = !!pc.getStats && performance.now() - fullReport >= 1000
+      if (full) fullReport = performance.now()
+      let reports
+      if (full && receiver !== pc) {
+        try {
+          reports = await pc.getStats()
+        } catch {
+          // Missing ICE telemetry must not interrupt TCP delivery feedback.
+          if (stopped) return
+          full = false
+        }
+      }
+      reports ??= await receiver.getStats()
       if (stopped) return
       let video = false
       for (const sample of reports.values()) {
         if (sample.type !== 'inbound-rtp' || sample.kind === 'audio') continue
+        stats(sample, full || receiver === pc ? selectedRtt(reports, sample.transportId) : undefined)
         if (!Number.isSafeInteger(sample.bytesReceived) || sample.bytesReceived < 0) continue
         video = true
         const old = last
@@ -22,12 +55,12 @@ function watchReceiver(receiver, pc, socket, automatic, measure, tcp) {
         const bytes = sample.bytesReceived - (same ? old.bytesReceived : 0)
         if (bytes > 0) lastUpdate = performance.now()
         measure(Math.max(0, bytes))
-        if (!automatic || socket.readyState !== WebSocket.OPEN) continue
+        if (socket.readyState !== WebSocket.OPEN) continue
         if (tcp()) {
           if (bytes > 0) socket.send('rtc-rx:' + sample.bytesReceived)
           continue
         }
-        if (!same) continue
+        if (!automatic || !same) continue
         const ms = sample.timestamp - old.timestamp
         const lost = sample.packetsLost - old.packetsLost
         const received = sample.packetsReceived - old.packetsReceived
@@ -46,16 +79,20 @@ function watchReceiver(receiver, pc, socket, automatic, measure, tcp) {
           sent = sample.timestamp
         }
       }
-      if (!video && last) measure()
+      if (!video && last) {
+        measure()
+        stats()
+      }
     } catch {
       if (stopped) return
       // Some receivers expose getStats but implement it only on the peer.
-      receiver = pc
+      if (!full && pc.getStats) receiver = pc
       measure()
+      stats()
     }
     // A paused encoder produces no new packets. Reduce stats polling too.
     const quiet = performance.now() - lastUpdate > 500
-    if (!stopped) timer = setTimeout(poll, quiet || !automatic ? 250 : tcp() ? 46 : 160)
+    if (!stopped) timer = setTimeout(poll, quiet ? 250 : tcp() ? 46 : automatic ? 160 : 250)
   }
   void poll()
   return () => {
@@ -78,7 +115,11 @@ export function offersHevc() {
 
 // Receive-only. The only signalling connection is the site's authenticated
 // WebSocket. No microphone, camera, external ICE service or TURN account.
-export function receiveRtc(video, socket, { hevc, automatic, present, fail, unreachable, received }) {
+export function receiveRtc(
+  video,
+  socket,
+  { hevc, automatic, present, fail, unreachable, received, stats },
+) {
   const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' })
   let closed = false,
     answered = false,
@@ -110,8 +151,9 @@ export function receiveRtc(video, socket, { hevc, automatic, present, fail, unre
       // Keep the browser's buffer policy.
     }
     incoming = track
-    const stats = receiver.getStats ? receiver : pc
-    if (stats.getStats) stopWatching = watchReceiver(stats, pc, socket, automatic, received, () => tcp)
+    const source = receiver.getStats ? receiver : pc
+    if (source.getStats)
+      stopWatching = watchReceiver(source, pc, socket, automatic, received, () => tcp, stats)
     video.muted = true
     video.playsInline = true
     // A hidden video may never receive a presentation callback on iOS.

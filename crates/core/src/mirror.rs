@@ -237,6 +237,27 @@ impl VideoConfig {
         self.bitrate
     }
 
+    pub fn fps(self) -> u16 {
+        self.fps
+    }
+
+    // Two distinct full-size 60 fps sessions can saturate a phone's
+    // encoder and buffer several hundred milliseconds before ADB sees it.
+    pub fn full_rate(self) -> bool {
+        self.size == 0 && self.fps == 60
+    }
+
+    pub fn low_rate_hevc(self) -> bool {
+        self.codec == VideoCodec::H265 && self.bitrate <= 4_000_000
+    }
+
+    pub fn concurrent(mut self) -> Self {
+        if self.full_rate() {
+            self.fps = 40;
+        }
+        self
+    }
+
     pub fn bandwidth_floor(scale: bool) -> u32 {
         // Only a viewer who accepted a smaller picture can fall below
         // the lowest manual preset. Keep the full-size image legible.
@@ -260,11 +281,18 @@ impl VideoConfig {
                 size = limit;
             }
         }
-        Self {
+        let mut next = Self {
             bitrate,
             size,
             ..self
+        };
+        // Some HEVC encoders overshoot a low target at full resolution.
+        // Prefer fewer fresh frames over resetting the stream repeatedly.
+        // Only automatic downshifts may lower the requested FPS ceiling.
+        if bitrate < self.bitrate && next.low_rate_hevc() && (size == 0 || size >= 1600) {
+            next.fps = next.fps.min(30);
         }
+        next
     }
 
     fn arguments(self) -> String {
@@ -279,8 +307,15 @@ impl VideoConfig {
         } else {
             "i-frame-interval=2,"
         };
+        // scrcpy advertises 60 fps to MediaCodec even with a lower
+        // max_fps. Match the hint to keep natural keyframes near 1 s.
+        let frame_rate = if self.low_rate_hevc() && self.fps < 60 {
+            format!("frame-rate={},", self.fps)
+        } else {
+            String::new()
+        };
         format!(
-            "video_codec={} max_size={} max_fps={} video_bit_rate={} video_codec_options={profile}max-bframes=0,latency=0",
+            "video_codec={} max_size={} max_fps={} video_bit_rate={} video_codec_options={frame_rate}{profile}max-bframes=0,latency=0",
             self.codec.name(),
             self.size,
             self.fps,
@@ -382,8 +417,14 @@ impl Session {
             Ok::<_, anyhow::Error>((video_stream, control))
         })
         .await;
-        // scrcpy has loaded all classes. Its own default cleanup uses the same early unlink.
-        jar.unlink().await;
+        // The server has loaded its classes. Keep the first video frame
+        // off the critical path of a separate adb cleanup process. Short
+        // control-only calls and startup failures still await cleanup.
+        if video && matches!(result, Ok(Ok(_))) {
+            tokio::spawn(async move { jar.unlink().await });
+        } else {
+            jar.unlink().await;
+        }
         let (video, socket) = result.context("启动 scrcpy 超时")??;
         Ok(Self {
             video,
@@ -842,6 +883,36 @@ mod tests {
         assert!(VideoOptions { mbps: 49, ..auto }.resolve(false).is_err());
         assert!(VideoOptions { size: 1, ..auto }.resolve(false).is_err());
         assert!(VideoOptions { fps: 90, ..auto }.resolve(false).is_err());
+    }
+
+    #[test]
+    fn weak_hevc_avoids_full_rate_bursts_without_changing_manual_settings() {
+        let options = VideoOptions {
+            codec: VideoCodec::H265,
+            ..VideoOptions::avc(0, 60)
+        };
+        let requested = options.resolve(false).unwrap();
+        let weak = requested.for_bandwidth(2_000_000, false);
+        assert_eq!((weak.size, weak.fps), (0, 30));
+        assert!(
+            weak.arguments()
+                .contains("frame-rate=30,i-frame-interval=1,")
+        );
+        assert_eq!(requested.for_bandwidth(4_500_000, false).fps, 60);
+        assert_eq!(
+            requested.for_bandwidth(requested.bitrate(), false),
+            requested
+        );
+        let smaller = requested.for_bandwidth(2_000_000, true);
+        assert_eq!((smaller.size, smaller.fps), (1080, 60));
+        let fixed = VideoOptions { mbps: 2, ..options }.resolve(false).unwrap();
+        assert_eq!(fixed.for_bandwidth(2_000_000, false).fps, 60);
+        let slow = VideoOptions { fps: 15, ..options }
+            .resolve(false)
+            .unwrap()
+            .for_bandwidth(2_000_000, false);
+        assert_eq!(slow.fps, 15);
+        assert!(slow.arguments().contains("frame-rate=15,"));
     }
 
     #[test]

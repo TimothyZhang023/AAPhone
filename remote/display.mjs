@@ -25,7 +25,7 @@ export function formatBandwidth(bytes, elapsedMs) {
   return (kbps > 0 && kbps < 1 ? '<1' : Math.round(kbps)) + ' kbps'
 }
 
-export function frameRate(label, bandwidth) {
+export function frameRate(label, bandwidth, report = () => {}) {
   let timer, count, start, bytes, measured
   function reset() {
     clearInterval(timer)
@@ -43,6 +43,7 @@ export function frameRate(label, bandwidth) {
       const elapsed = now - start
       label.textContent = Math.round((count * 1000) / elapsed) + ' FPS'
       if (measured) bandwidth.textContent = formatBandwidth(bytes, elapsed)
+      report(now)
       count = bytes = 0
       start = now
     }, 1000)
@@ -66,6 +67,105 @@ export function frameRate(label, bandwidth) {
       begin()
       count++
     },
+  }
+}
+
+// packetsLost is an RTP sequence estimate. Late arrivals can reduce it.
+// A fresh receiver, missing counters and an idle second have no denominator.
+export function packetLoss(previous, sample) {
+  if (
+    !previous ||
+    !sample ||
+    previous.ssrc !== sample.ssrc ||
+    previous.id !== sample.id ||
+    !(sample.timestamp > previous.timestamp)
+  )
+    return
+  if (
+    ![previous.packetsReceived, previous.packetsLost, sample.packetsReceived, sample.packetsLost].every(
+      Number.isSafeInteger,
+    )
+  )
+    return
+  const received = sample.packetsReceived - previous.packetsReceived
+  const lost = sample.packetsLost - previous.packetsLost
+  if (
+    !Number.isSafeInteger(received) ||
+    !Number.isSafeInteger(lost) ||
+    received < 0 ||
+    received + lost <= 0
+  )
+    return
+  return (Math.max(0, lost) * 100) / (received + lost)
+}
+
+// Show only measured values for this session. An ICE RTT belongs to the
+// media path. A WebSocket Pong times the authenticated control connection.
+export function linkStats(path, protocol, delay, loss, info) {
+  let media, control, last, current, rtc
+  const fresh = (sample, now) => sample && now - sample.at < 4000
+  function render(now) {
+    const video = rtc && fresh(media, now)
+    const sample = video ? media : fresh(control, now) ? control : undefined
+    const ms = sample?.ms
+    delay.textContent = ms === undefined ? '— ms' : ms < 1 ? '<1 ms' : Math.round(ms) + ' ms'
+    const still = path.textContent === '截图'
+    const source = video ? '视频 ICE' : rtc ? '控制通道' : 'WebSocket'
+    delay.title = still
+      ? '单张截图从请求到接收完成的耗时'
+      : source + '往返时间（RTT），不含手机处理与视频解码'
+    const percentage = packetLoss(last, current)
+    loss.textContent =
+      '丢包 ' +
+      (percentage === undefined
+        ? '—'
+        : percentage > 0 && percentage < 0.1
+          ? '<0.1%'
+          : Number(percentage.toFixed(1)) + '%')
+    last = current
+    if (!info.hidden) {
+      info.textContent = still
+        ? '截图请求耗时 ' + delay.textContent + '，包含手机采集和下载。'
+        : source +
+          ' 往返延迟 ' +
+          delay.textContent +
+          ' · ' +
+          (rtc
+            ? '视频 RTP ' + loss.textContent + '，无新包时显示 —。'
+            : 'TCP 重传由系统处理，无法读取丢包率。')
+    }
+  }
+  function reset() {
+    media = control = last = current = undefined
+    rtc = false
+    path.textContent = '—'
+    protocol.textContent = ''
+    info.hidden = true
+    info.textContent = ''
+    render(performance.now())
+  }
+  reset()
+  return {
+    reset,
+    route(name, transport) {
+      const next = transport?.toUpperCase() || '…'
+      if (name === path.textContent && next === protocol.textContent) return
+      rtc = name === 'WebRTC'
+      media = last = current = undefined
+      path.textContent = name
+      protocol.textContent = next
+      info.hidden = false
+      loss.title = rtc ? '最近一秒视频 RTP 丢包率，无有效样本时显示 —' : 'TCP 不提供网络丢包率'
+      render(performance.now())
+    },
+    timing(ms) {
+      if (Number.isFinite(ms) && ms >= 0) control = { ms, at: performance.now() }
+    },
+    receiver(sample, seconds) {
+      current = sample
+      if (Number.isFinite(seconds) && seconds >= 0) media = { ms: seconds * 1000, at: performance.now() }
+    },
+    render,
   }
 }
 

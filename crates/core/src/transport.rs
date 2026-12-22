@@ -65,7 +65,7 @@ async fn request(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), service: &s
     }
 }
 
-pub(crate) async fn open(serial: &str, name: &str) -> Result<TcpStream> {
+async fn connect(serial: &str, service: &str) -> Result<TcpStream> {
     let addr = server_address(
         env::var("ADB_SERVER_SOCKET").ok().as_deref(),
         env::var("ANDROID_ADB_SERVER_ADDRESS").ok().as_deref(),
@@ -77,11 +77,29 @@ pub(crate) async fn open(serial: &str, name: &str) -> Result<TcpStream> {
             .context("本机 ADB 服务不可用")?;
         stream.set_nodelay(true)?;
         request(&mut stream, &format!("host:transport:{serial}")).await?;
-        request(&mut stream, &format!("localabstract:{name}")).await?;
+        request(&mut stream, service).await?;
         Ok::<_, anyhow::Error>(stream)
     })
     .await
     .context("连接 ADB 设备服务超时")?
+}
+
+pub(crate) async fn open(serial: &str, name: &str) -> Result<TcpStream> {
+    connect(serial, &format!("localabstract:{name}")).await
+}
+
+// Only for small, read-only, compile-time probes on a selected device.
+// Reuse the local server rather than starting an adb.exe on each cold tap.
+pub(crate) async fn probe(serial: &str, command: &'static str) -> Result<String> {
+    timeout(Duration::from_secs(1), async {
+        let stream = connect(serial, &format!("exec:{command}")).await?;
+        let mut bytes = Vec::new();
+        stream.take(8193).read_to_end(&mut bytes).await?;
+        ensure!(bytes.len() <= 8192, "设备状态响应过长");
+        Ok(String::from_utf8(bytes)?)
+    })
+    .await
+    .context("读取设备状态超时")?
 }
 
 #[cfg(test)]

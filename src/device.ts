@@ -121,7 +121,10 @@ export class Devices {
         this.info = undefined
         this.detailsAt = 0
         this.enable(!!next.active)
-        this.preview.setDevice(next.active)
+        this.preview.setDevice(
+          next.active,
+          next.devices.find((d) => d.serial === next.active)?.transport,
+        )
       }
       this.render(next)
       if (changed) this.onChange?.()

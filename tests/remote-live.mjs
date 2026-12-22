@@ -256,6 +256,13 @@ async function browserTest(engine, mobile) {
         .locator('#bandwidth')
         .filter({ hasText: /^[0-9<]/ })
         .waitFor()
+      assert.equal(await page.locator('#delivery').textContent(), 'WebRTC')
+      assert.equal(await page.locator('#protocol').textContent(), path.includes('TCP') ? 'TCP' : 'UDP')
+      await page
+        .locator('#rtt')
+        .filter({ hasText: /^<?[0-9]+ ms$/ })
+        .waitFor()
+      assert.match(await page.locator('#loss').textContent(), /^丢包 (—|<?[0-9.]+%)$/)
       assert.equal(wireSize, undefined, 'Video was sent over the signalling socket')
       assert.match(
         await page.locator('#state').getAttribute('title'),
@@ -290,6 +297,13 @@ async function browserTest(engine, mobile) {
       await assertPicture(page)
       await page.selectOption('#stream-mode', 'direct')
       await assertPicture(page)
+      assert.equal(await page.locator('#delivery').textContent(), '直传')
+      assert.equal(await page.locator('#protocol').textContent(), 'TCP')
+      await page
+        .locator('#rtt')
+        .filter({ hasText: /^<?[0-9]+ ms$/ })
+        .waitFor()
+      assert.equal(await page.locator('#loss').textContent(), '丢包 —')
       assert.deepEqual(lastQuery, { size: '0', fps: '60' })
       assert.equal(await page.locator('#native-video').evaluate((v) => v.srcObject === null), true)
       await page.click('#tools [data-close]')

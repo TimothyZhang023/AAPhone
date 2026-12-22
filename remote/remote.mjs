@@ -1,12 +1,20 @@
 import { receiveRtc, offersHevc } from './rtc.mjs'
-import { bitrateMenu, frameRate, rotationPanel, streamSummary, targetMbps } from './display.mjs'
+import {
+  bitrateMenu,
+  frameRate,
+  linkStats,
+  rotationPanel,
+  streamSummary,
+  targetMbps,
+} from './display.mjs'
 import { configuration, mediaSource, playVideo } from './mse.mjs'
 import { bindPhoneInput } from './input.mjs'
 
 const $ = (id) => document.getElementById(id)
 const canvas = $('display')
 const native = $('native-video')
-const rate = frameRate($('fps'), $('bandwidth'))
+const link = linkStats($('delivery'), $('protocol'), $('rtt'), $('loss'), $('link-details'))
+const rate = frameRate($('fps'), $('bandwidth'), link.render)
 const details = $('stream-details')
 const network = $('network-info')
 const routeInfo = $('route-info')
@@ -103,7 +111,7 @@ function fit() {
   // enough to keep the entire touch surface clear of the controls.
   const gap = w - (h - bar) * aspect
   const rail = parseFloat(padding.getPropertyValue('--rail'))
-  const aside = focus && h - bar >= 182 && (gap >= rail || (aspect > 1 && gap >= rail - 44 * aspect))
+  const aside = focus && h - bar >= 265 && (gap >= rail || (aspect > 1 && gap >= rail - 44 * aspect))
   const compact = aside && gap < 190
   const reserve = compact ? Math.max(0, Math.min(rail, 2 * rail - gap)) : 0
   remote.classList.toggle('aside', aside)
@@ -154,7 +162,13 @@ function present(w, h, mode, player = false) {
   native.hidden = !player
   if (!w || !h || w > 8192 || h > 8192) throw Error('画面尺寸异常')
   if (canvas.width !== w || canvas.height !== h || canvas.hidden) {
-    input.cancel()
+    const adapt =
+      mode === 'live' &&
+      !canvas.hidden &&
+      adaptiveSize.checked &&
+      !adaptiveSize.disabled &&
+      w > h === canvas.width > canvas.height
+    if (!adapt) input.cancel()
     canvas.width = w
     canvas.height = h
     $('dimensions').textContent = w + ' × ' + h
@@ -166,6 +180,7 @@ function present(w, h, mode, player = false) {
     }
     quality.title = '投屏分辨率 · ' + w + ' × ' + h
     fit()
+    if (adapt) input.adapt()
   }
   if (canvas.hidden) {
     $('waiting').hidden = true
@@ -204,6 +219,7 @@ function reset(message) {
   }
   closeDecoder()
   rate.reset()
+  link.reset()
   clearTint()
   native.hidden = true
   $('state').title = ''
@@ -300,8 +316,11 @@ $('logout').onclick = async () => {
 async function snapshot(id) {
   if (id !== generation) return
   try {
+    const start = performance.now()
     const blob = await (await api('frame')).blob()
     if (id !== generation) return
+    link.route('截图', 'tcp')
+    link.timing(performance.now() - start)
     rate.received(blob.size)
     const url = URL.createObjectURL(blob)
     try {
@@ -420,14 +439,19 @@ function live(id, jpeg, player) {
     needKey = true
   let rendering = false,
     queued
-  const maxPending = Math.max(3, Math.ceil(Number(fpsLimit.value) * 0.12))
+  const maxPending = Math.max(3, Math.ceil(Number(fpsLimit.value) * 0.08))
   let newestTimestamp = 0
   let lastDraw = -Infinity
   let changingSize = false
   function report(data) {
-    const { bitrate: bits, skipped, transport: path } = JSON.parse(data)
+    const { bitrate: bits, skipped, transport: path, rttMs, encoderFps } = JSON.parse(data)
+    if (rttMs !== undefined) {
+      link.timing(rttMs)
+      return
+    }
     if (rtc && (path === 'tcp' || path === 'udp')) {
       decoder.transport(path)
+      link.route('WebRTC', path)
       routeInfo.textContent = path === 'tcp' ? '视频通道 · TCP 8843' : '视频通道 · UDP'
       routeInfo.hidden = false
       if (!canvas.hidden) describeLive(canvas.width, canvas.height, player)
@@ -445,6 +469,10 @@ function live(id, jpeg, player) {
         messages.push('弱网调节中，上限 ' + ceiling + ' Mbps')
       }
       if (!canvas.hidden) describeLive(canvas.width, canvas.height, player)
+    }
+    if (Number(fpsLimit.value) > encoderFps) {
+      if (encoderFps === 40) messages.push('手机正在同时编码多路原画，此路暂限 40 FPS')
+      if (hevc && encoderFps === 30) messages.push('弱网下 H.265 暂限 30 FPS')
     }
     if (skipped) messages.push('转发时已跳过 ' + skipped + ' 帧')
     if (skipped >= 16 && !jpeg && bitrate.value !== '0') {
@@ -629,16 +657,22 @@ function live(id, jpeg, player) {
     const socket = new WebSocket('wss://' + location.host + '/api/stream?' + params)
     ws = socket
     if (rtc) {
+      link.route('WebRTC')
       decoder = receiveRtc(native, socket, {
         hevc,
         automatic: bitrate.value === '0',
         received: rate.received,
+        stats: link.receiver,
         present: (w, h) => {
           if (id === generation) present(w, h, 'live', true)
         },
         fail: rtcError,
         unreachable,
       })
+    } else {
+      socket.onopen = () => {
+        if (id === generation) link.route(jpeg ? 'JPEG' : '直传', 'tcp')
+      }
     }
     socket.binaryType = 'arraybuffer'
     heartbeat = setInterval(() => {

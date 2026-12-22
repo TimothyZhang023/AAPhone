@@ -12,6 +12,7 @@ export function formatBandwidth(bytes: number, elapsedMs: number): string
 export function frameRate(
   label: HTMLElement,
   bandwidth: HTMLElement,
+  report?: (now: number) => void,
 ): {
   reset(): void
   received(size?: number): void

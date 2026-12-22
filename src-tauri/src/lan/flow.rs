@@ -7,6 +7,7 @@ struct InFlight {
     sequence: u64,
     sent: Instant,
     bytes: usize,
+    key: bool,
 }
 
 // Close ACKs with stable transit times indicate propagation rather than a
@@ -64,23 +65,31 @@ impl Window {
         // A large HEVC sync sample is often followed by very small
         // predictions. Leave room to drain those without another reset.
         let ms = self.transit.baseline.as_millis() as usize;
-        let budget = (rate as usize / 8000 * (ms + 67)).max(192 * 1024);
+        let budget = (rate as usize / 8000 * (ms + 56)).max(48 * 1024);
         let min = match rate {
             ..=500_000 => 12,
             500_001..=5_000_000 => 8,
             _ => 6,
         };
         let limit = (ms.div_ceil(16) + 3).clamp(min, 16);
-        self.packets.len() >= limit || self.bytes >= budget
+        // Allow a short tail of small predictions behind one I-frame.
+        // Without this a narrow path repeatedly discards its first delta
+        // and spends all its capacity on fresh keyframes.
+        let tail = rate <= 8_000_000
+            && self.packets.front().is_some_and(|p| {
+                p.key && p.bytes <= 256 * 1024 && self.bytes - p.bytes < 32 * 1024
+            });
+        self.packets.len() >= limit || (!tail && self.bytes >= budget)
     }
 
-    pub fn push(&mut self, bytes: usize, now: Instant) -> u64 {
+    pub fn push(&mut self, bytes: usize, now: Instant, key: bool) -> u64 {
         self.sequence += 1;
         self.bytes += bytes;
         self.packets.push_back(InFlight {
             sequence: self.sequence,
             sent: now,
             bytes,
+            key,
         });
         self.sequence
     }
@@ -187,6 +196,7 @@ struct Congestion {
     start: Instant,
     delivered: usize,
     count: usize,
+    draining: bool,
 }
 
 pub(super) struct AutoRate {
@@ -327,10 +337,21 @@ impl AutoRate {
             let bps = (sample.bytes as f64 * 4.8 / sample.delay.as_secs_f64().max(0.001)) as u32;
             self.burst_limit = Some(self.burst_limit.unwrap_or(0).max(bps / 500_000 * 500_000));
         }
-        if now.duration_since(self.last_slow) > Duration::from_secs(2) {
-            self.pressure = None;
+        const SLOW: Duration = Duration::from_millis(125);
+        // A keyframe can temporarily fill the window. Two consecutive
+        // timely ACKs end that burst, even if this route never reaches
+        // the lower latency required to probe for more bandwidth.
+        if let Some(pressure) = &mut self.pressure {
+            let drained = sample.delay < SLOW;
+            if (drained && pressure.draining)
+                || now.duration_since(self.last_slow) > Duration::from_secs(2)
+            {
+                self.pressure = None;
+            } else {
+                pressure.draining = drained;
+            }
         }
-        if sample.delay >= Duration::from_millis(125)
+        if sample.delay >= SLOW
             && (sample.full
                 || self.pressure.is_some()
                 || sample.delay >= Duration::from_millis(250))
@@ -346,6 +367,7 @@ impl AutoRate {
                 start: now - sample.delay,
                 delivered: 0,
                 count: 0,
+                draining: false,
             });
             pressure.delivered += sample.bytes;
             pressure.count += 1;
@@ -358,20 +380,24 @@ impl AutoRate {
             if !severe && (pressure.count < 2 || elapsed < Duration::from_millis(300)) {
                 return None;
             }
-            // Estimate on bytes actually acknowledged. Count the first
-            // frame's transit time and leave room for keyframe bursts.
-            let estimate = (pressure.delivered as f64 * 6.0 / elapsed.as_secs_f64()) as u32;
+            // A large sync frame can take most of the first 300 ms to
+            // serialize. If bytes are arriving at the requested rate, give
+            // that burst a little longer to drain. Never delay a severe cut.
+            let delivered_bps = pressure.delivered as f64 * 8.0 / elapsed.as_secs_f64();
+            if !severe
+                && elapsed < Duration::from_millis(500)
+                && delivered_bps >= self.current as f64
+            {
+                return None;
+            }
+            // Leave room for the next keyframe.
+            let estimate = (delivered_bps * 0.75) as u32;
             let target = (estimate.min(self.current * 2 / 3) / 500_000 * 500_000).max(self.floor);
             if target < self.current {
                 return Some(target);
             }
         } else if sample.delay < Duration::from_millis(95) {
             self.good_frames = self.good_frames.saturating_add(1);
-            // Separate slow keyframe bursts by healthy acknowledgements.
-            // Recent delivery matters more than the length of the outage.
-            if self.good_frames >= 8 {
-                self.pressure = None;
-            }
             self.fast_frames = if sample.delay <= Duration::from_millis(25) {
                 (self.fast_frames + 1).min(60)
             } else {
@@ -585,14 +611,31 @@ mod tests {
     }
 
     #[test]
+    fn keyframe_tail_is_bounded_and_fully_accounted_for() {
+        let now = Instant::now();
+        let mut w = Window::new(false);
+        let rate = 2_000_000;
+        w.push(80_000, now, true);
+        assert!(!w.full(rate));
+        w.push(30_000, now, false);
+        assert!(!w.full(rate));
+        let seq = w.push(3500, now, false);
+        assert!(w.full(rate));
+        assert_eq!(w.acknowledge(seq, now, rate).unwrap().bytes, 113_500);
+        assert_eq!(w.bytes, 0);
+        w.push(300_000, now, true);
+        assert!(w.full(rate));
+    }
+
+    #[test]
     fn network_credit_is_cumulative_bounded_and_independent() {
         let now = Instant::now();
         let mut slow = Window::new(false);
         let mut fast = Window::new(false);
         for i in 1..=6 {
             assert!(!slow.full(RATE));
-            assert_eq!(slow.push(2000, now), i);
-            let id = fast.push(2000, now);
+            assert_eq!(slow.push(2000, now, false), i);
+            let id = fast.push(2000, now, false);
             fast.acknowledge(id, now, RATE).unwrap();
         }
         assert!(slow.full(RATE));
@@ -608,14 +651,14 @@ mod tests {
         assert_eq!(slow.bytes, 4000);
         assert!(slow.acknowledge(4, now, RATE).is_none());
         assert!(!slow.full(RATE));
-        let id = slow.push(1_000_000, now);
+        let id = slow.push(1_000_000, now, false);
         assert!(slow.full(RATE));
         slow.acknowledge(id, now, RATE).unwrap();
         assert_eq!(slow.bytes, 0);
         let mut jpeg = Window::new(true);
-        jpeg.push(50_000, now);
+        jpeg.push(50_000, now, false);
         assert!(!jpeg.full(RATE));
-        jpeg.push(50_000, now);
+        jpeg.push(50_000, now, false);
         assert!(jpeg.full(RATE));
     }
 
@@ -657,20 +700,83 @@ mod tests {
     }
 
     #[test]
+    fn one_burst_at_target_throughput_gets_time_to_drain_but_cannot_stall_forever() {
+        let start = Instant::now();
+        let mut rate = AutoRate::new(RATE, 1_000_000, start);
+        rate.switched(2_000_000, start);
+        let t = start + Duration::from_secs(5);
+        let ack = |bytes| Sample {
+            bytes,
+            ..sample(225)
+        };
+        assert_eq!(rate.observe(ack(78_000), t), None);
+        assert_eq!(
+            rate.observe(ack(14_000), t + Duration::from_millis(95)),
+            None
+        );
+        assert_eq!(
+            rate.observe(ack(33_000), t + Duration::from_millis(210)),
+            None
+        );
+        assert_eq!(
+            rate.observe(ack(25_000), t + Duration::from_millis(280)),
+            Some(1_000_000)
+        );
+    }
+
+    #[test]
+    fn drained_keyframe_does_not_trigger_another_cut_on_a_vpn() {
+        let start = Instant::now();
+        let mut rate = AutoRate::new(RATE, 1_000_000, start);
+        rate.switched(2_000_000, start);
+        let t = start + Duration::from_secs(4);
+        // Milliseconds since the first ACK, transit time, bytes and window
+        // pressure from a 4.8 Mbps replay with an isolated large frame.
+        for (ms, delay, bytes, full) in [
+            (0, 205, 70380, true),
+            (32, 175, 14724, true),
+            (56, 199, 8848, true),
+            (56, 182, 4787, false),
+            (78, 23, 5017, true),
+            (104, 104, 9247, false),
+            (104, 104, 6081, false),
+            (126, 126, 4819, false),
+        ] {
+            let ack = Sample {
+                delay: Duration::from_millis(delay),
+                bytes,
+                full,
+            };
+            assert_eq!(rate.observe(ack, t + Duration::from_millis(ms)), None);
+        }
+        assert!(rate.pressure.is_none());
+        // A sustained shortfall still triggers the next reduction.
+        let slow = || Sample {
+            bytes: 6500,
+            ..sample(225)
+        };
+        assert_eq!(rate.observe(slow(), t + Duration::from_millis(180)), None);
+        assert_eq!(
+            rate.observe(slow(), t + Duration::from_millis(290)),
+            Some(1_000_000)
+        );
+    }
+
+    #[test]
     fn propagation_is_not_queueing_and_fast_small_frames_do_not_prove_bandwidth() {
         let start = Instant::now();
         let mut auto = AutoRate::new(RATE, 1_000_000, start);
         let mut window = Window::new(false);
         for i in 0..60 {
             let t = start + Duration::from_millis(i * 16);
-            let id = window.push(50_000, t);
+            let id = window.push(50_000, t, false);
             let at = t + Duration::from_millis(135);
             let sample = window.acknowledge(id, at, RATE).unwrap();
             assert_eq!(auto.observe(sample, at), None);
         }
         for _ in 0..9 {
             assert!(!window.full(RATE));
-            window.push(50_000, start + Duration::from_secs(2));
+            window.push(50_000, start + Duration::from_secs(2), false);
         }
         assert!(window.transit.baseline > Duration::from_millis(100));
         window.acknowledge(69, start + Duration::from_millis(2008), RATE);
@@ -717,7 +823,7 @@ mod tests {
         let mut low = Window::new(false);
         for _ in 0..12 {
             assert!(!low.full(500_000));
-            low.push(2500, start);
+            low.push(2500, start, false);
         }
         assert!(low.full(500_000));
     }

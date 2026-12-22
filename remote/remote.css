@@ -274,20 +274,38 @@ header strong {
   font-size: 12px;
 }
 #metrics {
-  display: flex;
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-columns: auto 46px 68px 54px 70px;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex: none;
+  text-align: center;
   line-height: 1.35;
 }
-#bandwidth {
-  width: 68px;
-  text-align: center;
+#path {
+  color: #b0f2e0;
+  font-weight: 600;
 }
-@media (max-width: 760px), (orientation: landscape) and (max-height: 580px) {
+#protocol {
+  font-size: 0.95em;
+}
+@media (max-width: 990px) {
   #metrics {
+    grid-template-rows: auto auto;
+    grid-template-columns: auto 68px 70px;
+    gap: 1px 5px;
+  }
+  #path {
+    grid-row: span 2;
+    display: flex;
     flex-direction: column;
-    gap: 1px;
+  }
+}
+@media (max-width: 765px) {
+  body:not(.focus) #dimensions,
+  body:not(.focus) .status {
+    display: none;
   }
 }
 #view {
@@ -474,15 +492,29 @@ nav svg {
   display: none;
 }
 .aside #metrics {
-  align-items: center;
+  display: flex;
   flex-direction: column;
   gap: 3px;
+  width: 82px;
 }
-.aside.compact #bandwidth {
-  font-size: 11px;
-  line-height: 1.15;
+.aside #path {
+  display: flex;
+  flex-direction: column;
+}
+.aside.compact #metrics {
   width: var(--rail);
   white-space: normal;
+  font-size: 11px;
+  line-height: 1.2;
+  gap: 6px;
+}
+.aside.compact #path {
+  font-size: 10px;
+}
+.aside.compact #loss,
+.aside.compact #bandwidth {
+  max-width: 100%;
+  text-wrap: balance;
 }
 .aside.compact #view {
   margin-right: var(--reserve);
@@ -512,10 +544,6 @@ nav svg {
 }
 .aside.compact .actions button {
   width: 100%;
-}
-.aside.compact #fps {
-  width: 100%;
-  font-size: 11px;
 }
 dialog {
   padding: 20px;
@@ -599,39 +627,87 @@ dialog > button {
 }
 @media (max-width: 580px) {
   header {
-    padding: 5px 6px 5px 13px;
-    gap: 9px;
-  }
-  header strong {
-    font-size: 14px;
-  }
-  .brand {
-    gap: 7px;
+    padding-block: 5px;
   }
   .actions {
     gap: 0;
   }
-  body:not(.focus) .status,
-  body:not(.focus) #dimensions {
+  header .brand,
+  .focus #dimensions {
     display: none;
+  }
+  header,
+  .focus #remote:not(.aside) header {
+    padding-inline: 8px;
+    gap: 5px;
+  }
+  #metrics {
+    font-size: 11px;
+    grid-template-columns: 46px 59px 65px;
+    column-gap: 4px;
   }
   #quality {
     width: 71px;
     font-size: 13px;
   }
 }
-@media (max-width: 368px) {
-  header .brand img,
-  .focus #dimensions {
-    display: none;
+@media (max-width: 407px) {
+  header,
+  .focus #remote:not(.aside) header {
+    padding-inline: 4px;
+    gap: 2px;
+  }
+  #quality {
+    width: 62px;
+    padding-inline: 2px;
   }
   .actions button {
     min-width: 39px;
   }
 }
+@media (max-width: 365px) {
+  #metrics {
+    font-size: 10px;
+    grid-template-columns: 41px 54px 56px;
+    column-gap: 1px;
+  }
+  .actions button {
+    min-width: 36px;
+  }
+  #quality {
+    width: 56px;
+  }
+}
+@media (max-width: 335px) {
+  header,
+  .focus #remote:not(.aside) header {
+    padding-inline: 2px;
+  }
+  .actions button {
+    min-width: 34px;
+  }
+}
 @media (pointer: coarse) and (hover: none) {
+  .actions button {
+    min-width: 41px;
+  }
   #type {
     display: none;
+  }
+}
+@media (pointer: coarse) and (hover: none) and (min-width: 375px) and (max-width: 580px) {
+  header,
+  .focus #remote:not(.aside) header {
+    padding-inline: 12px 6px;
+    gap: 4px;
+  }
+  #metrics {
+    font-size: 12px;
+    grid-template-columns: 50px 66px 71px;
+    column-gap: 6px;
+  }
+  .actions button {
+    min-width: 44px;
   }
 }
 @media (orientation: landscape) and (max-height: 580px) {
@@ -645,6 +721,15 @@ dialog > button {
     padding: 0;
     margin: auto;
     align-self: center;
+  }
+  body:not(.focus) #metrics {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    font-size: 11px;
+  }
+  body:not(.focus) header {
+    gap: 4px;
   }
   body:not(.focus) header .brand,
   body:not(.focus) #dimensions,
@@ -677,12 +762,6 @@ dialog > button {
 }
 #native-video:not([hidden]) + #display {
   opacity: 0;
-}
-#fps {
-  width: 45px;
-  flex-shrink: 0;
-  text-align: center;
-  font-size: 12px;
 }
 #recovery {
   display: flex;
@@ -758,6 +837,7 @@ dialog > button {
 #stream-details.pending {
   color: var(--muted);
 }
+#link-details,
 #route-info {
   margin: 6px 0 0;
   color: var(--green);
@@ -768,7 +848,11 @@ dialog > button {
 #rotation-status {
   margin-top: 0;
 }
-@media (max-height: 255px) and (orientation: landscape) {
+@media (max-height: 295px) and (orientation: landscape) {
+  body:not(.focus) #metrics {
+    font-size: 10px;
+    line-height: 1.15;
+  }
   .actions,
   body:not(.focus) header {
     gap: 0;

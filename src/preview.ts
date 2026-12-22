@@ -9,7 +9,7 @@ import {
   type Rotation,
 } from '../remote/display.mjs'
 import { bindPhoneInput } from '../remote/input.mjs'
-import { call, action } from './api'
+import { call, action, type Device } from './api'
 import {
   $,
   bind,
@@ -27,7 +27,7 @@ import {
   toast,
 } from './ui'
 
-type Mode = 'offline' | 'starting' | 'paused' | 'live' | 'still' | 'error'
+type Mode = 'hidden' | 'offline' | 'starting' | 'paused' | 'live' | 'still' | 'error'
 
 const viewport = $('viewport')
 const frame = $('phone')
@@ -41,6 +41,7 @@ const reconnectDelays = [3000, 10000, 30000]
 
 export class Preview {
   private serial: string | null = null
+  private route = 'ADB'
   private id = 0
   private mode: Mode = 'offline'
   private rate = frameRate($('fps'), $('bandwidth'))
@@ -57,6 +58,20 @@ export class Preview {
 
   constructor(compose: (text: string) => void) {
     new ResizeObserver(() => this.fit()).observe(viewport)
+    // A minimized desktop must not keep a second full-size encoder busy
+    // while the user is controlling the phone from a browser.
+    let suspend: number | undefined
+    document.addEventListener('visibilitychange', () => {
+      clearTimeout(suspend)
+      if (document.hidden) {
+        suspend = window.setTimeout(() => {
+          if (document.hidden && (this.ready || this.mode === 'starting')) {
+            this.stop()
+            this.indicate('hidden', '桌面预览已隐藏')
+          }
+        }, 1500)
+      } else if (this.mode === 'hidden') void this.start()
+    })
     bind('pause', () => (this.mode === 'paused' ? this.start() : this.pause()))
     bind('retry-stream', () => this.start())
     quality.onchange = () => {
@@ -174,7 +189,8 @@ export class Preview {
     setIcon($('focus'), on ? 'Minimize' : 'Maximize', on ? '退出专注模式' : '专注模式')
   }
 
-  setDevice(serial: string | null) {
+  setDevice(serial: string | null, transport?: Device['transport']) {
+    this.route = transport === 'usb' ? 'USB' : transport === 'wireless' ? '无线 ADB' : 'ADB'
     if (this.serial === serial) return
     this.stop()
     this.serial = serial
@@ -293,6 +309,10 @@ export class Preview {
     this.stop()
     const serial = this.serial,
       id = this.id
+    if (document.hidden) {
+      this.indicate('hidden', '桌面预览已隐藏')
+      return
+    }
     this.indicate('starting', '启动投屏中')
     streamLabel.title = ''
     if (this.still) return this.snapshot(serial, id)
@@ -337,7 +357,7 @@ export class Preview {
             this.rate.tick()
             if (this.mode !== 'live') {
               liveSince = performance.now()
-              this.indicate('live', '实时投屏')
+              this.indicate('live', this.route + ' 直传')
             }
           },
         },

@@ -134,7 +134,8 @@ async function fixture(page, { live = false, hevc = false, rtc = false } = {}) {
       }
       if (rtc && params.has('rtc') && raw.startsWith('v=0')) {
         ws.send('v=0\r\na=sendonly\r\n')
-        if (params.has('transport')) ws.send(JSON.stringify({ transport: params.get('transport') }))
+        ws.send(JSON.stringify({ transport: params.get('transport') || 'udp' }))
+        ws.send(JSON.stringify({ rttMs: 84 }))
         return
       }
       if (raw === 'sync') {
@@ -466,6 +467,12 @@ test('a slow decoder waits for a new keyframe on the same connection and reports
   await page.selectOption('#stream-mode', 'h265')
   await expect(page.locator('#display')).toBeVisible()
   const n = requests.streams.length
+  sendVideo(JSON.stringify({ rttMs: 62 }))
+  await expect(page.locator('#delivery')).toHaveText('直传')
+  await expect(page.locator('#protocol')).toHaveText('TCP')
+  await expect(page.locator('#rtt')).toHaveText('62 ms')
+  await expect(page.locator('#loss')).toHaveText('丢包 —')
+  await expect(page.locator('#link-details')).toContainText('TCP')
   const packet = (key, pts) => {
     const data = hevcFixture().frame
     const header = Buffer.alloc(12)
@@ -479,7 +486,9 @@ test('a slow decoder waits for a new keyframe on the same connection and reports
   await expect.poll(() => requests.sync).toBe(1)
   await expect(page.locator('#display')).toBeVisible()
   expect(await page.evaluate(() => window.decoded)).toEqual([['key', 0]])
-  sendVideo(JSON.stringify({ bitrate: 3_500_000, skipped: 9 }))
+  sendVideo(JSON.stringify({ bitrate: 12_000_000, skipped: 0, encoderFps: 40 }))
+  await expect(page.locator('#network-info')).toContainText('暂限 40 FPS')
+  sendVideo(JSON.stringify({ bitrate: 3_500_000, skipped: 9, encoderFps: 30 }))
   packet(true, 51000)
   await expect
     .poll(() => page.evaluate(() => window.decoded))
@@ -489,6 +498,8 @@ test('a slow decoder waits for a new keyframe on the same connection and reports
     ])
   await expect(page.locator('#stream-details')).toContainText('目标 3.5 Mbps')
   await expect(page.locator('#network-info')).toContainText('已跳过 9 帧')
+  await expect(page.locator('#network-info')).toContainText('H.265 暂限 30 FPS')
+  await expect(page.locator('#network-info')).not.toContainText('40 FPS')
   await expect(page.locator('#bitrate option:checked')).toHaveText('自动 · 3.5 Mbps')
   await expect(page.locator('#bitrate')).toHaveValue('0')
   await expect(page.locator('#resolution')).toHaveValue('0')
@@ -521,6 +532,24 @@ test('a slow decoder waits for a new keyframe on the same connection and reports
   }
   await expect(page.locator('#network-info')).not.toContainText('弱网')
   await expect(page.locator('#bitrate option:checked')).toHaveText('自动 · 24 Mbps')
+  // Change encoding size with a live pointer. Android must see one
+  // continuous gesture in the initial extent, even after refitting.
+  const { rect: old } = await assertLayout(page)
+  const offset = events.length
+  await page.mouse.move(old.x + old.width * 0.5, old.y + old.height * 0.7)
+  await page.mouse.down()
+  await page.mouse.move(old.x + old.width * 0.5, old.y + old.height * 0.55)
+  sendVideo(JSON.stringify({ bitrate: 2_000_000, skipped: 13 }))
+  await sendFormat(480, 1072)
+  await expect(page.locator('#dimensions')).toHaveText('480 × 1072')
+  const { rect: next } = await assertLayout(page)
+  await page.mouse.move(next.x + next.width * 0.5, next.y + next.height * 0.15)
+  await page.mouse.up()
+  await expect.poll(() => events.at(-1)?.action).toBe('up')
+  const drag = events.slice(offset)
+  expect(drag[0]).toMatchObject({ action: 'down', width: 1072, height: 2400 })
+  expect(drag.every((e) => e.width === 1072 && e.height === 2400 && e.action !== 'cancel')).toBeTruthy()
+  expect(Math.abs(drag.at(-1).y / 2400 - 0.15) * next.height).toBeLessThan(1.5)
   expect(requests.streams).toHaveLength(n)
   expect(requests.screenshots).toBe(0)
 })
@@ -535,6 +564,7 @@ test('WebRTC renders a receive-only video, preserves touch mapping and releases 
     delete window.MediaSource
     delete window.ManagedMediaSource
     window.peers = []
+    window.missingIce = 0
     window.RTCRtpReceiver = class {
       static getCapabilities() {
         return { codecs: [{ mimeType: 'video/H265' }] }
@@ -553,6 +583,10 @@ test('WebRTC renders a receive-only video, preserves touch mapping and releases 
         return { type: 'offer', sdp: 'v=0\r\na=rtpmap:108 H264/90000\r\na=rtpmap:112 H265/90000\r\n' }
       }
       async setLocalDescription() {}
+      async getStats() {
+        window.missingIce++
+        throw new Error('Full ICE stats unavailable')
+      }
       async setRemoteDescription(answer) {
         this.answer = answer.type
         const source = document.createElement('canvas')
@@ -596,6 +630,11 @@ test('WebRTC renders a receive-only video, preserves touch mapping and releases 
   await expect(page.locator('#stream-details')).toHaveText('WebRTC · H.264 · 480 × 1080 · 目标 8 Mbps')
   await page.click('#tools [data-close]')
   await expect(page.locator('#bandwidth')).toHaveText(/^[1-4]\.\d Mbps$/)
+  await expect(page.locator('#delivery')).toHaveText('WebRTC')
+  await expect(page.locator('#protocol')).toHaveText('UDP')
+  await expect(page.locator('#rtt')).toHaveText('84 ms')
+  await expect(page.locator('#loss')).toHaveText('丢包 29.4%')
+  expect(await page.evaluate(() => window.missingIce)).toBeGreaterThan(0)
   expect(requests.streams).toEqual([{ size: '1080', fps: '60', mbps: '8', rtc: '1' }])
   expect(
     await page.evaluate(() => {
@@ -636,12 +675,14 @@ test('WebRTC renders a receive-only video, preserves touch mapping and releases 
   await expect.poll(() => requests.loss).toEqual([3300])
   await page.selectOption('#rtc-transport', 'tcp')
   await expect(page.locator('#route-info')).toHaveText('视频通道 · TCP 8843')
+  await expect(page.locator('#protocol')).toHaveText('TCP')
   await expect.poll(() => requests.delivered.length).toBeGreaterThan(1)
   await page.evaluate(() => {
     window.staticScreen = true
   })
   await expect(page.locator('#bandwidth')).toHaveText('0 kbps')
   await expect(page.locator('#fps')).toHaveText('0 FPS')
+  await expect(page.locator('#loss')).toHaveText('丢包 —')
   expect(requests.loss).toEqual([3300])
   expect(requests.delivered[1]).toBeGreaterThan(requests.delivered[0])
   expect(requests.streams.at(-1)).toMatchObject({ rtc: '1', codec: 'h265', transport: 'tcp' })
@@ -966,7 +1007,16 @@ test('Home Screen fullscreen uses reachable height and keeps controls off the pi
         expect(rect.height).toBeCloseTo(816, 0)
         expect(home.y + home.height).toBeCloseTo(h - bottom, 0)
       }
-      for (const selector of ['#more', '#leave', '#quality', '#fps', '#bandwidth']) {
+      for (const selector of [
+        '#more',
+        '#leave',
+        '#quality',
+        '#fps',
+        '#bandwidth',
+        '#rtt',
+        '#loss',
+        '#path',
+      ]) {
         const control = await page.locator(selector).boundingBox()
         expect(control.x).toBeGreaterThanOrEqual(rect.x + rect.width - 0.5)
         expect(control.x + control.width).toBeLessThanOrEqual(w - side + 0.5)
@@ -1013,6 +1063,8 @@ test('native resolution, live quality and bottom navigation track the picture ac
     [1300, 850, false],
     [1300, 850, true],
     [390, 844, true],
+    [375, 812, false],
+    [360, 780, true],
     [844, 390, true],
     [844, 390, false],
     [320, 568, false],
@@ -1029,7 +1081,7 @@ test('native resolution, live quality and bottom navigation track the picture ac
       await video(cw, ch)
       const { rect, dims } = await assertLayout(page)
       expect(dims).toEqual([cw, ch])
-      for (const id of ['#fps', '#bandwidth', '#more']) {
+      for (const id of ['#fps', '#bandwidth', '#rtt', '#loss', '#path', '#more']) {
         const label = page.locator(id)
         await expect(label).toBeInViewport({ ratio: 1 })
         const b = await label.boundingBox()

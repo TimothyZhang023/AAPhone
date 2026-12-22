@@ -111,8 +111,9 @@ function bindKeyboard(canvas, { ready, live, send, fallback, compose }) {
 export function bindPhoneInput(canvas, options) {
   const { ready, live, send, fallback } = options
   const keyboard = bindKeyboard(canvas, options)
-  let gesture, wheelTimer, moveFrame, pending, settleTimer
-  let lastWheel = -Infinity,
+  let gesture, wheelTimer, moveTimer, pending, settleTimer, prepareTimer
+  let lastMove = -Infinity,
+    lastWheel = -Infinity,
     lastPrepare = -Infinity
   function prepare(e) {
     if (
@@ -126,14 +127,25 @@ export function bindPhoneInput(canvas, options) {
     lastPrepare = performance.now()
     send({ op: 'prepare' })
   }
-  function point(e, rect) {
+  // A touchscreen has no mouse hover to warm the passive display check.
+  // Cover short reading pauses only. Do not keep probing an idle phone.
+  function prepareNextTouch(remaining = 3) {
+    clearTimeout(prepareTimer)
+    prepareTimer = setTimeout(() => {
+      if (document.hidden || gesture || !ready() || !live()) return
+      send({ op: 'prepare' })
+      if (remaining > 1) prepareNextTouch(remaining - 1)
+    }, 3500)
+  }
+  function point(e, rect, extent = canvas) {
     const coord = (fraction, n) => clamp(Math.floor(fraction * n), 0, n - 1)
     return {
-      x: coord((e.clientX - rect.left) / rect.width, canvas.width),
-      y: coord((e.clientY - rect.top) / rect.height, canvas.height),
+      x: coord((e.clientX - rect.left) / rect.width, extent.width),
+      y: coord((e.clientY - rect.top) / rect.height, extent.height),
     }
   }
   function start(from, pointer, time, rect, mouse = false) {
+    clearTimeout(prepareTimer)
     gesture = {
       pointer,
       mouse,
@@ -146,17 +158,19 @@ export function bindPhoneInput(canvas, options) {
       height: canvas.height,
       travel: 0,
     }
+    lastMove = -Infinity
     if (gesture.live) contact('down', from, time)
   }
   function contact(action, p, time) {
     const { width, height } = gesture
+    if (action === 'move') lastMove = performance.now()
     gesture.last = p
     gesture.elapsed = Math.max(gesture.elapsed ?? 0, Math.round(time - gesture.time))
     send({ action, ...p, width, height, elapsed_ms: gesture.elapsed })
   }
   function flush() {
-    cancelAnimationFrame(moveFrame)
-    moveFrame = undefined
+    clearTimeout(moveTimer)
+    moveTimer = undefined
     if (!pending) return
     const { p, time } = pending
     pending = undefined
@@ -172,6 +186,7 @@ export function bindPhoneInput(canvas, options) {
     if (g.live) {
       if (!cancel && g.swipe?.paced) release(g.last, p, time)
       contact(cancel ? 'cancel' : 'up', cancel ? g.last : p, time)
+      if (!cancel && g.touch) prepareNextTouch()
     } else if (!cancel) {
       const duration = clamp(Math.round(time - g.time), 60, 5000)
       const { x, y } = g.from
@@ -184,7 +199,7 @@ export function bindPhoneInput(canvas, options) {
   function cancel() {
     finish(true, null, performance.now())
   }
-  // Suppress small mouse recoil before rAF coalescing. Once the pointer
+  // Suppress small mouse recoil before move coalescing. Once the pointer
   // reverses deliberately, leave the rest of this drag completely unfiltered.
   function mousePoint(g, p, time, up) {
     const dx = p.x - g.from.x,
@@ -258,7 +273,7 @@ export function bindPhoneInput(canvas, options) {
     const r = canvas.getBoundingClientRect()
     if (!ready() || ['left', 'top', 'width', 'height'].some((k) => Math.abs(g.rect[k] - r[k]) > 1))
       return cancel()
-    const raw = point(e, r)
+    const raw = point(e, r, g)
     const p = g.mouse ? mousePoint(g, raw, e.timeStamp, up) : raw
     g.travel = Math.max(
       g.travel,
@@ -266,9 +281,12 @@ export function bindPhoneInput(canvas, options) {
     )
     if (up) finish(false, p, e.timeStamp)
     else if (g.live && p !== pending?.p && p !== g.last) {
-      // Keep the latest sample per paint, including the last move before Up.
+      // Touch events are often aligned with paint already. Send the first
+      // one immediately. Coalesce only faster-than-120 Hz bursts.
       pending = { p, time: e.timeStamp }
-      moveFrame ??= requestAnimationFrame(flush)
+      const wait = 8 - (performance.now() - lastMove)
+      if (wait <= 0) flush()
+      else moveTimer ??= setTimeout(flush, wait)
     }
   }
   canvas.onpointerenter = prepare
@@ -280,6 +298,7 @@ export function bindPhoneInput(canvas, options) {
     canvas.setPointerCapture(e.pointerId)
     keyboard.focus(e.pointerType)
     start(point(e, rect), e.pointerId, e.timeStamp, rect, e.pointerType === 'mouse')
+    gesture.touch = e.pointerType === 'touch'
   }
   canvas.onpointermove = (e) => (gesture ? track(e, false) : prepare(e))
   canvas.onpointerup = (e) => track(e, true)
@@ -333,7 +352,13 @@ export function bindPhoneInput(canvas, options) {
       return !!gesture
     },
     cancel,
+    adapt() {
+      // Only an encoder resize in the same orientation may keep a gesture.
+      // Map new screen positions to the original phone contact's extent.
+      if (gesture) gesture.rect = canvas.getBoundingClientRect()
+    },
     reset() {
+      clearTimeout(prepareTimer)
       cancel()
       lastWheel = lastPrepare = -Infinity
       keyboard.reset()

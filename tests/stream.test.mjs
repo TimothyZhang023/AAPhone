@@ -1,6 +1,7 @@
 import test from 'node:test'
 import { hevcFixture } from './hevc-fixture.mjs'
-import { formatBandwidth, targetMbps, streamSummary } from '../remote/display.mjs'
+import { selectedRtt } from '../remote/rtc.mjs'
+import { formatBandwidth, targetMbps, streamSummary, linkStats, packetLoss } from '../remote/display.mjs'
 import assert from 'node:assert/strict'
 import { configuration, initialization, fragment, playVideo } from '../remote/mse.mjs'
 
@@ -11,6 +12,78 @@ test('the video meter uses received bytes and elapsed time, including idle inter
   assert.equal(formatBandwidth(125000, 1000), '1.0 Mbps')
   assert.equal(formatBandwidth(3000000, 1000), '24.0 Mbps')
   assert.equal(formatBandwidth(3000000, 1600), '15.0 Mbps')
+})
+
+test('video loss uses recent RTP deltas and ignores idle, unavailable and restarted counters', () => {
+  const a = { id: 'in', ssrc: 4, packetsReceived: 2000, packetsLost: 90, timestamp: 30 }
+  const b = { ...a, packetsReceived: 2095, packetsLost: 95, timestamp: 1030 }
+  assert.equal(packetLoss(a, b), 5)
+  assert.equal(packetLoss(a, { ...b, packetsLost: 89 }), 0)
+  assert.equal(packetLoss(a, { ...b, packetsReceived: 2000 }), 100)
+  assert.equal(packetLoss(undefined, b), undefined)
+  for (const change of [
+    { ssrc: 7 },
+    { id: 'new' },
+    { timestamp: 20 },
+    { packetsLost: undefined },
+    { packetsLost: null },
+    { packetsReceived: 5 },
+    { packetsReceived: 2000, packetsLost: 90 },
+  ])
+    assert.equal(packetLoss(a, { ...b, ...change }), undefined)
+})
+
+test('ICE RTT follows the selected pair and never guesses between nominated routes', () => {
+  const pair = {
+    type: 'candidate-pair',
+    state: 'succeeded',
+    nominated: true,
+    currentRoundTripTime: 0.06,
+  }
+  const reports = new Map([['one', pair]])
+  assert.equal(selectedRtt(reports), 0.06)
+  reports.set('two', { ...pair, currentRoundTripTime: 0.1 })
+  assert.equal(selectedRtt(reports), undefined)
+  reports.set('transport', { type: 'transport', selectedCandidatePairId: 'two' })
+  assert.equal(selectedRtt(reports, 'transport'), 0.1)
+  reports.get('two').state = 'failed'
+  assert.equal(selectedRtt(reports), undefined)
+})
+
+test('the live link indicator distinguishes ICE, control RTT, idle loss and direct fallback', () => {
+  const [path, transport, delay, loss, details] = Array.from({ length: 5 }, () => ({}))
+  const hud = linkStats(path, transport, delay, loss, details)
+  hud.route('WebRTC')
+  assert.equal(transport.textContent, '…')
+  hud.route('WebRTC', 'tcp')
+  hud.timing(49)
+  hud.render(performance.now())
+  assert.equal(delay.textContent, '49 ms')
+  assert.match(details.textContent, /控制/)
+  const a = { id: 'r', ssrc: 1, packetsReceived: 89, packetsLost: 1, timestamp: 1000 }
+  hud.receiver(a, 0.079)
+  hud.render(performance.now())
+  assert.equal(delay.textContent, '79 ms')
+  assert.equal(loss.textContent, '丢包 —')
+  hud.receiver({ ...a, packetsReceived: 188, packetsLost: 2, timestamp: 2000 })
+  hud.render(performance.now())
+  assert.equal(loss.textContent, '丢包 1%')
+  hud.render(performance.now())
+  assert.equal(loss.textContent, '丢包 —')
+  hud.route('WebRTC', 'udp')
+  assert.equal(transport.textContent, 'UDP')
+  assert.equal(delay.textContent, '49 ms')
+  hud.reset()
+  hud.route('直传', 'tcp')
+  assert.equal(delay.textContent, '— ms')
+  hud.timing(0)
+  hud.render(performance.now())
+  assert.equal(delay.textContent, '<1 ms')
+  assert.equal(loss.textContent, '丢包 —')
+  hud.render(performance.now() + 4100)
+  assert.equal(delay.textContent, '— ms')
+  assert.equal(path.textContent, '直传')
+  assert.equal(transport.textContent, 'TCP')
 })
 
 // Synthetic NALs only. The payloads need not be decodable for a container test.

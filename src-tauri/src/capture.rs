@@ -81,12 +81,6 @@ pub struct Controller {
     id: Uuid,
 }
 impl Controller {
-    pub fn busy(&self) -> bool {
-        self.input
-            .try_lock()
-            .map_or(true, |input| input.owner == Some(self.id))
-    }
-
     pub async fn input(&self, event: StreamInput) -> Result<()> {
         let mut state = self.input.lock().await;
         if let StreamInput::Touch(t) = &event {
@@ -153,6 +147,10 @@ impl Frame {
         ))
     }
 
+    pub fn is_keyframe(&self) -> bool {
+        self.data[0] & 0x20 != 0
+    }
+
     pub fn payload_size(&self) -> usize {
         self.data.len().saturating_sub(12)
     }
@@ -166,16 +164,31 @@ impl Frame {
     }
 }
 
+// Once a TCP viewer has fallen behind, more queued deltas only move the
+// bottleneck downstream into an ordered byte stream we cannot retract.
+const TCP_MAX_AGE: Duration = Duration::from_millis(95);
 const MAX_AGE: Duration = Duration::from_millis(210);
 
 #[derive(Default)]
 struct Cursor {
+    tcp: bool,
+    synced: Option<Instant>,
+    low_rate_hevc: bool,
+    large_start: bool,
     current: Option<Arc<Format>>,
     waiting: Option<Instant>,
     skipped: u64,
 }
 
 impl Cursor {
+    fn wait_for_natural_key(&self, now: Instant) -> bool {
+        self.tcp
+            && self.large_start
+            && self
+                .synced
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1800))
+    }
+
     fn accept(&mut self, mut frame: Frame, newer: bool, now: Instant) -> Option<Frame> {
         let Some(format) = &frame.format else {
             // JPEGs are independent. Nothing is gained by sending old ones.
@@ -189,15 +202,31 @@ impl Cursor {
             .current
             .as_ref()
             .is_none_or(|f| !Arc::ptr_eq(f, format));
-        let key = frame.data[0] & 0x20 != 0;
+        let key = frame.is_keyframe();
         // A lone frame can be the final update before a static screen.
-        let stale = newer && now.duration_since(frame.captured) > MAX_AGE;
+        // The first few predictions behind a large keyframe can catch
+        // up. Discarding them immediately causes an endless IDR cycle.
+        let starting = self.synced.is_some_and(|t| {
+            now.duration_since(t) < Duration::from_millis(if self.large_start { 650 } else { 350 })
+        });
+        let max_age = if self.tcp && !starting {
+            TCP_MAX_AGE
+        } else {
+            MAX_AGE
+        };
+        let stale = newer && now.duration_since(frame.captured) > max_age;
         if stale || (!key && (changed || self.waiting.is_some())) {
             if self.current.is_some() {
                 self.skipped += 1;
             }
             self.waiting.get_or_insert(now);
             return None;
+        }
+        if key {
+            self.synced = Some(now);
+            if changed {
+                self.large_start = self.low_rate_hevc && frame.payload_size() >= 96 * 1024;
+            }
         }
         self.waiting = None;
         if changed {
@@ -213,7 +242,7 @@ pub struct Feed {
     publisher: Arc<Publisher>,
     frames: broadcast::Receiver<Frame>,
     cursor: Cursor,
-    jpeg: bool,
+    config: VideoConfig,
 }
 impl Feed {
     #[cfg(test)]
@@ -221,16 +250,30 @@ impl Feed {
         Arc::ptr_eq(&self.publisher, &other.publisher)
     }
 
+    pub fn config(&self) -> VideoConfig {
+        self.config
+    }
+
     pub fn skipped(&self) -> u64 {
         self.cursor.skipped
+    }
+
+    // Count unread frames once, as this viewer switches publishers. The
+    // previous controller may stay alive to finish an ongoing gesture.
+    pub fn discarded_on_switch(&self) -> u64 {
+        self.skipped() + self.frames.len() as u64
     }
 
     pub fn active_since(&self, now: Instant) -> Option<Instant> {
         self.publisher.cadence.lock().ok()?.active_since(now)
     }
 
+    pub fn set_tcp(&mut self, enabled: bool) {
+        self.cursor.tcp = enabled;
+    }
+
     pub fn resync(&mut self) {
-        if !self.jpeg {
+        if !self.config.jpeg() {
             self.cursor.waiting.get_or_insert_with(Instant::now);
         }
     }
@@ -238,13 +281,15 @@ impl Feed {
     pub async fn next_frame(&mut self) -> Result<Frame> {
         loop {
             let packet = if let Some(since) = self.cursor.waiting {
-                // A restart can produce a much larger first frame than a
-                // regular keyframe, and affects other subscribers. Prefer
-                // natural sync on moving screens. A static screen may never
-                // emit another frame, so ask for a refresh after a short gap.
+                // Drain whole frames, including any natural keyframe, first.
+                // TCP cannot repair a missing reference with retransmission.
+                // Keep one deadline across all skipped deltas in this chain.
                 let now = Instant::now();
-                let deadline =
-                    (now + Duration::from_millis(260)).min(since + Duration::from_millis(2500));
+                let deadline = if self.cursor.tcp {
+                    since + Duration::from_millis(100)
+                } else {
+                    (now + Duration::from_millis(260)).min(since + Duration::from_millis(2500))
+                };
                 if now >= deadline && self.frames.is_empty() {
                     self.refresh().await?;
                     continue;
@@ -278,11 +323,22 @@ impl Feed {
     }
 
     async fn refresh(&mut self) -> Result<()> {
+        // Some HEVC encoders start with a much larger IDR than they use
+        // after rate control settles. Resetting before the next natural
+        // keyframe can keep a TCP viewer stuck in that startup burst.
+        let now = Instant::now();
+        if self.cursor.wait_for_natural_key(now) && self.active_since(now).is_some() {
+            self.cursor.waiting = Some(now);
+            return Ok(());
+        }
         let mut input = self.publisher.control.lock().await;
         let now = Instant::now();
+        // An encoder reset also touches fast subscribers of this publisher.
+        // Coalesce simultaneous requests and limit keyframe storms.
+        let cooldown = Duration::from_millis(if self.cursor.tcp { 800 } else { 1500 });
         if input
             .last_reset
-            .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(1500))
+            .is_none_or(|t| now.duration_since(t) >= cooldown)
         {
             input.channel.reset_video().await?;
             input.last_reset = Some(now);
@@ -292,20 +348,102 @@ impl Feed {
     }
 }
 
+// Exclude the encoder being replaced only when this viewer owns its
+// last subscription. An existing exact match always wins over a new
+// throttled encoder. Never change the requested resolution or bitrate.
+fn for_viewer(
+    requested: VideoConfig,
+    replacing: Option<VideoConfig>,
+    active: impl Iterator<Item = (VideoConfig, usize)>,
+) -> VideoConfig {
+    let mut competing = false;
+    for (other, subscribers) in active {
+        if subscribers == 0 || (Some(other) == replacing && subscribers == 1) {
+            continue;
+        }
+        if other == requested {
+            return requested;
+        }
+        if other.full_rate() {
+            competing = true;
+        }
+    }
+    if competing {
+        requested.concurrent()
+    } else {
+        requested
+    }
+}
+
 impl Pool {
+    // Do not block media delivery behind an encoder that is starting up.
+    // A busy pool is checked again on a later tick.
+    pub fn viewer_config(
+        &self,
+        serial: &str,
+        requested: VideoConfig,
+        replacing: VideoConfig,
+    ) -> VideoConfig {
+        if !requested.full_rate() {
+            return requested;
+        }
+        let Ok(sessions) = self.0.try_lock() else {
+            return replacing;
+        };
+        for_viewer(
+            requested,
+            Some(replacing),
+            sessions
+                .iter()
+                .filter(|(k, _)| k.serial == serial)
+                .map(|(key, publisher)| (key.config, publisher.strong_count())),
+        )
+    }
+
     pub async fn subscribe(
         &self,
         adb: &Adb,
         serial: &str,
         config: VideoConfig,
     ) -> Result<(Feed, Arc<Controller>)> {
+        self.acquire(adb, serial, config, false, None).await
+    }
+
+    pub async fn viewer(
+        &self,
+        adb: &Adb,
+        serial: &str,
+        config: VideoConfig,
+        replacing: Option<VideoConfig>,
+    ) -> Result<(Feed, Arc<Controller>)> {
+        self.acquire(adb, serial, config, true, replacing).await
+    }
+
+    async fn acquire(
+        &self,
+        adb: &Adb,
+        serial: &str,
+        mut config: VideoConfig,
+        remote: bool,
+        replacing: Option<VideoConfig>,
+    ) -> Result<(Feed, Arc<Controller>)> {
+        let mut sessions = self.0.lock().await;
+        sessions.retain(|_, v| v.strong_count() > 0);
+        if remote && config.full_rate() {
+            config = for_viewer(
+                config,
+                replacing,
+                sessions
+                    .iter()
+                    .filter(|(k, _)| k.serial == serial)
+                    .map(|(key, publisher)| (key.config, publisher.strong_count())),
+            );
+        }
         let jpeg = config.jpeg();
         let key = Key {
             serial: serial.to_owned(),
             config,
         };
-        let mut sessions = self.0.lock().await;
-        sessions.retain(|_, v| v.strong_count() > 0);
         let (publisher, frames) = if let Some(p) = sessions.get(&key).and_then(Weak::upgrade)
             && let Some(stream) = p.frames.upgrade()
         {
@@ -346,8 +484,11 @@ impl Pool {
             Feed {
                 publisher,
                 frames,
-                cursor: Cursor::default(),
-                jpeg,
+                cursor: Cursor {
+                    low_rate_hevc: config.low_rate_hevc(),
+                    ..Default::default()
+                },
+                config,
             },
             controller,
         ))
@@ -434,6 +575,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_second_distinct_full_rate_encoder_is_limited() {
+        use aaphone_core::mirror::VideoOptions;
+        let full = VideoOptions::avc(0, 60).resolve(false).unwrap();
+        let reduced = full.for_bandwidth(2_000_000, false);
+        let sized = full.for_bandwidth(2_000_000, true);
+        let pick = |target, old, set: &[(VideoConfig, usize)]| {
+            for_viewer(target, old, set.iter().copied())
+        };
+        assert_eq!(pick(full, None, &[(full, 1)]), full);
+        assert_eq!(pick(reduced, Some(full), &[(full, 1)]), reduced);
+        let limited = pick(reduced, Some(full), &[(full, 2)]);
+        assert_eq!(limited.fps(), 40);
+        assert_eq!(
+            pick(reduced, Some(reduced), &[(full, 1), (reduced, 1)]),
+            limited
+        );
+        assert_eq!(limited.bitrate(), reduced.bitrate());
+        assert_eq!(pick(reduced, None, &[(full, 1), (reduced, 1)]), reduced);
+        assert_eq!(pick(sized, None, &[(full, 2)]), sized);
+        assert_eq!(
+            pick(reduced, Some(limited), &[(full, 0), (limited, 1)]),
+            reduced
+        );
+        assert_eq!(pick(full, Some(limited), &[(limited, 1), (full, 1)]), full);
+    }
+
     fn format(size: u8) -> Arc<Format> {
         Arc::new(Format {
             session: Bytes::from(vec![0x80, size]),
@@ -489,6 +657,101 @@ mod tests {
         assert_eq!(fast.skipped, 0);
         // Deliver the final update of a static screen even when it is old.
         assert_eq!(fast.accept(delta, false, now).unwrap().packets().count(), 1);
+    }
+
+    #[test]
+    fn tcp_skips_a_stale_chain_but_preserves_a_lone_final_frame() {
+        let now = Instant::now();
+        let f = format(1);
+        let old = now - Duration::from_millis(115);
+        let initial = now - Duration::from_secs(1);
+        let mut tcp = Cursor {
+            tcp: true,
+            ..Default::default()
+        };
+        let mut desktop = Cursor::default();
+        for cursor in [&mut tcp, &mut desktop] {
+            cursor
+                .accept(frame(Some(&f), 0x20, initial), false, initial)
+                .unwrap();
+        }
+        assert!(desktop.accept(frame(Some(&f), 0, old), true, now).is_some());
+        for (flags, time) in [(0, old), (0x20, old), (0, now)] {
+            assert!(
+                tcp.accept(frame(Some(&f), flags, time), true, now)
+                    .is_none()
+            );
+        }
+        assert_eq!(tcp.skipped, 3);
+        // Keep the same deadline even while new dependent frames arrive.
+        assert_eq!(tcp.waiting, Some(now));
+        assert!(tcp.accept(frame(Some(&f), 0x20, now), true, now).is_some());
+        assert!(tcp.waiting.is_none());
+        assert!(
+            tcp.accept(frame(Some(&f), 0, now), false, now + Duration::from_secs(1))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn tcp_can_catch_up_behind_a_large_keyframe_without_another_reset() {
+        let f = format(1);
+        let t = Instant::now();
+        let mut cursor = Cursor {
+            tcp: true,
+            ..Default::default()
+        };
+        assert!(cursor.accept(frame(Some(&f), 0x20, t), true, t).is_some());
+        let after_key = t + Duration::from_millis(140);
+        assert!(
+            cursor
+                .accept(frame(Some(&f), 0, t), true, after_key)
+                .is_some()
+        );
+        assert_eq!(cursor.skipped, 0);
+        assert!(
+            cursor
+                .accept(frame(Some(&f), 0, t), true, t + Duration::from_millis(220))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn expensive_hevc_start_waits_for_one_natural_key_but_has_a_deadline() {
+        let t = Instant::now();
+        let f = format(1);
+        let opening = Frame {
+            data: Bytes::from(vec![0x20; 170 * 1024]),
+            ..frame(Some(&f), 0x20, t)
+        };
+        for (tcp, low_rate_hevc) in [(true, true), (true, false), (false, true)] {
+            let mut client = Cursor {
+                tcp,
+                low_rate_hevc,
+                ..Default::default()
+            };
+            client.accept(opening.clone(), false, t).unwrap();
+            let next = t + Duration::from_millis(400);
+            assert_eq!(client.wait_for_natural_key(next), tcp && low_rate_hevc);
+            assert!(!client.wait_for_natural_key(t + Duration::from_millis(1800)));
+            let newer = next - Duration::from_millis(145);
+            assert_eq!(
+                client
+                    .accept(frame(Some(&f), 0, newer), true, next)
+                    .is_some(),
+                !tcp || low_rate_hevc
+            );
+            client
+                .accept(frame(Some(&f), 0x20, next), false, next)
+                .unwrap();
+            assert!(client.waiting.is_none());
+            // A new encoder or rotation with a small opening frame clears the exception.
+            let other = format(2);
+            client
+                .accept(frame(Some(&other), 0x20, next), false, next)
+                .unwrap();
+            assert!(!client.wait_for_natural_key(next));
+        }
     }
 
     #[test]
