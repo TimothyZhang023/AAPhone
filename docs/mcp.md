@@ -4,11 +4,11 @@
 
 ## 设备和操作
 
-先调用 `android_devices`，从 `active` 或用户指定的设备取得 `serial`。涉及连续动作时固定使用该序列号，即使只有一台设备。设备连接状态变化、横竖屏切换和应用跳转后重新读取界面，避免沿用旧坐标。
+先调用 `android_devices`，从 `active` 或用户指定的设备取得 `serial`。涉及连续动作时固定使用该序列号，即使只有一台设备。设备连接状态变化、横竖屏切换和应用跳转后重新读取界面，避免沿用旧坐标。主屏亮着但已自动变暗时，点击和滑动会先请求恢复亮度，再发送一次手势。检测到熄屏时，请先用 `android_key` 的 `wake` 唤醒，再核对界面。插件不解锁手机。
 
 | 工具                   | 主要入参                                 | 结果与行为                                                                      |
 | ---------------------- | ---------------------------------------- | ------------------------------------------------------------------------------- |
-| `android_devices`      | 无                                       | 可用设备、桌面选择、当前目标与接收状态                                          |
+| `android_devices`      | 无                                       | USB 或无线连接的实体手机、桌面选择、当前目标与接收状态                          |
 | `android_connect`      | `address`                                | 连接已经配对的私有 IP 和端口，不保存配对码                                      |
 | `android_info`         | `serial`                                 | 机型、Android 版本、主屏像素、前台包名和电量                                    |
 | `android_ui`           | `serial, contains, limit`                | 查询界面元素和中心点，最多 200 个，遮盖密码节点                                 |
@@ -43,8 +43,9 @@ $phone = "$env:LOCALAPPDATA\AAPhone\marketplace\plugins\aaphone\skills\android-p
 node $phone --list
 node $phone android_devices
 
-# 只查询指定的设备。下面的序列号需要替换为枚举结果
-$target = 'emulator-5554'
+# 固定当前实体手机。多台手机时先在桌面端选择目标
+$target = (node $phone android_devices | ConvertFrom-Json).active
+if (!$target) { throw '请先连接并选择目标手机' }
 @{serial=$target} | ConvertTo-Json -Compress | node $phone android_info -
 @{serial=$target;limit=5;exclude_redacted=$true} | ConvertTo-Json -Compress | node $phone notifications_recent -
 

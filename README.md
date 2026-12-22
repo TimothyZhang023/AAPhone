@@ -5,15 +5,21 @@ AAPhone 把已授权的 Android 手机接到本机 Windows 桌面、Codex 和 Do
 ## 第一次连接
 
 1. 在 Windows x64 上安装或解压 [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools)，确保有可用的 `adb.exe`。桌面端会查找常用的 Android SDK 目录、`%USERPROFILE%\Tools\scrcpy` 和 `PATH`。如果有多个 ADB 版本，可将 `AAPHONE_ADB` 设为新版程序的绝对路径，并重新打开桌面端和 Codex。
-2. 运行便携包中的 `AAPhone.exe`，或使用 Windows 安装包。打开手机开发者选项中的 USB 调试，用数据线连接电脑。首次连接时在手机上确认系统的调试授权。只有一台在线设备时自动选择，多台设备同时在线时点击「当前设备」选择。手动选择的设备断线后会等待原设备重连。
+2. 运行便携包中的 `AAPhone.exe`，或使用 Windows 安装包。打开手机开发者选项中的 USB 调试，用数据线连接电脑。首次连接时在手机上确认系统的调试授权。只显示 USB 或无线调试连接的实体手机。只有一台在线时自动选择，多台同时在线时点击「当前设备」选择。手动选择的设备断线后会等待原设备重连。
 3. 需要无线连接时，在 Android 11 及以上的「开发者选项 → 无线调试」中打开配对页面。在电脑「连接设备 → 无线调试」中填写配对地址和六位配对码，配对完成后填入手机无线调试主页的**连接端口**。可选记住地址。端口变化时重新选择已发现的地址或手动更新。详情见 [ADB 无线调试](https://developer.android.com/tools/adb#connect-to-a-device-over-wi-fi)。
-4. 投屏出现后直接用鼠标操作。左键点击或拖动，右键返回，滚轮滑动。可暂停投屏、切换清晰度，按 Esc 退出专注模式。若设备或 WebView2 无法使用 H.264，桌面会回退到低帧率截图模式。保存的截图放在「图片」下的 `AAPhone` 文件夹。中文及多行输入会替换手机剪贴板，写入后需另行提交。
+4. 投屏出现后直接用鼠标操作。左键点击或拖动，右键返回，滚轮滑动。可暂停投屏、切换清晰度，按 Esc 退出专注模式。若设备或 WebView2 无法使用 H.264，桌面会回退到低帧率截图模式。保存的截图放在「图片」下的 `AAPhone` 文件夹。中文及多行粘贴会替换手机剪贴板。部分输入法会改写直接输入的英文字母和标点，请核对后再提交。
+
+### Windows USB 连接
+
+AAPhone 启动 ADB 服务时默认使用 `ADB_LIBUSB=1`，只影响其子进程。已设置的环境变量优先。Windows 已识别手机但列表为空时，检查 USB 调试授权、数据线和 ADB 版本。若其他程序先启动了使用不同 USB 后端的 ADB 服务，关闭相关调试任务后再重启 ADB 并打开 AAPhone。桌面和 MCP 可共享本机默认的 5037 端口。不要混用多个版本的 ADB。
 
 ### 连接通知
 
-在桌面左下角打开「手机端应用 → 安装手机端」，再在手机上的 AAPhone 中开启系统通知访问。手机程序支持 Android 8.0 及以上。部分系统会限制侧载应用的通知访问，请按系统提示处理。可只同步标题、按包名限定来源或暂停同步。「发送测试通知」需要系统允许 AAPhone 发通知，此权限只用于测试。
+在桌面左下角打开「手机端应用 → 安装手机端」，在手机上及时确认 USB 安装，再在 AAPhone 中开启系统通知访问。手机程序支持 Android 8.0 及以上。部分系统会限制侧载应用的通知访问，请按系统提示处理。可只同步标题、按包名限定来源或暂停同步。「发送测试通知」需要系统允许 AAPhone 发通知，此权限只用于测试。
 
 电脑右侧显示「实时同步中」后，发送一条测试通知检查整条链路。通过闪电按钮测试匹配条件，或复制筛选条件给 Dot。桌面端和 MCP 至少有一个运行时电脑才会接收通知。离线期间手机在本地暂存，恢复连接后继续传输。
+
+可在便携包根目录运行 `node scripts/check-phone.mjs` 做真机验收。该命令会打开手机端并发送两条 AAPhone 测试通知，详见[验收步骤](docs/development.md#实体手机验收)。
 
 ## 在 Codex 和 Dots 中使用
 
@@ -26,7 +32,7 @@ node ./scripts/check-codex.mjs
 
 安装脚本在 `%LOCALAPPDATA%\AAPhone\marketplace` 注册本地市场，启用 `aaphone@aaphone-local`。新建 Codex 会话，输入 `$android-phone` 或直接描述手机任务。检查脚本通过本机 Codex 读取工具列表，调用设备枚举和通知状态，不读取通知正文。
 
-账号中的 **AAPhone for Dots** 技能把任务交给连接了手机的 Windows 电脑。在该电脑的 ChatGPT 桌面应用打开 Dot 个人资料，在 Computers 中允许本机，并保持电脑在线。详见 [Dot 与电脑的连接方式](https://learn.chatgpt.com/docs/dots/computers-and-apps)。使用 `node ./scripts/check-codex.mjs --dots` 可额外检查当前账号的私有插件和技能。这个检查覆盖插件发现与本地工具调用，云端委派还需要 Dot 有权访问本机。
+账号中的 **AAPhone for Dots** 技能把任务交给连接了手机的 Windows 电脑。在该电脑的 ChatGPT 桌面应用打开 Dot 个人资料，在 Computers 中允许本机，并保持电脑在线。详见 [Dot 与电脑的连接方式](https://learn.chatgpt.com/docs/dots/computers-and-apps)。使用 `node ./scripts/check-codex.mjs --dots` 可额外检查当前账号的私有插件和技能。追加 `--phone` 会验证选中的实体手机和实时接收状态。这个检查覆盖插件发现与本地工具调用，云端委派还需要 Dot 有权访问本机。
 
 可以直接把下面的话发给 Dot。
 

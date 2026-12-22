@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "aaphone-dots",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "让 Dot 把 Android 控制与通知任务交给已连接电脑上的 AAPhone，再汇报经过验证的结果。",
   "author": {
     "name": "AAPhone"

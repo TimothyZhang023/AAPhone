@@ -1,4 +1,4 @@
-use crate::adb::valid_package;
+use crate::adb::{endpoint, unsupported_serial, valid_package};
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -196,7 +196,11 @@ impl Store {
     }
 
     pub fn settings(&self) -> Result<Settings> {
-        self.setting("settings")
+        // Upgrades can leave stale test targets. Never reconnect to those addresses.
+        let mut settings: Settings = self.setting("settings")?;
+        settings.selected = settings.selected.filter(|s| !unsupported_serial(s));
+        settings.wireless = settings.wireless.filter(|s| endpoint(s).is_ok());
+        Ok(settings)
     }
     pub fn save_settings(&self, value: &Settings) -> Result<()> {
         self.set("settings", value)
@@ -369,6 +373,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn ignore_obsolete_targets_and_keep_phone_settings() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(dir.path())?;
+        db.save_settings(&Settings {
+            selected: Some("emulator-5554".into()),
+            wireless: Some("127.0.0.1:5555".into()),
+        })?;
+        let loaded = db.settings()?;
+        assert!(loaded.selected.is_none() && loaded.wireless.is_none());
+        let phone = Settings {
+            selected: Some("USB-PHONE".into()),
+            wireless: Some("192.168.50.1:32321".into()),
+        };
+        db.save_settings(&phone)?;
+        let loaded = db.settings()?;
+        assert_eq!(loaded.selected, phone.selected);
+        assert_eq!(loaded.wireless, phone.wireless);
+        Ok(())
+    }
     #[test]
     fn durable_dedupe_and_cursor() -> Result<()> {
         let dir = tempfile::tempdir()?;

@@ -1,6 +1,6 @@
 {
   "name": "aaphone",
-  "version": "0.1.2",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,6 +13,7 @@
     "lint": "eslint src plugins scripts tests *.mjs && tsc --noEmit",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "check:phone": "node scripts/check-phone.mjs",
     "check:codex": "node scripts/check-codex.mjs"
   },
   "dependencies": {

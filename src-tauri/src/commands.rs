@@ -36,9 +36,21 @@ impl Drop for Running {
 pub struct MirrorSlot(Mutex<Option<Running>>);
 
 impl MirrorSlot {
-    async fn close(&self, id: Option<u32>) {
+    async fn close(&self, id: u32) {
         let mut slot = self.0.lock().await;
-        if id.is_none_or(|id| slot.as_ref().is_some_and(|v| v.id == id)) {
+        if slot.as_ref().is_some_and(|v| v.id == id) {
+            slot.take();
+        }
+    }
+
+    // The frontend keeps its decoder when only the selection preference changes.
+    // Keep the matching video and control sockets alive for that decoder too.
+    async fn retain_target(&self, target: Option<&str>) {
+        let mut slot = self.0.lock().await;
+        if slot
+            .as_ref()
+            .is_some_and(|v| Some(v.serial.as_str()) != target)
+        {
             slot.take();
         }
     }
@@ -75,15 +87,21 @@ pub async fn select_device(
     mirror: State<'_, MirrorSlot>,
     serial: Option<String>,
 ) -> Reply<()> {
-    if serial.is_some() {
-        let devices = host.adb.devices().await.map_err(message)?;
-        resolve(&devices, serial.as_deref()).map_err(message)?;
-    }
+    save_selection(&host, &mirror, serial).await
+}
+
+async fn save_selection(host: &Host, mirror: &MirrorSlot, serial: Option<String>) -> Reply<()> {
+    let serial = serial.filter(|s| !s.is_empty());
     let mut settings = host.db.settings().map_err(message)?;
     if settings.selected != serial {
-        mirror.close(None).await;
+        let devices = host.adb.devices().await;
+        let target = match serial.as_deref() {
+            Some(s) => Some(resolve(&devices.map_err(message)?, Some(s)).map_err(message)?),
+            None => devices.ok().and_then(|d| resolve(&d, None).ok()),
+        };
         settings.selected = serial;
         host.db.save_settings(&settings).map_err(message)?;
+        mirror.retain_target(target.as_deref()).await;
     }
     Ok(())
 }
@@ -106,11 +124,11 @@ pub async fn connect(
     remember: bool,
 ) -> Reply<String> {
     let serial = host.adb.connect(&address).await.map_err(message)?;
-    mirror.close(None).await;
     let mut settings = host.db.settings().map_err(message)?;
     settings.wireless = remember.then(|| serial.clone());
     settings.selected = Some(serial.clone());
     host.db.save_settings(&settings).map_err(message)?;
+    mirror.retain_target(Some(&serial)).await;
     Ok(serial)
 }
 
@@ -239,7 +257,7 @@ pub async fn mirror_start(
 
 #[tauri::command]
 pub async fn mirror_stop(mirror: State<'_, MirrorSlot>, id: u32) -> Reply<()> {
-    mirror.close(Some(id)).await;
+    mirror.close(id).await;
     Ok(())
 }
 
@@ -266,4 +284,43 @@ pub fn diagnostics(host: State<'_, Host>) -> Reply<Value> {
     let stored = host.db.dir.join("notifications.sqlite3");
     let license = include_str!("../../crates/core/assets/scrcpy-LICENSE.txt");
     Ok(json!({"database":stored,"plugin_files":path.is_file(),"license":license}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aaphone_core::{adb::Adb, store::Store};
+    use std::time::Duration;
+
+    #[tokio::test]
+    #[ignore = "requires one explicitly selected phone with an H.264 encoder"]
+    async fn selection_preserves_same_phone_stream() -> Result<()> {
+        let serial = std::env::var("AAPHONE_PHONE_SERIAL")?;
+        let dir = tempfile::tempdir()?;
+        let host = Host {
+            adb: Adb::discover(),
+            db: Store::open(dir.path())?,
+        };
+        anyhow::ensure!(host.target(None).await? == serial, "请只连接指定的实体手机");
+        let (mut video, control) = Video::open(&host.adb, &serial, 720).await?;
+        tokio::time::timeout(Duration::from_secs(10), video.next_packet()).await??;
+        let mirror = MirrorSlot::default();
+        *mirror.0.lock().await = Some(Running {
+            serial: serial.clone(),
+            id: 7,
+            control: Arc::new(Mutex::new(control)),
+            task: tokio::spawn(async move { while video.next_packet().await.is_ok() {} }),
+        });
+        for selected in [Some(serial.clone()), None] {
+            save_selection(&host, &mirror, selected)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            assert!(mirror.controller(&serial, Some(7)).await.is_some());
+        }
+        mirror.close(6).await;
+        assert!(mirror.controller(&serial, Some(7)).await.is_some());
+        mirror.retain_target(Some("other-phone")).await;
+        assert!(mirror.controller(&serial, None).await.is_none());
+        Ok(())
+    }
 }

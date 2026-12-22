@@ -1,22 +1,60 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::{
+    collections::HashMap,
     env,
     ffi::OsStr,
     net::SocketAddr,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::AsyncWriteExt,
     process::{Child, Command},
+    sync::Mutex,
     time::timeout,
 };
 
 #[derive(Clone, Debug)]
-pub struct Adb(Arc<PathBuf>);
+pub struct Adb {
+    path: Arc<PathBuf>,
+    identities: Arc<Mutex<HashMap<String, Identity>>>,
+}
+
+#[derive(Clone, Debug)]
+struct Identity {
+    transport_id: Option<u64>,
+    checked: Instant,
+    physical: bool,
+    name: Option<String>,
+}
+
+impl Identity {
+    fn parse(output: &str, transport_id: Option<u64>) -> Option<Self> {
+        let mut lines = output.lines().map(str::trim);
+        let hardware = lines.next()?.to_ascii_lowercase();
+        let kernel = lines.next()?;
+        let boot = lines.next()?;
+        let physical = !hardware.is_empty()
+            && !matches!(
+                hardware.as_str(),
+                "ranchu" | "goldfish" | "vbox86" | "qemu" | "cuttlefish"
+            )
+            && ![kernel, boot].iter().any(|v| matches!(*v, "1" | "true"));
+        let name = lines
+            .next()
+            .filter(|v| !v.is_empty() && *v != "unknown")
+            .map(|v| crate::store::clean(v, 96));
+        Some(Self {
+            transport_id,
+            checked: Instant::now(),
+            physical,
+            name,
+        })
+    }
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Device {
@@ -24,6 +62,19 @@ pub struct Device {
     pub state: String,
     pub model: String,
     pub transport: String,
+    #[serde(skip)]
+    transport_id: Option<u64>,
+}
+
+// Filter before selection, including unauthorized or offline transports which cannot run getprop.
+pub(crate) fn unsupported_serial(serial: &str) -> bool {
+    let id = serial.to_ascii_lowercase();
+    id.starts_with("emulator-")
+        || id.starts_with("localhost:")
+        || id.parse::<SocketAddr>().is_ok_and(|a| {
+            let ip = a.ip().to_canonical();
+            ip.is_loopback() || ip.is_unspecified()
+        })
 }
 
 pub fn parse_devices(output: &str) -> Vec<Device> {
@@ -44,16 +95,26 @@ pub fn parse_devices(output: &str) -> Vec<Device> {
                     | "authorizing"
                     | "no"
             ) || serial.starts_with('-')
+                || unsupported_serial(serial)
             {
                 return None;
             }
-            let model = row
-                .find_map(|item| item.strip_prefix("model:"))
-                .unwrap_or(serial)
-                .replace('_', " ");
-            let transport = if serial.starts_with("emulator-") {
-                "emulator"
-            } else if serial.contains(':') || serial.contains("._adb-tls-connect.") {
+            let mut model = serial;
+            let mut transport_id = None;
+            for field in row {
+                if field.starts_with("product:sdk_gphone")
+                    || field.starts_with("model:Android_SDK_built_for_")
+                    || field.starts_with("device:emu64")
+                {
+                    return None;
+                }
+                if let Some(value) = field.strip_prefix("model:") {
+                    model = value;
+                } else if let Some(value) = field.strip_prefix("transport_id:") {
+                    transport_id = value.parse().ok();
+                }
+            }
+            let transport = if serial.contains(':') || serial.contains("._adb-tls-connect.") {
                 "wireless"
             } else {
                 "usb"
@@ -61,8 +122,9 @@ pub fn parse_devices(output: &str) -> Vec<Device> {
             Some(Device {
                 serial: serial.to_string(),
                 state: state.to_string(),
-                model,
+                model: model.replace('_', " "),
                 transport: transport.into(),
+                transport_id,
             })
         })
         .collect()
@@ -92,7 +154,7 @@ pub fn resolve(devices: &[Device], requested: Option<&str>) -> Result<String> {
     Ok(first.serial.clone())
 }
 
-/// Require a literal private/local address. Do not use adb connect for network discovery.
+/// The target is a phone on a private network. The ADB server itself stays on loopback.
 pub fn endpoint(value: &str) -> Result<String> {
     let addr: SocketAddr = value
         .trim()
@@ -101,17 +163,14 @@ pub fn endpoint(value: &str) -> Result<String> {
     let local = match addr.ip() {
         std::net::IpAddr::V4(ip) => {
             ip.is_private()
-                || ip.is_loopback()
                 || ip.is_link_local()
                 || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
         }
-        std::net::IpAddr::V6(ip) => {
-            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
-        }
+        std::net::IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
     };
     ensure!(
         local && addr.port() != 0,
-        "仅支持本机、局域网或私有组网地址"
+        "请输入手机的局域网或私有组网地址"
     );
     Ok(addr.to_string())
 }
@@ -175,16 +234,26 @@ impl Adb {
     }
 
     pub fn at(path: PathBuf) -> Self {
-        Self(Arc::new(path))
+        Self {
+            path: Arc::new(path),
+            identities: Arc::default(),
+        }
     }
     pub fn path(&self) -> &Path {
-        self.0.as_path()
+        self.path.as_path()
     }
 
     fn command(&self, serial: Option<&str>) -> Command {
         let mut cmd = Command::new(self.path());
         #[cfg(windows)]
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        {
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            // Some WinUSB interfaces are invisible to the native backend. The daemon
+            // inherits this on first start. Leave an explicit user override intact.
+            if env::var_os("ADB_LIBUSB").is_none_or(|v| v.is_empty()) {
+                cmd.env("ADB_LIBUSB", "1");
+            }
+        }
         cmd.kill_on_drop(true)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -236,8 +305,66 @@ impl Adb {
     }
 
     pub async fn devices(&self) -> Result<Vec<Device>> {
-        let output = self.run(None, &["devices", "-l"], 9, None).await?;
-        Ok(parse_devices(&String::from_utf8_lossy(&output)))
+        // The monitor and the first MCP request can arrive together. Serialize discovery
+        // before spawning adb so both don't try to start a daemon on the same port.
+        let mut cache = self.identities.lock().await;
+        let args = &["devices", "-l"];
+        let output = match self.run(None, args, 9, None).await {
+            Err(e) if e.to_string().contains("failed to start daemon") => {
+                // Another process (for example the desktop) may have won the startup race.
+                tokio::time::sleep(Duration::from_millis(450)).await;
+                self.run(None, args, 9, None).await?
+            }
+            other => other?,
+        };
+        let devices = parse_devices(&String::from_utf8_lossy(&output));
+        // A new transport ID invalidates the cache even if a wireless address is reused.
+        cache.retain(|serial, id| {
+            id.checked.elapsed() < Duration::from_secs(60)
+                && devices.iter().any(|d| {
+                    d.serial == *serial
+                        && d.state == "device"
+                        && d.transport_id.is_some()
+                        && d.transport_id == id.transport_id
+                })
+        });
+        let mut phones = Vec::new();
+        for mut device in devices {
+            if device.state == "device" {
+                let identity = match cache.get(&device.serial) {
+                    Some(id) => id,
+                    None => {
+                        let Some(id) = self.identity(&device).await else {
+                            // A failed or partial probe must not make a target selectable.
+                            device.state = "offline".into();
+                            phones.push(device);
+                            continue;
+                        };
+                        cache.entry(device.serial.clone()).or_insert(id)
+                    }
+                };
+                if !identity.physical {
+                    continue;
+                }
+                if let Some(name) = &identity.name {
+                    device.model.clone_from(name);
+                }
+            }
+            phones.push(device);
+        }
+        Ok(phones)
+    }
+
+    async fn identity(&self, device: &Device) -> Option<Identity> {
+        const PROBE: &str = concat!(
+            "getprop ro.hardware; getprop ro.kernel.qemu; getprop ro.boot.qemu; ",
+            "getprop ro.product.marketname"
+        );
+        let bytes = self
+            .run(Some(&device.serial), &["shell", PROBE], 4, None)
+            .await
+            .ok()?;
+        Identity::parse(&String::from_utf8_lossy(&bytes), device.transport_id)
     }
 
     pub async fn connect(&self, address: &str) -> Result<String> {
@@ -248,7 +375,18 @@ impl Adb {
             msg.starts_with("connected to") || msg.starts_with("already connected"),
             "无线连接失败，请检查连接端口和配对状态。{msg}"
         );
-        Ok(addr)
+        // adb connect can return before the device is ready. Don't save an unverified target.
+        for _ in 0..8 {
+            let devices = self.devices().await?;
+            if devices
+                .iter()
+                .any(|d| d.serial == addr && d.state == "device")
+            {
+                return Ok(addr);
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        bail!("未找到已授权的实体手机，请检查无线调试地址与配对状态")
     }
 
     pub async fn pair(&self, address: &str, code: &str) -> Result<()> {
@@ -348,9 +486,55 @@ mod tests {
         assert_eq!(list[2].transport, "wireless");
     }
     #[test]
+    fn only_physical_phone_transports_are_selectable() {
+        let list = parse_devices(concat!(
+            "emulator-5554 device model:Stock\n",
+            "emulator-5560 unauthorized\n",
+            "127.0.0.1:5555 device\n",
+            "localhost:7654 offline\n",
+            "[::1]:5555 device\n",
+            "[::ffff:127.0.0.1]:5555 device\n",
+            "10.0.0.3:5555 device product:sdk_gphone64_x86_64 model:Pixel_9\n",
+            "phone device usb:1-3 model:Redmi_K50 transport_id:41\n",
+            "adb-phone-xyz._adb-tls-connect._tcp unauthorized\n"
+        ));
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].transport, "usb");
+        assert_eq!(list[0].transport_id, Some(41));
+        assert_eq!(list[1].transport, "wireless");
+        assert_eq!(resolve(&list, None).unwrap(), "phone");
+        assert!(resolve(&list, Some("emulator-5554")).is_err());
+        assert!(
+            serde_json::to_value(&list[0])
+                .unwrap()
+                .get("transport_id")
+                .is_none()
+        );
+    }
+    #[test]
+    fn check_hardware_and_prefer_marketing_name() {
+        let real = Identity::parse("mt6895\r\n\r\n\r\nRedmi K50\r\n", Some(1)).unwrap();
+        assert!(real.physical);
+        assert_eq!(real.name.as_deref(), Some("Redmi K50"));
+        let generic = Identity::parse("qcom\n0\n0\n\n", None).unwrap();
+        assert!(generic.physical && generic.name.is_none());
+        for output in [
+            "ranchu\n\n\n\n",
+            "goldfish\n0\n0\n\n",
+            "x86\n1\n0\n\n",
+            "soc\n\n1\n\n",
+        ] {
+            assert!(!Identity::parse(output, None).unwrap().physical);
+        }
+        assert!(Identity::parse("truncated", None).is_none());
+    }
+    #[test]
     fn limited_inputs() {
         for bad in [
             "127.0.0.1:0",
+            "127.0.0.1:5555",
+            "[::1]:5555",
+            "0.0.0.0:5000",
             "8.8.8.8:5555",
             "192.168.1.1:5555;echo",
             "localhost:5555",

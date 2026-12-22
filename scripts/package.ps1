@@ -43,6 +43,7 @@ $portable = [ordered]@{
     'THIRD-PARTY.txt' = "$out/THIRD-PARTY.txt"
     'scripts/install-plugin.ps1' = "$root/scripts/install-plugin.ps1"
     'scripts/plugin-files.ps1' = "$root/scripts/plugin-files.ps1"
+    'scripts/check-phone.mjs' = "$root/scripts/check-phone.mjs"
     'scripts/check-codex.mjs' = "$root/scripts/check-codex.mjs"
     '.agents/plugins/marketplace.json' = "$root/.agents/plugins/marketplace.json"
 }

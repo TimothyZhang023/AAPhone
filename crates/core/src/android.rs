@@ -286,10 +286,69 @@ fn direct_input(text: &str) -> Result<String> {
     ))
 }
 
+#[derive(Debug, PartialEq)]
+enum DisplayState {
+    Bright,
+    Dim,
+    Off,
+    Unknown,
+}
+
+// The secondary display created by scrcpy may stay bright while display 0 is dim.
+fn primary_display(output: &str) -> DisplayState {
+    let mut primary = !output.contains("mDisplayId=");
+    let mut policy = None;
+    for line in output.lines().map(str::trim) {
+        if let Some(id) = line.strip_prefix("mDisplayId=") {
+            primary = id == "0";
+            policy = None;
+        } else if primary {
+            if let Some(request) = line.strip_prefix("mPowerRequest=policy=") {
+                policy = request.split(',').next();
+            } else if let Some(state) = line.strip_prefix("mScreenState=") {
+                match (state, policy) {
+                    ("ON", Some("DIM")) => return DisplayState::Dim,
+                    ("ON", Some("BRIGHT")) => return DisplayState::Bright,
+                    ("OFF" | "DOZE" | "DOZE_SUSPEND", _) => return DisplayState::Off,
+                    _ => {}
+                }
+            }
+        }
+    }
+    DisplayState::Unknown
+}
+
 impl Adb {
+    async fn display_state(&self, serial: &str) -> Result<DisplayState> {
+        let probe = "dumpsys display | grep -E '^[[:space:]]*(mDisplayId=|mPowerRequest=policy=|mScreenState=)' || true";
+        Ok(primary_display(&self.shell(serial, &[probe]).await?))
+    }
+
+    /// Some phones consume the first touch after the idle timeout. Only brighten
+    /// an already-on main display, and never replay the user's gesture.
+    pub(crate) async fn prepare_touch(&self, serial: &str) -> Result<()> {
+        match self.display_state(serial).await? {
+            DisplayState::Off => bail!("屏幕已关闭，请先唤醒手机并核对界面"),
+            DisplayState::Dim => {
+                self.shell(serial, &["input", "keyevent", Key::Wake.keycode()])
+                    .await?;
+                for _ in 0..4 {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    if self.display_state(serial).await? == DisplayState::Bright {
+                        return Ok(());
+                    }
+                }
+                bail!("屏幕尚未恢复亮度，未发送触摸操作")
+            }
+            DisplayState::Unknown | DisplayState::Bright => Ok(()),
+        }
+    }
+
     pub async fn info(&self, serial: &str) -> Result<Info> {
         const PROBE: &str = concat!(
-            "getprop ro.product.model; getprop ro.build.version.release; ",
+            "name=$(getprop ro.product.marketname); ",
+            "if [ -z \"$name\" ] || [ \"$name\" = unknown ]; then getprop ro.product.model; ",
+            "else echo \"$name\"; fi; getprop ro.build.version.release; ",
             "getprop ro.build.version.sdk; wm size; ",
             "dumpsys window displays | grep -E 'Display: mDisplayId=|cur=|mCurrentFocus=|mFocusedApp='; ",
             "dumpsys battery | grep -E 'level:|status:'"
@@ -305,9 +364,14 @@ impl Adb {
     }
 
     pub async fn nodes(&self, serial: &str) -> Result<Vec<Node>> {
-        let xml = self
-            .exec_out(serial, &["uiautomator", "dump", "--compressed", "/dev/tty"])
-            .await?;
+        const DUMP: &[&str] = &["uiautomator", "dump", "--compressed", "/dev/tty"];
+        let mut xml = self.exec_out(serial, DUMP).await?;
+        // Android has a single UI automation session. A concurrent inspection or a
+        // changing activity can briefly yield no hierarchy. Never retry the tap itself.
+        if !String::from_utf8_lossy(&xml).contains("</hierarchy>") {
+            tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+            xml = self.exec_out(serial, DUMP).await?;
+        }
         parse_nodes(&String::from_utf8_lossy(&xml))
     }
 
@@ -370,6 +434,7 @@ impl Adb {
         let result = match action {
             Tap { x, y } => {
                 check(&self.info(serial).await?, x, y)?;
+                self.prepare_touch(serial).await?;
                 self.shell(serial, &["input", "tap", &x.to_string(), &y.to_string()])
                     .await?
             }
@@ -387,6 +452,7 @@ impl Adb {
                 let info = self.info(serial).await?;
                 check(&info, x1, y1)?;
                 check(&info, x2, y2)?;
+                self.prepare_touch(serial).await?;
                 self.shell(
                     serial,
                     &[
@@ -413,9 +479,17 @@ impl Adb {
             }
             Text { text, paste: false } => {
                 let input = direct_input(&text)?;
-                self.shell(serial, &["input", "text", &input])
+                let result = self
+                    .shell(serial, &["input", "text", &input])
                     .await
-                    .map_err(|_| anyhow::anyhow!("直接输入失败，请检查输入框"))?
+                    .map_err(|_| anyhow::anyhow!("直接输入失败，请检查输入框"))?;
+                ensure!(
+                    !result.contains("Exception") && !result.contains("Error"),
+                    "Android 拒绝输入，请检查输入框"
+                );
+                return Ok(
+                    json!({"serial":serial,"dispatched":true,"clipboard_replaced":false,"verify_input":true}),
+                );
             }
             Launch { package } => {
                 ensure!(valid_package(&package), "应用包名无效");
@@ -514,6 +588,35 @@ impl Adb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn distinguish_dimmed_phone_from_mirror_and_sleep() {
+        let dim =
+            "mDisplayId=0\n mPowerRequest=policy=DIM, useProximitySensor=false\n mScreenState=ON\n";
+        let bright = "mDisplayId=9\n mPowerRequest=policy=BRIGHT, auto=false\n mScreenState=ON\n";
+        assert_eq!(
+            primary_display(&format!("{bright}{dim}")),
+            DisplayState::Dim
+        );
+        assert_eq!(
+            primary_display(&format!("{dim}{bright}")),
+            DisplayState::Dim
+        );
+        assert_eq!(primary_display(bright), DisplayState::Unknown);
+        assert_eq!(
+            primary_display(&dim.replace("DIM", "BRIGHT")),
+            DisplayState::Bright
+        );
+        assert_eq!(
+            primary_display(&dim.replace("=ON", "=OFF")),
+            DisplayState::Off
+        );
+        assert_eq!(
+            primary_display(&dim.replace("=ON", "=DOZE")),
+            DisplayState::Off
+        );
+        assert_eq!(primary_display(""), DisplayState::Unknown);
+    }
+
     #[test]
     fn use_rotated_and_overridden_dimensions() {
         let data = "Phone\n15\n35\nPhysical size: 720x1600\nOverride size: 540x1200\ncur=1200x540 app=...\n  mCurrentFocus=Window{x u0 com.test/.Main}\nlevel: 74\nstatus: 2";

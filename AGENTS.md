@@ -11,4 +11,4 @@
 
 在仓库根目录使用 PowerShell 7。首次构建和常规检查执行 `./scripts/build.ps1 -Check`。只改 Android 时执行 `./scripts/build-android.ps1 -Check`。前端与脚本执行 `npm run format:check`、`npm run lint` 和 `npm run test:ui`。Rust 使用 `cargo fmt --all` 与 `cargo clippy --workspace --all-targets --locked -- -D warnings`。
 
-需要设备的集成测试限于显式指定的测试模拟器。具体步骤见 [开发说明](docs/development.md)。发布包写入 `out/`。工具链、签名材料、数据库、构建产物与本机配置不进入 Git。
+真机测试只在用户委托的实体手机上单独执行。锁定目标，使用 AAPhone 自身的测试通知，不改手机剪贴板和同步范围。具体步骤见 [开发说明](docs/development.md)。发布包写入 `out/`。工具链、签名材料、数据库、构建产物与本机配置不进入 Git。

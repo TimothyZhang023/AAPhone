@@ -22,7 +22,6 @@ import {
   action,
   call,
   desktop,
-  label,
   receiverLabels,
   transports,
   type Action,
@@ -164,7 +163,7 @@ export class Devices {
             : pending
               ? '等待授权'
               : '未连接'
-    $('model').textContent = device ? label(device) : state.selected ? '设备已断开' : '未选择设备'
+    $('model').textContent = device ? device.model : state.selected ? '设备已断开' : '未选择设备'
     $('model').title = device?.model ?? ''
     $('serial').textContent = device?.serial ?? state.selected ?? '选择或连接一台手机'
     $('serial').title = $('serial').textContent ?? ''
@@ -250,7 +249,7 @@ export class Devices {
         row.disabled = d.state !== 'device'
         const text = el('div', 'device-copy')
         text.append(
-          el('strong', '', label(d)),
+          el('strong', '', d.model),
           el('small', '', d.serial + ' · ' + transports[d.transport]),
         )
         row.append(icon(d.transport === 'wireless' ? 'Wifi' : 'Smartphone'), text)
@@ -521,7 +520,7 @@ export class Devices {
       state === 'missing' ? '安装手机端' : '安装或更新',
       async () => {
         if (serial !== this.current) throw new Error('目标手机已切换，请重新打开此对话框')
-        install.textContent = '正在安装…'
+        install.textContent = '请在手机上确认安装…'
         try {
           await call('install_companion', { serial })
           if (active()) close()

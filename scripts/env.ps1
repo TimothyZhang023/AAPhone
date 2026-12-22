@@ -23,4 +23,6 @@ if (!$env:JAVA_HOME) {
 }
 if ($env:JAVA_HOME) { $env:Path = "$env:JAVA_HOME/bin;$env:Path" }
 $env:Path = "$env:ANDROID_HOME/platform-tools;$env:Path"
+# Keep the Windows USB backend local to this process tree. Honor an explicit override.
+if ($env:OS -eq "Windows_NT" -and !$env:ADB_LIBUSB) { $env:ADB_LIBUSB = "1" }
 $env:PYTHONUTF8 = "1"

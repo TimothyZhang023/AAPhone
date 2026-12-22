@@ -7,6 +7,7 @@
     <string name="all_apps">全部应用</string>
     <string name="app_name">AAPhone</string>
     <string name="screen_title">通知同步</string>
+    <string name="wide_title">AAPhone · 通知同步</string>
     <string name="enable_access">开启通知访问</string>
     <string name="manage_access">管理通知访问</string>
     <string name="send_test">发送测试通知</string>

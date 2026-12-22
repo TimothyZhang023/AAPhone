@@ -18,9 +18,13 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.InputType;
 import android.view.Gravity;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -67,7 +71,14 @@ public final class MainActivity extends Activity {
     layout.setOrientation(LinearLayout.VERTICAL);
     layout.setBackground(shape(Color.WHITE, 20));
     layout.setPadding(dp(18), dp(16), dp(18), dp(16));
-    append(parent, layout, 14, -2);
+    if (parent.getOrientation() == LinearLayout.HORIZONTAL) {
+      LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 1f);
+      size.topMargin = dp(12);
+      if (parent.getChildCount() > 0) size.setMarginStart(dp(14));
+      parent.addView(layout, size);
+    } else {
+      append(parent, layout, 14, -2);
+    }
     return layout;
   }
 
@@ -132,18 +143,26 @@ public final class MainActivity extends Activity {
         });
     LinearLayout content = new LinearLayout(this);
     content.setOrientation(LinearLayout.VERTICAL);
-    content.setPadding(dp(20), dp(20), dp(20), dp(30));
+    boolean wide = getResources().getConfiguration().screenWidthDp >= 650;
+    content.setPadding(dp(20), dp(wide ? 12 : 20), dp(20), dp(30));
     scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
-    label(content, getString(R.string.app_name), 19, GREEN, true, 0);
-    label(content, getString(R.string.screen_title), 30, INK, true, 10);
-    LinearLayout summary = card(content);
+    if (wide) {
+      label(content, getString(R.string.wide_title), 21, GREEN, true, 0);
+    } else {
+      label(content, getString(R.string.app_name), 19, GREEN, true, 0);
+      label(content, getString(R.string.screen_title), 30, INK, true, 10);
+    }
+    LinearLayout cards = new LinearLayout(this);
+    cards.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+    append(content, cards, 0, -2);
+    LinearLayout summary = card(cards);
     state = label(summary, "", 19, GREEN, true, 0);
     status = label(summary, "", 14, MUTED, false, 6);
     queue = label(summary, "", 13, MUTED, false, 12);
     settings = button(summary, getString(R.string.enable_access), true, view -> openSettings());
     test = button(summary, getString(R.string.send_test), false, view -> sendTest());
 
-    LinearLayout controls = card(content);
+    LinearLayout controls = card(cards);
     sharing = toggle(controls, getString(R.string.sync_via_adb), "share", true);
     titles = toggle(controls, getString(R.string.titles_only), "titles", false);
     filter = label(controls, "", 14, MUTED, false, 4);
@@ -154,7 +173,34 @@ public final class MainActivity extends Activity {
   }
 
   private void chooseApps() {
-    EditText input = new EditText(this);
+    EditText input =
+        new EditText(this) {
+          @Override
+          public boolean onKeyPreIme(int keyCode, KeyEvent event) {
+            // Some Pinyin keyboards ignore FORCE_ASCII and compose words from virtual
+            // ADB key presses. Route plain printable keys to this package editor only.
+            int c = event.getUnicodeChar();
+            if (event.getDeviceId() == KeyCharacterMap.VIRTUAL_KEYBOARD
+                && !event.isCtrlPressed()
+                && !event.isAltPressed()
+                && !event.isMetaPressed()
+                && c >= 32
+                && c <= 126) {
+              if (event.getAction() == KeyEvent.ACTION_DOWN) return onKeyDown(keyCode, event);
+              if (event.getAction() == KeyEvent.ACTION_UP) return true;
+            }
+            return super.onKeyPreIme(keyCode, event);
+          }
+        };
+    input.setInputType(
+        InputType.TYPE_CLASS_TEXT
+            | InputType.TYPE_TEXT_VARIATION_URI
+            | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+    input.setImeOptions(
+        EditorInfo.IME_FLAG_FORCE_ASCII
+            | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            | EditorInfo.IME_FLAG_NO_FULLSCREEN);
     input.setHint(getString(R.string.package_hint));
     input.setText(prefs.getString("packages", ""));
     input.setMinLines(2);

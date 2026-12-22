@@ -101,7 +101,7 @@ impl PhoneServer {
 #[tool_router]
 impl PhoneServer {
     #[tool(
-        description = "List local ADB devices, selected target and notification receiver status. Use first, especially with multiple devices.",
+        description = "List physical Android phones over USB or wireless ADB, selected target and notification receiver status. Use first, especially with multiple devices.",
         annotations(read_only_hint = true)
     )]
     async fn android_devices(&self) -> CallToolResult {
@@ -235,7 +235,7 @@ impl PhoneServer {
     }
 
     #[tool(
-        description = "Enter text in the currently focused field without submitting it. Set paste=true for Chinese/Unicode. Paste overwrites the device clipboard. Check the field after entry."
+        description = "Enter text in the currently focused field without submitting it. Set paste=true for Chinese/Unicode. Paste overwrites the device clipboard. The active keyboard can transform direct ASCII input. Verify the field after entry."
     )]
     async fn android_type(&self, Parameters(p): Parameters<TypeText>) -> CallToolResult {
         self.action(

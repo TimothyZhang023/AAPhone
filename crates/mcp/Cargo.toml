@@ -12,3 +12,6 @@ rmcp = { version = "3.16", default-features = false, features = ["server", "macr
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation"] }

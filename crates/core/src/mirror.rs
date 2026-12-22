@@ -3,7 +3,10 @@
 use crate::adb::Adb;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use std::{io::Write, time::Duration};
+use std::{
+    io::Write,
+    time::{Duration, Instant},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -23,6 +26,10 @@ pub struct Video {
 
 pub struct Control {
     socket: TcpStream,
+    adb: Adb,
+    serial: String,
+    last_touch: Option<Instant>,
+    touching: bool,
 }
 
 #[derive(Debug, Copy, Clone, Deserialize)]
@@ -135,7 +142,13 @@ impl Session {
         let (video, socket) = result.context("启动 scrcpy 超时")??;
         Ok(Self {
             video,
-            control: Control { socket },
+            control: Control {
+                socket,
+                adb: adb.clone(),
+                serial: serial.to_owned(),
+                last_touch: None,
+                touching: false,
+            },
             child: process,
         })
     }
@@ -187,11 +200,23 @@ fn payload_size(header: &[u8; 12]) -> Result<usize> {
 
 impl Control {
     pub async fn touch(&mut self, touch: Touch) -> Result<()> {
-        timeout(
-            Duration::from_secs(2),
-            self.socket.write_all(&touch.packet()?),
-        )
-        .await??;
+        let packet = touch.packet()?;
+        if matches!(touch.action, TouchAction::Down) {
+            self.touching = false;
+            // No extra ADB work on moves, quick taps or a drag's release.
+            if self
+                .last_touch
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(4))
+            {
+                self.adb.prepare_touch(&self.serial).await?;
+            }
+        } else if !self.touching {
+            // An up event may already be queued when the first down was rejected.
+            return Ok(());
+        }
+        timeout(Duration::from_secs(2), self.socket.write_all(&packet)).await??;
+        self.last_touch = Some(Instant::now());
+        self.touching = matches!(touch.action, TouchAction::Down | TouchAction::Move);
         Ok(())
     }
 

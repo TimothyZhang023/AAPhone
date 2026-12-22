@@ -3,7 +3,7 @@ export type Device = {
   serial: string
   state: string
   model: string
-  transport: 'usb' | 'wireless' | 'emulator'
+  transport: 'usb' | 'wireless'
 }
 export type Status = {
   devices: Device[]
@@ -65,7 +65,7 @@ export async function call<T = void>(cmd: string, args?: Record<string, unknown>
   return invoke<T>(cmd, args)
 }
 export const action = (serial: string, action: Action) => call('device_action', { serial, action })
-export const transports = { usb: 'USB', wireless: '无线调试', emulator: '模拟器' }
+export const transports = { usb: 'USB', wireless: '无线调试' }
 export const receiverLabels: Record<string, string> = {
   live: '实时同步中',
   offline: '等待连接',
@@ -75,7 +75,4 @@ export const receiverLabels: Record<string, string> = {
   select: '请先选择设备',
   error: '接收服务异常',
   connecting: '连接中',
-}
-export function label(device: Device) {
-  return device.transport === 'emulator' ? 'Android 模拟器' : device.model
 }

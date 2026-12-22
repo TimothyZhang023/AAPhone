@@ -29,15 +29,27 @@ npm run test:ui
 
 默认的 MCP 测试使用临时数据库和不存在的 ADB 路径。Playwright 使用已构建的前端，在 IPC 边界模拟设备，默认使用本机 Edge。若使用其他受支持的浏览器，可设置 `AAPHONE_BROWSER`。
 
-需要真实 Android 运行时的测试必须显式指定一台可丢弃的模拟器。断开其他设备，关闭正在用该模拟器接收通知的 AAPhone 窗口和 MCP 进程。在模拟器中安装本次开发包，打开手机端并在系统设置里授予通知访问。保持设备解锁、竖屏、默认同步范围，确保能用 `cmd notification post` 和 H.264 编码。测试会使用模拟器剪贴板、打开设置框并发布合成测试通知。
+## 实体手机验收
+
+普通构建不会操作手机。真机检查前用 USB 或无线调试连接已授权的手机，在桌面端选定目标。安装本次 APK，允许通知访问和发送测试通知，保持手机解锁。运行期间不要在手机上做其他操作。
 
 ```powershell
+# 先构建发行包，在仓库或便携包根目录运行
+node scripts/check-phone.mjs
+
+# 在源码目录追加投屏协议检查，沿用当前选中的手机
 . ./scripts/env.ps1
-adb devices -l
-./scripts/build.ps1 -Check -TestSerial emulator-5554
+$phone = './plugins/aaphone/skills/android-phone/scripts/phone.mjs'
+$env:AAPHONE_PHONE_SERIAL = (node $phone android_devices | ConvertFrom-Json).active
+if (!$env:AAPHONE_PHONE_SERIAL) { throw '请先在桌面端选择手机' }
+cargo test --locked -p aaphone-core --test device -- --ignored
+# 仅连接指定的这一台手机，用临时配置检查固定手机和恢复自动选择时的投屏
+cargo test --locked -p aaphone selection_preserves_same_phone_stream -- --ignored
 ```
 
-`AAPHONE_DATA_DIR` 可指定独立数据库目录。`AAPHONE_MCP_BIN` 允许 Node 测试指定调试或发布版 MCP 程序。运行 `node scripts/check-codex.mjs --dots` 可检查已安装插件，独立于模拟器测试。
+`check-phone.mjs` 只操作桌面已选中的手机或唯一在线的手机。可传 `--serial` 再次限定目标。它会打开 AAPhone，检查当前方向的截图尺寸，通过手机端按钮发两条测试通知，核对等待、订阅、客户端退出后的接收、分页和去重。测试只查询 AAPhone 的测试通知，保留本机收件记录，不保存截图，不操作剪贴板。两次通知都由手机端发出，首次运行若有发送权限提示，需在手机上确认。可选 `--input` 在默认同步范围下打开包名对话框，输入一个测试包名，逐字检查，再取消编辑并核对同步范围。Rust 单独检查 H.264 会话、配置和关键帧。
+
+`AAPHONE_DATA_DIR` 可指定独立数据库目录。桌面端与 MCP 需使用同一目录才能共享实时接收状态。`AAPHONE_MCP_BIN` 可为 Node 测试指定调试或发布版 MCP 程序。运行 `node scripts/check-codex.mjs --dots --phone` 可通过本机 Codex 验证账号技能、实体手机信息和接收状态。
 
 ## 通道与一致性
 
@@ -45,4 +57,4 @@ Android 的 `PhoneListener` 只接受来自 ADB shell 或调试系统 root UID �
 
 桌面和 MCP 进程使用同一个目录里的 `receiver.lock` 选出唯一接收方。其他进程读同一 SQLite WAL，在接收进程退出后重新竞争文件锁。查询在一次数据库快照里取游标和列表，分页时不会跳过并发到达的消息。清除历史不会重置递增序号。
 
-投屏与通知各有独立的 ADB 通道。Rust 启动固定版本的 scrcpy 服务，转发 H.264 数据和触摸事件。Tauri 只向本地窗口发送二进制数据，WebCodecs 在前端解码。`crates/core/assets/scrcpy-server` 是上游发布的未修改依赖。更换版本时同步 Rust 启动参数、会话帧头、控制协议、第三方声明和 `tests/project.test.mjs` 的哈希，再跑模拟器测试。
+投屏与通知各有独立的 ADB 通道。Rust 启动固定版本的 scrcpy 服务，转发 H.264 数据和触摸事件。Tauri 只向本地窗口发送二进制数据，WebCodecs 在前端解码。`crates/core/assets/scrcpy-server` 是上游发布的未修改依赖。更换版本时同步 Rust 启动参数、会话帧头、控制协议、第三方声明和 `tests/project.test.mjs` 的哈希，再做实体手机验收。
