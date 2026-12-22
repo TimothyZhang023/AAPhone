@@ -12,6 +12,21 @@ fn main() {
     let pool = capture::Pool::default();
     tauri::Builder::default()
         .manage(MirrorSlot::new(pool.clone()))
+        .on_window_event(|window, event| {
+            let tauri::WindowEvent::Resized(size) = event else {
+                return;
+            };
+            if window.label() != "main" || (size.width != 0 && size.height != 0) {
+                return;
+            }
+            let window = window.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                if window.is_minimized().unwrap_or(false) {
+                    window.state::<MirrorSlot>().suspend().await;
+                }
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             status,
             select_device,

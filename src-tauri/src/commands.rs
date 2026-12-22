@@ -36,7 +36,7 @@ struct Running {
     id: u32,
     options: VideoOptions,
     effective: VideoConfig,
-    control: Arc<Controller>,
+    control: Option<Arc<Controller>>,
     task: JoinHandle<()>,
 }
 
@@ -80,12 +80,24 @@ impl MirrorSlot {
                     && running.serial == serial
                     && id.is_none_or(|id| running.id == id)
             })
-            .map(|running| running.control.clone())
+            .and_then(|running| running.control.clone())
+    }
+
+    // WebView2 can freeze page timers before its visibilitychange delay
+    // expires. Release both native resources even if JS never runs.
+    pub async fn suspend(&self) {
+        if let Some(running) = self.0.lock().await.as_mut() {
+            running.task.abort();
+            running.control.take();
+        }
     }
 
     fn reconfigure(&self) -> Option<u32> {
         let slot = self.0.try_lock().ok()?;
         let running = slot.as_ref()?;
+        if running.control.is_none() {
+            return Some(running.id);
+        }
         let requested = running.options.resolve(false).ok()?;
         self.1
             .desktop_changed(
@@ -99,7 +111,12 @@ impl MirrorSlot {
 }
 
 #[tauri::command]
-pub async fn status(host: State<'_, Host>, mirror: State<'_, MirrorSlot>) -> Reply<Value> {
+pub async fn status(
+    host: State<'_, Host>,
+    mirror: State<'_, MirrorSlot>,
+    window: tauri::Window,
+) -> Reply<Value> {
+    let minimized = window.is_minimized().unwrap_or(false);
     let settings = host.db.settings().map_err(message)?;
     let result = host.adb.devices().await;
     let error = result.as_ref().err().map(message);
@@ -108,7 +125,7 @@ pub async fn status(host: State<'_, Host>, mirror: State<'_, MirrorSlot>) -> Rep
     let receiver = host.db.link().map_err(message)?;
     Ok(
         json!({"devices":devices,"selected":settings.selected,"active":serial,"wireless":settings.wireless,
-        "reconfigurePreview":mirror.reconfigure(),
+        "minimized":minimized,"reconfigurePreview":mirror.reconfigure(),
         "receiver":receiver,"adb":host.adb.path(),"error":error,"version":env!("CARGO_PKG_VERSION")}),
     )
 }
@@ -289,7 +306,7 @@ pub async fn mirror_start(
         id,
         options,
         effective,
-        control,
+        control: Some(control),
         task,
     });
     Ok(json!({"bitrate":effective.bitrate(),"fps":effective.fps()}))
@@ -365,7 +382,7 @@ mod tests {
             id: 7,
             options: VideoOptions::avc(720, 30),
             effective: config,
-            control,
+            control: Some(control),
             task: tokio::spawn(async move { while video.next_frame().await.is_ok() {} }),
         });
         for selected in [Some(serial.clone()), None] {
@@ -376,7 +393,11 @@ mod tests {
         }
         mirror.close(6).await;
         assert!(mirror.controller(&serial, Some(7)).await.is_some());
+        mirror.suspend().await;
+        assert!(mirror.controller(&serial, Some(7)).await.is_none());
+        assert_eq!(mirror.reconfigure(), Some(7));
         mirror.retain_target(Some("other-phone")).await;
+        assert!(mirror.reconfigure().is_none());
         assert!(mirror.controller(&serial, None).await.is_none());
         Ok(())
     }

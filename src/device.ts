@@ -117,14 +117,15 @@ export class Devices {
       const changed =
         next.active !== this.current || next.selected !== this.state?.selected || !this.state
       this.state = next
+      this.preview.setDevice(
+        next.active,
+        !!next.minimized,
+        next.devices.find((d) => d.serial === next.active)?.transport,
+      )
       if (changed) {
         this.info = undefined
         this.detailsAt = 0
         this.enable(!!next.active)
-        this.preview.setDevice(
-          next.active,
-          next.devices.find((d) => d.serial === next.active)?.transport,
-        )
       } else if (next.reconfigurePreview != null) {
         this.preview.followRemote(next.reconfigurePreview)
       }

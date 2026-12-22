@@ -47,6 +47,7 @@ export class Preview {
   private mode: Mode = 'offline'
   private rate = frameRate($('fps'), $('bandwidth'))
   private maxFps = 60
+  private minimized = false
   private codec: 'h264' | 'h265' = 'h264'
   private mbps = 0
   private effective?: { bitrate: number; fps: number }
@@ -72,7 +73,7 @@ export class Preview {
             this.indicate('hidden', '桌面预览已隐藏')
           }
         }, 1500)
-      } else if (this.mode === 'hidden') void this.start()
+      } else if (!this.minimized && this.mode === 'hidden') void this.start()
     })
     bind('pause', () => (this.mode === 'paused' ? this.start() : this.pause()))
     bind('retry-stream', () => this.start())
@@ -191,9 +192,18 @@ export class Preview {
     setIcon($('focus'), on ? 'Minimize' : 'Maximize', on ? '退出专注模式' : '专注模式')
   }
 
-  setDevice(serial: string | null, transport?: Device['transport']) {
+  setDevice(serial: string | null, minimized: boolean, transport?: Device['transport']) {
     this.route = transport === 'usb' ? 'USB' : transport === 'wireless' ? '无线 ADB' : 'ADB'
-    if (this.serial === serial) return
+    this.minimized = minimized
+    // Restore only the selected device, even when the user switched
+    // devices while this window was minimized.
+    if (this.serial === serial) {
+      if (minimized && (this.ready || this.mode === 'starting')) {
+        this.stop()
+        this.indicate('hidden', '桌面预览已隐藏')
+      } else if (!minimized && !document.hidden && this.mode === 'hidden') void this.start()
+      return
+    }
     this.stop()
     this.serial = serial
     this.still = false
@@ -212,7 +222,12 @@ export class Preview {
   // Wait for both the browser gesture and the last queued Up to finish.
   // Ignore stale status replies if this preview was paused or replaced.
   followRemote(id: number) {
-    const idle = () => this.id === id && this.mode === 'live' && !this.input.active && !document.hidden
+    const idle = () =>
+      this.id === id &&
+      (this.mode === 'live' || this.mode === 'starting') &&
+      !this.input.active &&
+      !document.hidden &&
+      !this.minimized
     if (!idle()) return
     const pending = this.touches
     void pending.then(() => {
@@ -326,7 +341,7 @@ export class Preview {
     this.stop()
     const serial = this.serial,
       id = this.id
-    if (document.hidden) {
+    if (document.hidden || this.minimized) {
       this.indicate('hidden', '桌面预览已隐藏')
       return
     }

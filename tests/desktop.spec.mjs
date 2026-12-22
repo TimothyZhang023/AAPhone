@@ -67,6 +67,7 @@ async function open(page, serials = ['A']) {
           case 'status':
             return {
               active,
+              minimized: !!state.minimized,
               selected,
               devices: state.names.map(device),
               error: null,
@@ -286,6 +287,28 @@ test('hiding the desktop releases the local preview only and respects manual pau
   await visibility(true)
   await page.clock.fastForward(1800)
   await visibility(false)
+  await expect(page.locator('#stream-label')).toHaveText('已暂停')
+})
+
+test('native minimize works without visibility events and never resumes a manual pause', async ({
+  page,
+}) => {
+  await open(page)
+  await expect(page.locator('#stream-label')).toHaveText('直传失败')
+  await chooseScreenshots(page)
+  const minimize = async (value) => {
+    await page.evaluate((value) => {
+      window.deviceTest.minimized = value
+    }, value)
+    await page.click('#refresh')
+  }
+  await minimize(true)
+  await expect(page.locator('#stream-label')).toHaveText('桌面预览已隐藏')
+  await minimize(false)
+  await expect(page.locator('#stream-label')).toHaveText('截图模式')
+  await page.click('#pause')
+  await minimize(true)
+  await minimize(false)
   await expect(page.locator('#stream-label')).toHaveText('已暂停')
 })
 
