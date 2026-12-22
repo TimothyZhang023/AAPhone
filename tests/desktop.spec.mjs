@@ -475,10 +475,17 @@ test('desktop uses native size, attaches navigation and directs typing only into
   expect(await page.evaluate(() => window.deviceTest.size)).toBe(0)
   for (const focus of [false, true]) {
     if (focus) await page.click('#focus')
-    const rect = await display.boundingBox()
-    const bar = await page.locator('.nav-keys').boundingBox()
+    // ResizeObserver may resize the phone between two Playwright round trips.
+    // Compare both rectangles from the same layout, including during the switch.
+    const { rect, bar, focused } = await display.evaluate((canvas) => ({
+      rect: canvas.getBoundingClientRect().toJSON(),
+      bar: canvas.parentElement.querySelector('.nav-keys').getBoundingClientRect().toJSON(),
+      focused: document.body.classList.contains('focus'),
+    }))
+    expect(focused).toBe(focus)
+    expect(rect.width).toBeGreaterThan(0)
     expect(Math.abs(bar.width - rect.width)).toBeLessThan(1)
-    expect(Math.abs(bar.y - rect.y - rect.height)).toBeLessThan(1)
+    expect(Math.abs(bar.y - rect.bottom)).toBeLessThan(1)
   }
   await display.click()
   await page.keyboard.type('z5')
