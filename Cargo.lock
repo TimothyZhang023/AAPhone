@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aaphone"
-version = "0.3.11"
+version = "0.3.12"
 dependencies = [
  "aaphone-core",
  "anyhow",
@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "aaphone-core"
-version = "0.3.11"
+version = "0.3.12"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "aaphone-mcp"
-version = "0.3.11"
+version = "0.3.12"
 dependencies = [
  "aaphone-core",
  "anyhow",
