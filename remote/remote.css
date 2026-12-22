@@ -233,6 +233,30 @@ header strong {
   gap: 5px;
   margin-left: auto;
 }
+#sound[data-mode='playing'],
+#audio-info[data-mode='playing'],
+#audio-retry {
+  color: var(--green);
+}
+#sound[data-mode='blocked'],
+#sound[data-mode='error'],
+#audio-info[data-mode='error'] {
+  color: #ffd19c;
+}
+.sound-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  min-height: 44px;
+}
+#audio-retry {
+  flex: none;
+  padding: 0 10px;
+  font-size: 14px;
+}
 .status {
   font-size: 12px;
   gap: 6px;
@@ -859,5 +883,35 @@ dialog > button {
   }
   .actions button {
     min-height: 34px;
+  }
+}
+/* Keep sound accessible from settings where a fourth shortcut would
+   overlap the phone or the network readouts. */
+@media (max-width: 465px) and (pointer: fine), (max-width: 369px), (max-height: 354px) {
+  #remote:not(.aside) #sound {
+    display: none;
+  }
+}
+@media (max-height: 359px) {
+  .aside #sound {
+    display: none;
+  }
+}
+@media (pointer: coarse) and (hover: none) and (min-width: 370px) and (max-width: 429px) {
+  #remote:not(.aside) header {
+    padding-inline: 6px 4px;
+    gap: 2px;
+  }
+  #remote:not(.aside) #metrics {
+    font-size: 11px;
+    grid-template-columns: 46px 59px 65px;
+    column-gap: 3px;
+  }
+  #remote:not(.aside) .actions button {
+    min-width: clamp(39px, calc((100vw - 250px) / 3), 44px);
+  }
+  #remote:not(.aside) #quality {
+    width: 62px;
+    padding-inline: 2px;
   }
 }

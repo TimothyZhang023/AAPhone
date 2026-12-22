@@ -10,6 +10,7 @@ import {
 } from './display.mjs'
 import { configuration, mediaSource, playVideo } from './mse.mjs'
 import { bindPhoneInput } from './input.mjs'
+import { bindSound } from './audio.mjs'
 
 const $ = (id) => document.getElementById(id)
 const canvas = $('display')
@@ -52,6 +53,13 @@ function state(label, mode = 'waiting') {
   $('state').textContent = label
   $('state').dataset.mode = mode
 }
+const sound = bindSound({
+  select: $('audio-output'),
+  info: $('audio-info'),
+  retry: $('audio-retry'),
+  shortcut: $('sound'),
+  toast,
+})
 // Some iOS Home Screen launches report 100dvh shorter than the area the
 // document can actually paint. Use the large viewport only in standalone
 // mode, and never put navigation below the last reachable point.
@@ -189,6 +197,7 @@ function present(w, h, mode, player = false, frames = 1) {
   if (canvas.hidden) {
     $('waiting').hidden = true
     canvas.hidden = false
+    sound.present()
     state({ live: '实时投屏', jpeg: '兼容投屏', still: '截图模式' }[mode], mode)
   }
   if (player) tint()
@@ -237,6 +246,7 @@ function reset(message) {
   return generation
 }
 function signedOut(message = '') {
+  sound.stop()
   reset('')
   if (focus) exitFocus()
   tools.close()
@@ -295,6 +305,7 @@ $('show-password').onclick = () => {
 $('login-form').onsubmit = async (e) => {
   e.preventDefault()
   if ($('connect').disabled) return
+  sound.unlock()
   $('connect').disabled = true
   try {
     await api('login', { password: $('password').value, remember: $('remember').checked })
@@ -343,6 +354,7 @@ async function snapshot(id) {
   if (id === generation) streamTimer = setTimeout(() => snapshot(id), 420)
 }
 function reconnect(text) {
+  sound.stop()
   const id = reset(text)
   state('等待重连')
   streamTimer = setTimeout(() => {
@@ -350,6 +362,7 @@ function reconnect(text) {
   }, 3000)
 }
 function unavailable(reason) {
+  sound.stop()
   reset(reason)
   state('投屏暂停', 'error')
   $('loader').hidden = true
@@ -410,6 +423,7 @@ function describeMode() {
 }
 describeMode()
 async function start(usePlayer = false) {
+  sound.switching()
   const id = reset('正在连接手机…')
   if (document.hidden) return
   try {
@@ -588,6 +602,7 @@ function live(id, jpeg, player) {
           const now = performance.now()
           if (frame.timestamp < newestTimestamp && now - lastDraw < burstInterval) return
           draw(frame, frame.displayWidth, frame.displayHeight, 'live')
+          sound.video(frame.timestamp)
           lastDraw = now
         } finally {
           frame.close()
@@ -876,10 +891,14 @@ for (const name of ['fullscreenchange', 'webkitfullscreenchange']) {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    sound.stop()
     reset('已暂停')
   } else if (login.hidden) void start()
 })
-window.addEventListener('pagehide', () => reset('已暂停'))
+window.addEventListener('pagehide', () => {
+  sound.stop()
+  reset('已暂停')
+})
 window.addEventListener('pageshow', (e) => {
   if (e.persisted) void start()
 })

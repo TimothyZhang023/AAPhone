@@ -96,7 +96,7 @@ Android 的 `PhoneListener` 只接受来自 ADB shell 或调试系统 root UID �
 
 投屏与通知各有独立的 ADB 通道。Rust 启动固定版本的 scrcpy 服务，转发 H.264 或 H.265 数据和触摸事件。Tauri 只向本地窗口发送二进制数据，WebCodecs 在前端解码。`crates/core/assets/scrcpy-server` 是上游发布的未修改依赖。更换版本时同步 Rust 启动参数、会话帧头、控制协议、第三方声明和 `tests/project.test.mjs` 的哈希，再做实体手机验收。
 
-局域网服务独立嵌入 `remote/` 的静态资源。浏览器通过同源 HTTPS 登录。直传和 JPEG 模式在同一条 WSS 连接上传输视频和控制事件。WebRTC 使用独立的 UDP 或 TCP 视频通道，触摸、按键和直接输入的 ASCII 仍走 WSS。默认原画使用 scrcpy 的 `max_size=0`，帧率上限默认 60，可选 30 或 15。自动码率时，原画、1920、1600、1080、720 在 60 FPS 下的目标码率上限依次为 24、18、13.5、9、4.5 Mbps，在 30 和 15 FPS 下为 16、12、9、6、4 Mbps。直传和 WebRTC 支持手动指定目标码率。WSS 查询参数 `codec` 只接受 `h264`（默认）或 `h265`，`mbps` 只接受 0（自动）或 1 到 48 的整数。JPEG 兼容请求不能同时指定 HEVC 或手动码率。实际帧率按最终画面更新计数。FPS 旁的接收码率按一秒内交给客户端的压缩视频字节和实际经过时间计算。直传去掉 scrcpy 包头，JPEG 和截图统计图片长度，WebRTC 使用入站视频 RTP 的 `bytesReceived` 增量。计数器不可用时显示占位，采集静止时可显示零。相同设备、分辨率上限、实际帧率上限、编码及 profile、目标码率和 JPEG 标记的连接共享一条采集通道，新订阅者从新配置和关键帧开始。每个连接独立记录消费进度，触控按来源区分。
+局域网服务独立嵌入 `remote/` 的静态资源。浏览器通过同源 HTTPS 登录。直传和 JPEG 模式在同一条 WSS 连接上传输视频和控制事件。WebRTC 使用独立的 UDP 或 TCP 视频通道，触摸、按键和直接输入的 ASCII 仍走 WSS。默认原画使用 scrcpy 的 `max_size=0`，帧率上限默认 60，可选 30 或 15。自动码率时，原画、1920、1600、1080、720 在 60 FPS 下的目标码率上限依次为 24、18、13.5、9、4.5 Mbps，在 30 和 15 FPS 下为 16、12、9、6、4 Mbps。直传和 WebRTC 支持手动指定目标码率。WSS 查询参数 `codec` 只接受 `h264`（默认）或 `h265`，`mbps` 只接受 0（自动）或 1 到 48 的整数。JPEG 兼容请求不能同时指定 HEVC 或手动码率。直传 WebCodecs 按画布实际绘制次数统计 FPS。原生视频播放优先使用每秒的[播放帧数减去丢帧数](https://developer.mozilla.org/en-US/docs/Web/API/VideoPlaybackQuality/totalVideoFrames)，统计缺失或重置时使用 [presentedFrames](https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/requestVideoFrameCallback) 的增量，避免主线程漏掉回调就低估帧率。FPS 旁的接收码率按一秒内交给客户端的压缩视频字节和实际经过时间计算。直传去掉 scrcpy 包头，JPEG 和截图统计图片长度，WebRTC 使用入站视频 RTP 的 `bytesReceived` 增量。计数器不可用时显示占位，采集静止时可显示零。相同设备、分辨率上限、实际帧率上限、编码及 profile、目标码率和 JPEG 标记的连接共享一条采集通道，新订阅者从新配置和关键帧开始。每个连接独立记录消费进度，触控按来源区分。
 
 直传模式下，网页使用 WebCodecs 解码 Annex B 格式的 H.264 和 [H.265](https://www.w3.org/TR/webcodecs-hevc-codec-registration/)。HEVC 关键帧携带 VPS、SPS 和 PPS。原生播放器路径在浏览器中把同一批 NAL 单元改为长度前缀，封装为分片 MP4 后交给 MediaSource 或 ManagedMediaSource。HEVC 的 `hvc1` 样本项使用 `hvcC` 保存完整参数集。触摸坐标按实际画面尺寸换算，[scrcpy 会读取编码器的尺寸对齐要求](https://github.com/Genymobile/scrcpy/blob/v5.0.1/server/src/main/java/com/genymobile/scrcpy/video/SurfaceEncoder.java#L70-L85)。编码器关闭 B 帧。直传失败只重试直传或显示设置入口。用户手动选择 JPEG 时，电脑用 OpenH264 解码 Baseline AVC 并转为 JPEG，最多 20 FPS。手动截图模式只使用按需截图和受限 HTTP 操作。
 
@@ -116,7 +116,14 @@ Android 的 `PhoneListener` 只接受来自 ADB shell 或调试系统 root UID �
 - 状态栏按当前会话显示路径。WebRTC 的传输协议取自服务端实际选中的 ICE 候选对，尚未选定时显示省略号。切换直传、回退、退出或重连时清空旧计数和延迟。控制事件始终走同源连接。
 - WSS 约每秒发一次独立的 4 字节 Ping，匹配 Pong 后发送 `{"rttMs":42}`。它与视频窗口的 8 字节序号分开，静止时继续测量。未归还的探测最多保留 4 秒。WebRTC 优先取浏览器[所选候选对的 RTT](https://www.w3.org/TR/webrtc-stats/#dom-rtcicecandidatepairstats-currentroundtriptime)，秒数换成毫秒。缺少有效样本时注明控制通道。截图模式则单独统计 HTTP 请求到图片接收完成的时间。
 - 每秒比较同一入站视频流的 [RTP 统计](https://www.w3.org/TR/webrtc-stats/#dom-rtcreceivedrtpstreamstats-packetslost)。以丢包增量除以接收增量与丢包增量之和。迟到包使丢包增量为负时按 0 计。遇到计数器重置、缺失、无新包、SSRC 或统计对象变化时显示「—」。TCP 重传、服务器跳帧和浏览器跳过解码输出均不计入此值。
-- 桌面窗口隐藏 1.5 秒后只释放桌面订阅。原画 60 FPS 首先匹配同配置采集源。若已有独立的原画 60 FPS 采集源，另开的远程原画暂限 40 FPS，按 `encoderFps` 提示实际编码上限。独占的旧编码器在替换时不算竞争者。约每 5 秒重新检查一次，并在没有进行中的触摸时恢复。
+- 窗口隐藏 1.5 秒后只释放桌面订阅。网页不会因桌面使用其他码率而降至 40 FPS。桌面在现有状态轮询中检查远端采集源，等当前触摸及其发送队列结束再调整。优先复用同编码、同尺寸、同帧率的流，手动码率必须匹配，自动码率可以跟随。若两路原画 60 FPS 无法复用，则本机预览暂限 30 FPS。最后一个远端订阅离开后恢复本机参数。
+- scrcpy 记录头与负载分开读。直传读入保留原始头部的 Vec，WebRTC 直接读取到 str0m 使用的 `Arc<[u8]>`，关键帧预留当前编码参数。混合订阅只在其他订阅者实际消费时恢复原始帧格式。ICE-TCP 用向量写入同时提交长度和数据，每批最多 8 包，等待下一个事件前立即清空。媒体走浏览器规定的 [DTLS-SRTP](https://www.rfc-editor.org/rfc/rfc8827.html#section-6.5)，TCP 共用端口时在 TLS 握手前分流，无额外的 HTTPS 媒体封装。
+
+### 音频
+
+- 浏览器取得音频播放许可并呈现第一帧之后，通过单独的同源 WSS 访问 `/api/audio?codec=opus`。使用同一登录、来源检查、设备锁定、撤销和关闭机制。只允许 `opus`、`aac`、`raw`，同一时间只允许一个窗口接管声音。不保存声音，不触及麦克风或通知数据库。
+- 独立的 scrcpy 进程只使用 `audio_source=output`，禁用视频、控制和手机同步外放。Android 输出 48 kHz 双声道。Rust 验证编码标识与每包长度，保留 12 字节头和时间戳，不解码、不转码。浏览器通过 AudioDecoder 和 Web Audio 播放，缺少压缩格式解码器时回退到 PCM16LE。按 [浏览器播放策略](https://developer.mozilla.org/en-US/docs/Web/API/Web_Audio_API/Best_practices#autoplay_policy) 在用户操作中启动音频。
+- 客户端用音频时钟排程，限制积压，直传可参考最近呈现的视频时间戳。服务器持续读取设备，在未得到播放进度时跳过旧数据，超时释放路由。进入后台或退出立即关闭音频。实际验证只使用合成标记音，不录制用户音频。
 
 ### 弱网投屏
 

@@ -1,5 +1,7 @@
 //! scrcpy 5.0.1 is pinned: 5.x has session records and 61-bit PTS.
 //! Only individually scoped ADB tunnels are used. Clipboard sync is disabled.
+mod audio;
+pub use audio::{Audio, AudioCodec};
 mod packet;
 use crate::{adb::Adb, android::Key};
 use anyhow::{Context, Result, bail, ensure};
@@ -413,17 +415,41 @@ impl Drop for ServerJar {
     }
 }
 
-impl Session {
-    async fn open(adb: &Adb, serial: &str, config: Option<VideoConfig>) -> Result<Self> {
+// Audio has its own output-only server, so replacing an encoder or rotating
+// the screen never interrupts sound. A control-only command never routes it.
+#[derive(Clone, Copy)]
+enum Channels {
+    Mirror(Option<VideoConfig>),
+    Output(AudioCodec),
+}
+
+impl Channels {
+    fn arguments(self) -> String {
+        match self {
+            Self::Mirror(Some(video)) => {
+                format!("audio=false video=true {} control=true", video.arguments())
+            }
+            Self::Mirror(None) => "audio=false video=false control=true".to_owned(),
+            Self::Output(codec) => format!(
+                "audio=true video=false control=false audio_source=output audio_dup=false audio_codec={} audio_bit_rate=96000",
+                codec.name()
+            ),
+        }
+    }
+
+    async fn connect(
+        self,
+        adb: &Adb,
+        serial: &str,
+    ) -> Result<(Option<TcpStream>, TcpStream, Child)> {
         let scid = Uuid::new_v4().as_fields().0 & 0x7fff_ffff;
         let socket_name = format!("scrcpy_{scid:08x}");
         let mut jar = ServerJar::upload(adb, serial, scid).await?;
         let remote = &jar.path;
         // All shell arguments here are generated constants, including the unique hex filename.
-        let video = config.is_some();
-        let options = config.map(VideoConfig::arguments).unwrap_or_default();
+        let options = self.arguments();
         let shell = format!(
-            "trap 'rm -f {remote}' EXIT; CLASSPATH={remote} app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid:08x} log_level=warn tunnel_forward=true audio=false video={video} {options} control=true send_device_meta=false power_on=false clipboard_autosync=false cleanup=false"
+            "trap 'rm -f {remote}' EXIT; CLASSPATH={remote} app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid:08x} log_level=warn tunnel_forward=true {options} send_device_meta=false power_on=false clipboard_autosync=false cleanup=false"
         );
         let mut process = adb.launch(serial, &["shell", &shell])?;
         let result = timeout(Duration::from_secs(12), async {
@@ -439,7 +465,7 @@ impl Session {
                 }
                 sleep(Duration::from_millis(65)).await;
             };
-            let (video_stream, control) = if let Some(config) = config {
+            let mut sockets = if let Self::Mirror(Some(config)) = self {
                 let second = crate::transport::open(serial, &socket_name).await?;
                 let codec = first.read_u32().await?;
                 ensure!(
@@ -451,19 +477,29 @@ impl Session {
             } else {
                 (None, first)
             };
-            control.set_nodelay(true)?;
-            Ok::<_, anyhow::Error>((video_stream, control))
+            sockets.1.set_nodelay(true)?;
+            if let Self::Output(codec) = self {
+                codec.verify(sockets.1.read_u32().await?)?;
+            }
+            Ok::<_, anyhow::Error>(sockets)
         })
         .await;
         // The server has loaded its classes. Keep the first video frame
         // off the critical path of a separate adb cleanup process. Short
         // control-only calls and startup failures still await cleanup.
-        if video && matches!(result, Ok(Ok(_))) {
+        if !matches!(self, Self::Mirror(None)) && matches!(result, Ok(Ok(_))) {
             tokio::spawn(async move { jar.unlink().await });
         } else {
             jar.unlink().await;
         }
         let (video, socket) = result.context("启动 scrcpy 超时")??;
+        Ok((video, socket, process))
+    }
+}
+
+impl Session {
+    async fn open(adb: &Adb, serial: &str, config: Option<VideoConfig>) -> Result<Self> {
+        let (video, socket, child) = Channels::Mirror(config).connect(adb, serial).await?;
         Ok(Self {
             video,
             control: Control {
@@ -475,7 +511,7 @@ impl Session {
                 warmup: None,
                 last_probe: None,
             },
-            child: process,
+            child,
         })
     }
 }

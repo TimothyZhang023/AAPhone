@@ -1,7 +1,7 @@
-use super::{Service, access::Grant, rtc, stream};
+use super::{Service, access::Grant, audio, rtc, stream};
 use aaphone_core::{
     android::Action,
-    mirror::{VideoCodec, VideoConfig, VideoOptions},
+    mirror::{AudioCodec, VideoCodec, VideoConfig, VideoOptions},
 };
 use axum::{
     Extension, Json, Router,
@@ -121,6 +121,15 @@ fn routes(app: App) -> Router {
             }),
         )
         .route(
+            "/audio.mjs",
+            get(|| async {
+                static_file(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../../../remote/audio.mjs"),
+                )
+            }),
+        )
+        .route(
             "/input.mjs",
             get(|| async {
                 static_file(
@@ -181,6 +190,7 @@ fn routes(app: App) -> Router {
         .route("/api/input", post(input))
         .route("/api/rotation", post(rotation))
         .route("/api/stream", get(websocket))
+        .route("/api/audio", get(sound))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
@@ -196,7 +206,7 @@ fn approved(peer: Peer, method: &Method, path: &str, h: &HeaderMap) -> Option<St
         return None;
     }
     let origin = format!("https://{host}");
-    let stream = path == "/api/stream";
+    let stream = matches!(path, "/api/stream" | "/api/audio");
     if let Some(value) = h.get(header::ORIGIN) {
         if value.to_str().ok()? != origin {
             return None;
@@ -374,6 +384,25 @@ impl StreamOptions {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AudioOptions {
+    codec: AudioCodec,
+}
+
+async fn sound(
+    State(app): State<App>,
+    Extension(grant): Extension<Grant>,
+    Query(options): Query<AudioOptions>,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, Code> {
+    app.target().await.map_err(|_| Code::CONFLICT)?;
+    Ok(upgrade
+        .max_message_size(128)
+        .max_frame_size(128)
+        .on_upgrade(move |socket| audio::session(socket, app, grant, options.codec)))
+}
+
 async fn websocket(
     State(app): State<App>,
     Extension(grant): Extension<Grant>,
@@ -466,6 +495,26 @@ mod tests {
     }
 
     #[test]
+    fn restrict_audio_to_supported_playback_codecs() {
+        let valid = |query: &str| {
+            Query::<AudioOptions>::try_from_uri(&format!("/api/audio?{query}").parse().unwrap())
+                .is_ok()
+        };
+        for codec in ["opus", "aac", "raw"] {
+            assert!(valid(&format!("codec={codec}")));
+        }
+        for query in [
+            "",
+            "codec=mic",
+            "codec=opus&codec=raw",
+            "codec=raw&source=mic",
+            "codec=aac&serial=other",
+        ] {
+            assert!(!valid(query));
+        }
+    }
+
+    #[test]
     fn reject_cross_origin_requests_and_unexpected_hosts() {
         let peer = Peer {
             ip: "192.168.3.7".parse().unwrap(),
@@ -477,12 +526,15 @@ mod tests {
         h.insert("x-aaphone", "1".parse().unwrap());
         assert!(approved(peer, &Method::POST, "/api/input", &h).is_none());
         assert!(approved(peer, &Method::GET, "/api/stream", &h).is_none());
+        assert!(approved(peer, &Method::GET, "/api/audio", &h).is_none());
         h.insert(header::ORIGIN, "https://other.invalid".parse().unwrap());
         assert!(approved(peer, &Method::GET, "/api/stream", &h).is_none());
+        assert!(approved(peer, &Method::GET, "/api/audio", &h).is_none());
         h.insert(header::ORIGIN, "https://192.168.3.8:8843".parse().unwrap());
         assert!(approved(peer, &Method::GET, "/api/stream", &h).is_some());
         assert!(approved(peer, &Method::POST, "/api/input", &h).is_some());
         h.remove("x-aaphone");
+        assert!(approved(peer, &Method::GET, "/api/audio", &h).is_some());
         assert!(approved(peer, &Method::POST, "/api/input", &h).is_none());
         h.insert(header::HOST, "other.invalid".parse().unwrap());
         assert!(approved(peer, &Method::GET, "/", &h).is_none());

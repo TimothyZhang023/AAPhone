@@ -6,6 +6,7 @@ const origin = 'https://remote.invalid:8843'
 const assets = new Map([
   ['/', 'remote/index.html'],
   ['/remote.mjs', 'remote/remote.mjs'],
+  ['/audio.mjs', 'remote/audio.mjs'],
   ['/input.mjs', 'remote/input.mjs'],
   ['/display.mjs', 'remote/display.mjs'],
   ['/mse.mjs', 'remote/mse.mjs'],
@@ -16,10 +17,12 @@ const assets = new Map([
 ])
 
 // Static page, mocked network boundary. Never connect to an ADB server, real LAN or phone here.
-async function fixture(page, { live = false, hevc = false, rtc = false } = {}) {
+async function fixture(page, { live = false, hevc = false, rtc = false, audio } = {}) {
   const actions = []
   const events = []
   const streams = []
+  if (!audio) await page.addInitScript(() => localStorage.setItem('aaphone.audioOutput', 'phone'))
+  await page.routeWebSocket('wss://remote.invalid:8843/api/audio**', audio || ((ws) => ws.close()))
   const requests = {
     screenshots: 0,
     streams: [],
@@ -1549,4 +1552,149 @@ test('mouse release ignores small recoil, respects corrections, and never oversh
   ])
   expect(new Set(vertical).size).toBe(1)
   expect(Math.abs(events.at(-1).y - 0.59 * 2400)).toBeLessThan(2)
+})
+
+test('remote sound waits for playback, stays up through video switches and releases on hide and logout', async ({
+  page,
+}) => {
+  const audio = []
+  const progress = []
+  const closed = []
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'AudioDecoder', { value: undefined })
+    const Player = window.AudioContext
+    // Emulate a mobile autoplay gate. Drive real AudioBufferSourceNodes
+    // once a trusted control is used, with synthetic silence only.
+    window.allowed = false
+    window.AudioContext = class extends Player {
+      get state() {
+        return window.allowed ? super.state : 'suspended'
+      }
+      async resume() {
+        if (window.allowed) return super.resume()
+      }
+    }
+  })
+  const f = await fixture(page, {
+    live: true,
+    audio: (ws) => {
+      const i = audio.length
+      audio.push(new URL(ws.url()).search)
+      ws.onMessage((data) => progress.push(data))
+      ws.onClose(() => closed.push(i))
+      const buf = Buffer.alloc(12 + 3840)
+      buf.writeUInt32BE(3840, 8)
+      ws.send(buf)
+    },
+  })
+  await f.login()
+  const info = page.locator('#audio-info')
+  await expect(info).toHaveAttribute('data-mode', 'blocked')
+  expect(audio).toHaveLength(0)
+  await page.click('#more')
+  await expect(page.locator('#audio-output')).toHaveValue('remote')
+  await page.evaluate(() => {
+    window.allowed = true
+  })
+  await page.click('#audio-retry')
+  await expect(info).toContainText('PCM')
+  await expect.poll(() => progress.length).toBeGreaterThan(0)
+  expect(progress[0]).toBe('playing')
+  await page.selectOption('#resolution', '1080')
+  await expect(page.locator('#display')).toBeVisible()
+  await page.selectOption('#stream-mode', 'still')
+  await expect(page.locator('#state')).toHaveText('截图模式')
+  expect(audio).toEqual(['?codec=raw'])
+  expect(closed).toHaveLength(0)
+  await page.selectOption('#audio-output', 'phone')
+  await expect.poll(() => closed).toEqual([0])
+  await expect(info).toHaveAttribute('data-mode', 'phone')
+  await page.click('#tools [data-close]')
+  await page.click('#sound')
+  await expect(info).toHaveAttribute('data-mode', 'playing')
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect.poll(() => closed).toHaveLength(2)
+  await page.evaluate(() => {
+    delete document.hidden
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect(info).toHaveAttribute('data-mode', 'playing')
+  await page.click('#more')
+  await page.click('#logout')
+  await expect(page.locator('#login')).toBeVisible()
+  await expect.poll(() => closed).toHaveLength(3)
+  expect(audio).toHaveLength(3)
+})
+
+test('a lost audio connection retries once while the picture stays live', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(window, 'AudioDecoder', { value: undefined }))
+  const sockets = []
+  const f = await fixture(page, {
+    live: true,
+    audio: (ws) => {
+      sockets.push(ws)
+      const packet = Buffer.alloc(12 + 3840)
+      packet.writeUInt32BE(3840, 8)
+      ws.send(packet)
+    },
+  })
+  await f.login()
+  const info = page.locator('#audio-info')
+  await expect(info).toHaveAttribute('data-mode', 'playing')
+  const count = f.requests.streams.length
+  await sockets[0].close()
+  await expect.poll(() => sockets.length).toBe(2)
+  await expect(info).toHaveAttribute('data-mode', 'playing')
+  await sockets[1].close()
+  await expect(info).toHaveAttribute('data-mode', 'error')
+  expect(f.requests.streams.length).toBe(count)
+  await expect(page.locator('#display')).toBeVisible()
+})
+
+test('the audio socket falls back independently and a busy output never interrupts video', async ({
+  page,
+}) => {
+  const attempts = []
+  const f = await fixture(page, {
+    live: true,
+    audio: (ws) => {
+      const name = new URL(ws.url()).searchParams.get('codec')
+      attempts.push(name)
+      ws.send(name === 'raw' ? 'busy' : 'unavailable')
+    },
+  })
+  await f.login()
+  await expect(page.locator('#audio-info')).toHaveAttribute('data-mode', 'error')
+  await expect(page.locator('#audio-info')).toContainText('另一个窗口')
+  await expect(page.locator('#display')).toBeVisible()
+  expect(attempts.at(-1)).toBe('raw')
+  expect(new Set(attempts).size).toBe(attempts.length)
+  expect(f.streams).toHaveLength(1)
+  await page.click('#more')
+  await page.selectOption('#audio-output', 'phone')
+  await page.reload()
+  await expect(page.locator('#audio-output')).toHaveValue('phone')
+  await expect(page.locator('#audio-info')).toHaveAttribute('data-mode', 'phone')
+})
+
+test('a browser without Web Audio never takes over the phone speaker', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'AudioContext', { value: undefined })
+    Object.defineProperty(window, 'webkitAudioContext', { value: undefined })
+  })
+  let connections = 0
+  const f = await fixture(page, {
+    live: true,
+    audio: (ws) => {
+      connections++
+      ws.close()
+    },
+  })
+  await f.login()
+  await expect(page.locator('#audio-info')).toHaveAttribute('data-mode', 'unsupported')
+  await expect(page.locator('#display')).toBeVisible()
+  expect(connections).toBe(0)
 })

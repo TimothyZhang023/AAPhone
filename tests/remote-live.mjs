@@ -160,6 +160,8 @@ async function browserTest(engine, mobile) {
       hasTouch: mobile,
       locale: 'zh-CN',
     })
+    // Video and input checks never need to route the user's sound.
+    await page.addInitScript(() => localStorage.setItem('aaphone.audioOutput', 'phone'))
     const rtcHevc = !mobile && process.env.AAPHONE_WEB_RTC_HEVC === '1'
     const rtc = rtcHevc || (!mobile && process.env.AAPHONE_WEB_RTC === '1')
     const hevc = !mobile && process.env.AAPHONE_WEB_HEVC === '1'
@@ -506,6 +508,8 @@ try {
   assert.equal(await probe('/'), 200)
   assert.equal(await probe('/api/status'), 401)
   assert.equal(await probe('/api/frame'), 401)
+  assert.equal(await probe('/api/audio?codec=opus'), 401)
+  assert.equal(await probe('/api/audio?codec=opus', 'GET', undefined, 'https://other.invalid'), 403)
   assert.equal(await probe('/api/rotation', 'POST', {}), 401)
   assert.equal(await probe('/api/input', 'POST', { op: 'companion' }), 401)
   assert.equal(

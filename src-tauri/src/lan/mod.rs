@@ -1,6 +1,7 @@
 //! The LAN listener serves a small phone remote. Tauri IPC and the local database
 //! are never routed to HTTP. The shared device cannot follow automatic selection.
 mod access;
+mod audio;
 pub(crate) mod compat;
 use crate::capture::Pool;
 mod flow;
@@ -91,6 +92,7 @@ struct Service {
     rtc_tcp: rtc::TcpHub,
     shutdown: CancellationToken,
     video: Arc<Semaphore>,
+    audio: Semaphore,
     frames: Semaphore,
     input: Semaphore,
 }
@@ -197,6 +199,7 @@ impl Inner {
             rtc_tcp: rtc::TcpHub::default(),
             shutdown: CancellationToken::new(),
             video: Arc::new(Semaphore::new(2)),
+            audio: Semaphore::new(1),
             frames: Semaphore::new(2),
             input: Semaphore::new(1),
         });
@@ -368,7 +371,7 @@ mod tests {
         let mut inner = Inner::default();
         inner.launch(host, profile, network).await?;
         // Exercise a second, concurrent viewer without requiring a visible desktop.
-        let _desktop = if std::env::var_os("AAPHONE_WEB_SHARE").is_some() {
+        let desktop = if std::env::var_os("AAPHONE_WEB_SHARE").is_some() {
             let app = &inner.active.as_ref().unwrap().service;
             let config = aaphone_core::mirror::VideoOptions::avc(0, 60).resolve(false)?;
             let (mut feed, control) = app
@@ -376,9 +379,25 @@ mod tests {
                 .subscribe(&app.host.adb, &app.serial, config, true)
                 .await?;
             feed.next_frame().await?;
+            let app = app.clone();
             Some(tokio::spawn(async move {
-                let _control = control;
-                while feed.next_frame().await.is_ok() {}
+                let mut control = control;
+                let mut refresh = tokio::time::interval(std::time::Duration::from_millis(750));
+                loop {
+                    tokio::select! {
+                        _ = app.shutdown.cancelled() => break,
+                        _ = refresh.tick() => {
+                            if app.pool.desktop_changed(&app.serial, config, true, feed.config()) {
+                                drop((feed, control));
+                                (feed, control) = app.pool
+                                    .subscribe(&app.host.adb, &app.serial, config, true)
+                                    .await?;
+                            }
+                        }
+                        frame = feed.next_frame() => { frame?; }
+                    }
+                }
+                Ok::<_, anyhow::Error>(())
             }))
         } else {
             None
@@ -401,6 +420,10 @@ mod tests {
         let status =
             tokio::time::timeout(std::time::Duration::from_secs(250), child.wait()).await??;
         ensure!(status.success(), "浏览器真机测试未通过");
+        if let Some(task) = desktop {
+            inner.active.as_ref().unwrap().service.shutdown.cancel();
+            task.await??;
+        }
         Ok(())
     }
     #[test]
