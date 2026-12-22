@@ -41,7 +41,7 @@ async function fixture(page, { live = false, hevc = false, rtc = false } = {}) {
       hevcSocket.send(Buffer.concat([header, nal]))
     }
   }
-  const video = async (width, height) => {
+  const jpeg = async (width, height) => {
     const bytes = await page.evaluate(
       ([width, height]) => {
         const c = document.createElement('canvas')
@@ -54,7 +54,17 @@ async function fixture(page, { live = false, hevc = false, rtc = false } = {}) {
       },
       [width, height],
     )
-    active.send(Buffer.from(bytes, 'base64'))
+    return Buffer.from(bytes, 'base64')
+  }
+  // The page can replace a stream before displaying its first frame. Keep
+  // socket callbacks independent of the next stream and of page teardown.
+  const previews = new Map()
+  if (live) {
+    for (const height of [720, 1080, 1600, 1920, 2400])
+      previews.set(height, await jpeg(Math.round(height * 0.45), height))
+  }
+  const video = async (width, height) => {
+    active.send(await jpeg(width, height))
     await expect
       .poll(() => page.locator('#display').evaluate((c) => [c.width, c.height]))
       .toEqual([width, height])
@@ -132,8 +142,7 @@ async function fixture(page, { live = false, hevc = false, rtc = false } = {}) {
     if (!live || params.get('jpeg') !== '1') return ws.send('unavailable')
     streams.push(params.get('size'))
     active = ws
-    const height = size || 2400
-    await video(Math.round(height * 0.45), height)
+    ws.send(previews.get(size || 2400))
   })
   await page.addInitScript(() => {
     Object.defineProperty(document.documentElement || Element.prototype, 'requestFullscreen', {
