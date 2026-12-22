@@ -134,17 +134,112 @@ pub fn valid_fps(fps: u16) -> bool {
     matches!(fps, 15 | 30 | 60)
 }
 
+/// The wire id is part of the scrcpy protocol, not a user-supplied encoder name.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoCodec {
+    #[default]
+    H264,
+    H265,
+}
+impl VideoCodec {
+    fn name(self) -> &'static str {
+        match self {
+            Self::H264 => "h264",
+            Self::H265 => "h265",
+        }
+    }
+    fn wire_id(self) -> u32 {
+        u32::from_be_bytes(match self {
+            Self::H264 => *b"h264",
+            Self::H265 => *b"h265",
+        })
+    }
+}
+
+/// Requested limits. A zero bitrate selects the size/FPS-based preset.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VideoOptions {
+    pub size: u16,
+    pub fps: u16,
+    #[serde(default)]
+    pub codec: VideoCodec,
+    #[serde(default)]
+    pub mbps: u16,
+}
+
+/// Canonical encoder parameters double as the capture pool key. For example,
+/// 24 Mbps and automatic 1080x2400 at 60 FPS can share the same native stream.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct VideoConfig {
+    codec: VideoCodec,
+    size: u16,
+    fps: u16,
+    bitrate: u32,
+    jpeg: bool,
+}
+
+impl VideoOptions {
+    pub fn avc(size: u16, fps: u16) -> Self {
+        Self {
+            size,
+            fps,
+            codec: VideoCodec::H264,
+            mbps: 0,
+        }
+    }
+
+    pub fn resolve(self, jpeg: bool) -> Result<VideoConfig> {
+        ensure!(valid_size(self.size), "不支持的预览尺寸");
+        ensure!(valid_fps(self.fps), "不支持的帧率");
+        ensure!(self.mbps <= 48, "目标码率需为自动或 1 到 48 Mbps");
+        ensure!(
+            !jpeg || (self.codec == VideoCodec::H264 && self.mbps == 0),
+            "JPEG 兼容模式仅支持 H.264 自动码率"
+        );
+        let fps = if jpeg { self.fps.min(20) } else { self.fps };
+        let bitrate = if self.mbps != 0 {
+            u32::from(self.mbps) * 1_000_000
+        } else {
+            let base = match self.size {
+                0 => 16_000_000,
+                1920 => 12_000_000,
+                1600 => 9_000_000,
+                1080 => 6_000_000,
+                _ => 3_000_000,
+            };
+            if fps == 60 { base * 3 / 2 } else { base }
+        };
+        Ok(VideoConfig {
+            codec: self.codec,
+            size: self.size,
+            fps,
+            bitrate,
+            jpeg,
+        })
+    }
+}
+impl VideoConfig {
+    pub fn jpeg(self) -> bool {
+        self.jpeg
+    }
+
+    fn arguments(self) -> String {
+        // No frame reordering. Only the JPEG converter needs Baseline AVC.
+        let profile = if self.jpeg { "profile=1," } else { "" };
+        format!(
+            "video_codec={} max_size={} max_fps={} video_bit_rate={} video_codec_options={profile}max-bframes=0,latency=0",
+            self.codec.name(),
+            self.size,
+            self.fps,
+            self.bitrate
+        )
+    }
+}
+
 impl Session {
-    async fn open(
-        adb: &Adb,
-        serial: &str,
-        video: bool,
-        max_size: u16,
-        max_fps: u16,
-        compatible: bool,
-    ) -> Result<Self> {
-        ensure!(valid_size(max_size), "不支持的预览尺寸");
-        ensure!(valid_fps(max_fps), "不支持的帧率");
+    async fn open(adb: &Adb, serial: &str, config: Option<VideoConfig>) -> Result<Self> {
         let scid = format!("{:08x}", Uuid::new_v4().as_fields().0 & 0x7fff_ffff);
         let remote = format!("/data/local/tmp/aaphone-{scid}.jar");
         let socket_name = format!("scrcpy_{scid}");
@@ -157,26 +252,10 @@ impl Session {
         adb.push_server(serial, jar.path(), &remote).await?;
         drop(jar);
         // All shell arguments here are generated constants, including the unique hex filename.
-        // Android encodes on the phone. Avoid a reorder buffer for interactive
-        // streams, including browsers using a native low-latency MP4 player.
-        let fps = if compatible { max_fps.min(20) } else { max_fps };
-        let codec_options = if compatible {
-            " video_codec_options=profile=1,max-bframes=0,latency=0"
-        } else if video {
-            " video_codec_options=max-bframes=0,latency=0"
-        } else {
-            ""
-        };
-        let bitrate = match max_size {
-            0 => 16_000_000,
-            1920 => 12_000_000,
-            1600 => 9_000_000,
-            1080 => 6_000_000,
-            _ => 3_000_000,
-        };
-        let bitrate = if fps == 60 { bitrate * 3 / 2 } else { bitrate };
+        let video = config.is_some();
+        let options = config.map(VideoConfig::arguments).unwrap_or_default();
         let shell = format!(
-            "trap 'rm -f {remote}' EXIT; CLASSPATH={remote} app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid} log_level=warn tunnel_forward=true audio=false video={video} video_codec=h264 max_size={max_size} max_fps={fps} video_bit_rate={bitrate} control=true send_device_meta=false power_on=false clipboard_autosync=false cleanup=false{codec_options}"
+            "trap 'rm -f {remote}' EXIT; CLASSPATH={remote} app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid} log_level=warn tunnel_forward=true audio=false video={video} {options} control=true send_device_meta=false power_on=false clipboard_autosync=false cleanup=false"
         );
         let mut process = adb.launch(serial, &["shell", &shell])?;
         let result = timeout(Duration::from_secs(12), async {
@@ -192,12 +271,13 @@ impl Session {
                 }
                 sleep(Duration::from_millis(65)).await;
             };
-            let (video_stream, control) = if video {
+            let (video_stream, control) = if let Some(config) = config {
                 let second = crate::transport::open(serial, &socket_name).await?;
                 let codec = first.read_u32().await?;
                 ensure!(
-                    codec == u32::from_be_bytes(*b"h264"),
-                    "设备不支持 H.264 预览 (codec {codec:#x})"
+                    codec == config.codec.wire_id(),
+                    "手机未能启动 {} 编码 (codec {codec:#x})",
+                    config.codec.name()
                 );
                 (Some(first), second)
             } else {
@@ -233,27 +313,27 @@ impl Video {
         max_size: u16,
         max_fps: u16,
     ) -> Result<(Self, Control)> {
-        Self::open_stream(adb, serial, max_size, max_fps, false).await
+        let config = VideoOptions::avc(max_size, max_fps).resolve(false)?;
+        Self::with_config(adb, serial, config).await
     }
 
-    /// Bound bandwidth and encoding work when the desktop must supply JPEG frames.
+    /// The desktop converter only accepts Baseline AVC.
     pub async fn compatible(
         adb: &Adb,
         serial: &str,
         max_size: u16,
         max_fps: u16,
     ) -> Result<(Self, Control)> {
-        Self::open_stream(adb, serial, max_size, max_fps, true).await
+        let config = VideoOptions::avc(max_size, max_fps).resolve(true)?;
+        Self::with_config(adb, serial, config).await
     }
 
-    async fn open_stream(
+    pub async fn with_config(
         adb: &Adb,
         serial: &str,
-        max_size: u16,
-        max_fps: u16,
-        compatible: bool,
+        config: VideoConfig,
     ) -> Result<(Self, Control)> {
-        let mut session = Session::open(adb, serial, true, max_size, max_fps, compatible).await?;
+        let mut session = Session::open(adb, serial, Some(config)).await?;
         session.control.warmup();
         Ok((
             Self {
@@ -531,13 +611,85 @@ impl Control {
 
 /// The single-shot MCP path also works while the desktop is closed.
 pub async fn paste(adb: &Adb, serial: &str, value: &str) -> Result<()> {
-    let mut session = Session::open(adb, serial, false, 720, 30, false).await?;
+    let mut session = Session::open(adb, serial, None).await?;
     session.control.paste(value).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn encoder_presets_are_independent_of_manual_bitrate() {
+        let auto = VideoOptions {
+            size: 0,
+            fps: 60,
+            codec: VideoCodec::H264,
+            mbps: 0,
+        };
+        let base = auto.resolve(false).unwrap();
+        assert_eq!(
+            base,
+            VideoOptions { mbps: 24, ..auto }.resolve(false).unwrap()
+        );
+        assert_eq!(base.bitrate, 24_000_000);
+        assert_eq!(base.codec.wire_id(), 0x68323634);
+        assert_eq!(VideoCodec::H265.wire_id(), 0x68323635);
+        for (size, mbps) in [(0, 16), (1920, 12), (1600, 9), (1080, 6), (720, 3)] {
+            for fps in [15, 30, 60] {
+                let options = VideoOptions { size, fps, ..auto };
+                let avc = options.resolve(false).unwrap();
+                assert_eq!(
+                    avc.bitrate,
+                    mbps * if fps == 60 { 1_500_000 } else { 1_000_000 }
+                );
+                let hevc = VideoOptions {
+                    codec: VideoCodec::H265,
+                    ..options
+                }
+                .resolve(false)
+                .unwrap();
+                assert_ne!(avc, hevc);
+                assert!(hevc.arguments().starts_with("video_codec=h265 "));
+                let fixed = VideoOptions {
+                    mbps: 8,
+                    codec: VideoCodec::H265,
+                    ..options
+                }
+                .resolve(false)
+                .unwrap();
+                assert_eq!(fixed.bitrate, 8_000_000);
+                assert_ne!(hevc, fixed);
+                assert_eq!(
+                    fixed.arguments(),
+                    format!(
+                        "video_codec=h265 max_size={size} max_fps={fps} video_bit_rate=8000000 video_codec_options=max-bframes=0,latency=0"
+                    )
+                );
+            }
+        }
+        let jpeg = auto.resolve(true).unwrap();
+        assert!(jpeg.arguments().contains("profile=1,"));
+        assert_eq!(jpeg.fps, 20);
+        assert_ne!(jpeg, base);
+        assert_eq!(
+            jpeg,
+            VideoOptions { fps: 30, ..auto }.resolve(true).unwrap()
+        );
+        assert!(
+            VideoOptions {
+                codec: VideoCodec::H265,
+                ..auto
+            }
+            .resolve(true)
+            .is_err()
+        );
+        assert!(VideoOptions { mbps: 8, ..auto }.resolve(true).is_err());
+        assert!(VideoOptions { mbps: 48, ..auto }.resolve(false).is_ok());
+        assert!(VideoOptions { mbps: 49, ..auto }.resolve(false).is_err());
+        assert!(VideoOptions { size: 1, ..auto }.resolve(false).is_err());
+        assert!(VideoOptions { fps: 90, ..auto }.resolve(false).is_err());
+    }
+
     #[test]
     fn native_video_and_sizes_are_bounded() {
         for fps in [15, 30, 60] {

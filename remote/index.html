@@ -77,7 +77,7 @@
         <span id="dimensions"></span>
         <span id="fps" title="实际显示帧率，画面静止时会降低">— FPS</span>
         <div class="actions">
-          <select id="quality" aria-label="投屏画质" title="投屏画质">
+          <select id="quality" aria-label="投屏分辨率" title="投屏分辨率">
             <option value="0" selected>原画</option>
             <option value="1920">1920</option>
             <option value="1600">1600</option>
@@ -118,6 +118,7 @@
           <div class="loader" id="loader"></div>
           <span id="hint">正在连接手机…</span>
           <div id="recovery" hidden>
+            <button id="use-avc" hidden>切回 H.264</button>
             <button id="try-again">重试</button><button id="open-settings">打开设置</button>
           </div>
         </div>
@@ -134,9 +135,12 @@
         <label for="stream-mode">传输模式</label>
         <select id="stream-mode" autocomplete="off">
           <option value="direct" selected>H.264 直传</option>
+          <option value="h265">H.265 直传</option>
           <option value="jpeg">JPEG 兼容模式</option>
           <option value="still">截图模式</option>
         </select>
+        <label for="bitrate">目标码率</label>
+        <select id="bitrate" autocomplete="off"></select>
         <label for="fps-limit">帧率上限</label>
         <select id="fps-limit">
           <option value="60" selected>60 FPS</option>
@@ -144,6 +148,7 @@
           <option value="15">15 FPS</option>
         </select>
       </div>
+      <p class="small" id="stream-details" hidden></p>
       <p class="small" id="mode-info"></p>
       <div class="preferences">
         <label for="rotation">手机方向</label>

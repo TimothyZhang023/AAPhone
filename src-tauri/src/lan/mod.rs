@@ -366,9 +366,10 @@ mod tests {
         // Exercise a second, concurrent viewer without requiring a visible desktop.
         let _desktop = if std::env::var_os("AAPHONE_WEB_SHARE").is_some() {
             let app = &inner.active.as_ref().unwrap().service;
+            let config = aaphone_core::mirror::VideoOptions::avc(0, 60).resolve(false)?;
             let (mut feed, control) = app
                 .pool
-                .subscribe(&app.host.adb, &app.serial, 0, 60, false)
+                .subscribe(&app.host.adb, &app.serial, config)
                 .await?;
             feed.next_packet().await?;
             Some(tokio::spawn(async move {

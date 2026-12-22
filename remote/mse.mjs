@@ -1,4 +1,4 @@
-// Minimal ISO BMFF writer for the single AVC track emitted by scrcpy.
+// Minimal ISO BMFF writer for the single AVC or HEVC track emitted by scrcpy.
 // The phone encoder is configured with no B-frames. Samples arrive in decode
 // order and DTS equals PTS. Never decode pixels or run another encoder here.
 const raw = (...bytes) => Uint8Array.of(...bytes)
@@ -37,36 +37,130 @@ function units(bytes) {
     i++
   }
   if (start >= 0 && start < bytes.length) parts.push(bytes.subarray(start))
-  if (!parts.length) throw Error('缺少 H.264 数据')
+  if (!parts.length) throw Error('缺少视频数据')
   return parts
 }
 
-export function configuration(bytes) {
+// Remove emulation prevention only for reading the SPS. Send the original
+// escaped VPS/SPS/PPS to the platform decoder, byte for byte.
+function hevcConfiguration(parts) {
+  const sets = [32, 33, 34].map((type) => parts.filter((n) => nalType(n) === type))
+  if (
+    sets.some(
+      (group) =>
+        !group.length ||
+        group.length > 64 ||
+        group.some((n) => n.length < 3 || n.length > 65535 || !(n[1] & 7) || n[0] & 128),
+    )
+  )
+    throw Error('缺少有效的 H.265 VPS、SPS 或 PPS')
+  const sps = sets[1][0]
+  const rbsp = zeros(sps.length - 2)
+  let length = 0
+  for (let i = 2; i < sps.length; i++) {
+    if (i >= 4 && sps[i] === 3 && sps[i - 1] === 0 && sps[i - 2] === 0) continue
+    rbsp[length++] = sps[i]
+  }
+  const layers = (rbsp[0] >> 1) & 7
+  if (length < 14 || layers > 6) throw Error('H.265 SPS 无效')
+  // general_profile_space through general_level_idc form a contiguous
+  // 12-byte block. Only the codec string reverses the compatibility bits.
+  const profile = rbsp.subarray(1, 13)
+  const id = ['', 'A', 'B', 'C'][profile[0] >> 6] + (profile[0] & 31)
+  let compatibility = 0
+  for (let i = 0; i < 32; i++)
+    compatibility = compatibility * 2 + ((profile[4 - (i >> 3)] >> (i & 7)) & 1)
+  const hex = (n) => n.toString(16).toUpperCase()
+  const constraints = Array.from(profile.subarray(5, 11))
+  while (constraints.at(-1) === 0) constraints.pop()
+  const codec = [
+    'hvc1',
+    id,
+    hex(compatibility),
+    (profile[0] & 32 ? 'H' : 'L') + profile[11],
+    ...constraints.map((b) => hex(b).padStart(2, '0')),
+  ].join('.')
+
+  // Skip optional sub-layer profiles before the Exp-Golomb-coded SPS fields.
+  let pos = 13 * 8
+  function read(n) {
+    if (pos + n > length * 8) throw Error('H.265 SPS 已截断')
+    let value = 0
+    for (let i = 0; i < n; i++, pos++) value = value * 2 + ((rbsp[pos >> 3] >> (7 - (pos & 7))) & 1)
+    return value
+  }
+  function ue() {
+    let n = 0
+    while (!read(1)) if (++n > 30) throw Error('H.265 SPS 参数无效')
+    return 2 ** n - 1 + read(n)
+  }
+  if (layers) {
+    const flags = read(16)
+    for (let i = 0; i < layers; i++) {
+      if (flags & (0x8000 >> (2 * i))) pos += 88
+      if (flags & (0x4000 >> (2 * i))) pos += 8
+    }
+  }
+  ue() // sps_seq_parameter_set_id
+  const chroma = ue()
+  if (chroma === 3) read(1)
+  const width = ue(),
+    height = ue()
+  if (read(1)) for (let i = 0; i < 4; i++) ue() // conformance_window
+  const lumaDepth = ue(),
+    chromaDepth = ue()
+  if (
+    !width ||
+    !height ||
+    width > 8192 ||
+    height > 8192 ||
+    chroma > 3 ||
+    lumaDepth > 7 ||
+    chromaDepth > 7
+  )
+    throw Error('H.265 SPS 参数超出范围')
+  const temporal = ((layers + 1) << 3) | ((rbsp[0] & 1) << 2)
+  return { type: 'hvc1', codec, profile, sets, chroma, lumaDepth, chromaDepth, temporal }
+}
+const nalType = (n) => (n[0] >> 1) & 63
+
+export function configuration(bytes, format = 'h264') {
   const parts = units(bytes)
+  if (format === 'h265') return hevcConfiguration(parts)
+  if (format !== 'h264') throw Error('不支持的视频编码')
   const sps = parts.find((n) => (n[0] & 31) === 7)
   const pps = parts.find((n) => (n[0] & 31) === 8)
   if (!sps || sps.length < 4 || !pps || sps.length > 65535 || pps.length > 65535)
     throw Error('缺少 H.264 参数')
   const profile = sps.subarray(1, 4)
   const codec = 'avc1.' + Array.from(profile, (b) => b.toString(16).padStart(2, '0')).join('')
-  return { codec, sps, pps, profile }
+  return { type: 'avc1', codec, sps, pps, profile }
 }
 
-export function initialization({ sps, pps, profile }, width, height) {
+function decoderRecord({ type, sps, pps, profile, sets, chroma, lumaDepth, chromaDepth, temporal }) {
+  if (type === 'hvc1') {
+    // hvc1 stores complete parameter sets out of band, with 4-byte NAL lengths.
+    const arrays = sets.map((group, i) =>
+      concat(raw(0x80 | (32 + i)), u16(group.length), ...group.flatMap((n) => [u16(n.length), n])),
+    )
+    return box(
+      'hvcC',
+      raw(1),
+      profile,
+      u16(0xf000),
+      raw(0xfc, 0xfc | chroma, 0xf8 | lumaDepth, 0xf8 | chromaDepth),
+      u16(0),
+      raw(temporal | 3, arrays.length),
+      ...arrays,
+    )
+  }
+  return box('avcC', raw(1), profile, raw(255, 225), u16(sps.length), sps, raw(1), u16(pps.length), pps)
+}
+
+export function initialization(config, width, height) {
   if (!(width > 0 && width <= 8192 && height > 0 && height <= 8192)) throw Error('缺少画面尺寸')
-  const avcC = box(
-    'avcC',
-    raw(1),
-    profile,
-    raw(255, 225),
-    u16(sps.length),
-    sps,
-    raw(1),
-    u16(pps.length),
-    pps,
-  )
-  const avc1 = box(
-    'avc1',
+  const sampleEntry = box(
+    config.type,
     zeros(6),
     u16(1),
     zeros(16),
@@ -79,11 +173,11 @@ export function initialization({ sps, pps, profile }, width, height) {
     zeros(32),
     u16(24),
     u16(65535),
-    avcC,
+    decoderRecord(config),
   )
   const stbl = box(
     'stbl',
-    full('stsd', 0, u32(1), avc1),
+    full('stsd', 0, u32(1), sampleEntry),
     full('stts', 0, u32(0)),
     full('stsc', 0, u32(0)),
     full('stsz', 0, zeros(8)),
@@ -110,13 +204,17 @@ export function initialization({ sps, pps, profile }, width, height) {
   )
   const mvex = box('mvex', full('trex', 0, u32(1), u32(1), zeros(12)))
   return concat(
-    box('ftyp', text('iso6'), u32(1), text('iso6isomavc1mp41')),
+    box('ftyp', text('iso6'), u32(1), text('iso6isom' + config.type + 'mp41')),
     box('moov', mvhd, trak, mvex),
   )
 }
 
-export function fragment(bytes, key, sequence, dts, duration) {
-  const parts = units(bytes)
+export function fragment(bytes, key, sequence, dts, duration, type = 'avc1') {
+  let parts = units(bytes)
+  if (type === 'hvc1') {
+    parts = parts.filter((n) => nalType(n) < 32 || nalType(n) > 34)
+    if (!parts.length || parts.some((n) => n.length < 2)) throw Error('缺少 H.265 图像')
+  }
   const size = parts.reduce((n, part) => n + 4 + part.length, 0)
   const trun = full(
     'trun',
@@ -151,10 +249,11 @@ export function fragment(bytes, key, sequence, dts, duration) {
 
 export const mediaSource = () => window.MediaSource || window.ManagedMediaSource
 
-export function playAvc(video, config, width, height, fps, present, fail) {
+export function playVideo(video, config, width, height, fps, present, fail) {
   const Source = mediaSource()
+  const name = config.type === 'hvc1' ? 'H.265' : 'H.264'
   const mime = 'video/mp4; codecs="' + config.codec + '"'
-  if (!Source?.isTypeSupported(mime)) throw Error('浏览器无法直接播放这路 H.264')
+  if (!Source?.isTypeSupported(mime)) throw Error('浏览器无法直接播放这路 ' + name)
   const source = new Source()
   const queue = [initialization(config, width, height)]
   let buffer,
@@ -166,7 +265,7 @@ export function playAvc(video, config, width, height, fps, present, fail) {
   let pruneAt = 12
   const url = URL.createObjectURL(source)
   const error = () => {
-    if (!closed) fail('浏览器无法播放这路 H.264')
+    if (!closed) fail('浏览器无法播放这路 ' + name)
   }
   function append() {
     if (closed || !buffer || buffer.updating) return
@@ -238,7 +337,7 @@ export function playAvc(video, config, width, height, fps, present, fail) {
       const elapsed = timestamp - last
       const duration = elapsed > 0 && elapsed < 100000 ? elapsed : Math.round(timeScale / fps)
       last = timestamp
-      queue.push(fragment(bytes, key, ++sequence, dts, duration))
+      queue.push(fragment(bytes, key, ++sequence, dts, duration, config.type))
       dts += duration
       append()
     },

@@ -3,7 +3,7 @@ use aaphone_core::{
     Host,
     adb::resolve,
     android::{Action, Info, Node},
-    mirror::StreamInput,
+    mirror::{StreamInput, VideoOptions},
     rotation::{Change, Rotation},
     store::{Page, Query, now},
 };
@@ -244,16 +244,16 @@ pub async fn mirror_start(
     mirror: State<'_, MirrorSlot>,
     serial: String,
     id: u32,
-    max_size: u16,
-    max_fps: u16,
+    options: VideoOptions,
     frames: Channel<Response>,
 ) -> Reply<()> {
+    let config = options.resolve(false).map_err(message)?;
     let mut slot = mirror.0.lock().await;
     slot.take();
     let serial = host.target(Some(&serial)).await.map_err(message)?;
     let (mut video, control) = mirror
         .1
-        .subscribe(&host.adb, &serial, max_size, max_fps, false)
+        .subscribe(&host.adb, &serial, config)
         .await
         .map_err(message)?;
     let task = tokio::spawn(async move {
@@ -320,15 +320,10 @@ mod tests {
         };
         anyhow::ensure!(host.target(None).await? == serial, "请只连接指定的实体手机");
         let mirror = MirrorSlot::default();
-        let (mut video, control) = mirror
-            .1
-            .subscribe(&host.adb, &serial, 720, 30, false)
-            .await?;
+        let config = VideoOptions::avc(720, 30).resolve(false)?;
+        let (mut video, control) = mirror.1.subscribe(&host.adb, &serial, config).await?;
         tokio::time::timeout(Duration::from_secs(10), video.next_packet()).await??;
-        let (mut remote, _remote_control) = mirror
-            .1
-            .subscribe(&host.adb, &serial, 720, 30, false)
-            .await?;
+        let (mut remote, _remote_control) = mirror.1.subscribe(&host.adb, &serial, config).await?;
         assert!(video.shares_with(&remote));
         tokio::time::timeout(Duration::from_secs(8), async {
             let mut flags = 0;

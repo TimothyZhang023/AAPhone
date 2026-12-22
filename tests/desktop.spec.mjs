@@ -124,9 +124,10 @@ async function open(page, serials = ['A']) {
             }
           }
           case 'mirror_start':
-            state.fps = params.maxFps
+            state.encoding = params.options
+            state.fps = params.options.fps
             state.streams++
-            state.size = params.maxSize
+            state.size = params.options.size
             if (window.disconnectPreview) {
               params.frames.onmessage(new ArrayBuffer(0))
               return
@@ -286,6 +287,31 @@ test('desktop keeps direct mode until the user explicitly selects screenshots', 
   await page.click('#display-settings')
   await page.selectOption('#stream-mode', 'direct')
   await expect(page.locator('#stream-label')).toHaveText('直传失败')
+})
+
+test('desktop changes codec, rate and resolution separately without enabling screenshots', async ({
+  page,
+}) => {
+  await open(page)
+  const encoding = () => page.evaluate(() => window.deviceTest.encoding)
+  const choose = async (selector, value) => {
+    await page.click('#display-settings')
+    await page.selectOption(selector, value)
+    await expect(page.locator('#stream-label')).toHaveText('直传失败')
+  }
+  await expect.poll(encoding).toEqual({ size: 0, fps: 60, codec: 'h264', mbps: 0 })
+  await choose('#stream-mode', 'h265')
+  await expect(page.locator('#veil')).toContainText('切回 H.264')
+  await choose('#bitrate', '8')
+  await choose('#fps-limit', '30')
+  await page.selectOption('#quality', '1080')
+  await expect.poll(encoding).toEqual({ size: 1080, fps: 30, codec: 'h265', mbps: 8 })
+  await page.click('#display-settings')
+  await expect(page.locator('#bitrate option').first()).toHaveText('自动 · 6 Mbps')
+  await expect(page.locator('#bitrate')).toHaveValue('8')
+  await page.selectOption('#stream-mode', 'direct')
+  await expect.poll(encoding).toEqual({ size: 1080, fps: 30, codec: 'h264', mbps: 8 })
+  expect(await page.evaluate(() => window.deviceTest.snapshots)).toBe(0)
 })
 
 test('a lost stream retries automatically and pause cancels further retries', async ({ page }) => {

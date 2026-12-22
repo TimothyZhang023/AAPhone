@@ -1,5 +1,5 @@
-import { frameRate, rotationPanel } from './display.mjs'
-import { configuration, mediaSource, playAvc } from './mse.mjs'
+import { bitrateMenu, frameRate, rotationPanel, streamSummary } from './display.mjs'
+import { configuration, mediaSource, playVideo } from './mse.mjs'
 import { bindPhoneInput } from './input.mjs'
 
 const $ = (id) => document.getElementById(id)
@@ -124,14 +124,26 @@ function present(w, h, mode, player = false) {
     canvas.width = w
     canvas.height = h
     $('dimensions').textContent = w + ' × ' + h
-    $('quality').title = '投屏画质 · ' + w + ' × ' + h
+    const details = $('stream-details')
+    if (mode === 'live') {
+      details.textContent = streamSummary(
+        codec(),
+        w,
+        h,
+        Number($('quality').value),
+        Number(fpsLimit.value),
+        Number(bitrate.value),
+      )
+      details.hidden = false
+      $('state').title = details.textContent + ' · ' + (player ? '原生播放器' : 'WebCodecs')
+    }
+    $('quality').title = '投屏分辨率 · ' + w + ' × ' + h
     fit()
   }
   if (canvas.hidden) {
     $('waiting').hidden = true
     canvas.hidden = false
     state({ live: '实时投屏', jpeg: '兼容投屏', still: '截图模式' }[mode], mode)
-    $('state').title = mode === 'live' ? (player ? 'H.264 · 原生播放器' : 'H.264 · WebCodecs') : ''
   }
   if (player) tint()
 }
@@ -148,7 +160,8 @@ function closeDecoder() {
 function reset(message) {
   input.reset()
   $('dimensions').textContent = ''
-  $('quality').title = '投屏画质'
+  $('stream-details').hidden = true
+  $('quality').title = '投屏分辨率'
   generation++
   clearTimeout(streamTimer)
   clearInterval(heartbeat)
@@ -280,17 +293,27 @@ function unavailable(reason) {
   reset(reason)
   state('投屏暂停', 'error')
   $('loader').hidden = true
+  $('use-avc').hidden = mode.value !== 'h265'
   $('recovery').hidden = false
 }
 
 const mode = $('stream-mode')
 const fpsLimit = $('fps-limit')
+const bitrate = $('bitrate')
+const codec = () => (mode.value === 'h265' ? 'h265' : 'h264')
+const codecName = () => (codec() === 'h265' ? 'H.265' : 'H.264')
 // Start every visit in direct mode, even if the browser restored form fields.
 mode.value = 'direct'
 function describeMode() {
   $('quality').disabled = fpsLimit.disabled = mode.value === 'still'
+  bitrate.disabled = mode.value === 'jpeg' || mode.value === 'still'
+  bitrate.hidden = bitrate.disabled
+  $('tools').querySelector('label[for="bitrate"]').hidden = bitrate.disabled
+  bitrateMenu(bitrate, Number($('quality').value), Number(fpsLimit.value), Number(bitrate.value))
   $('mode-info').textContent = {
-    direct: '手机编码，浏览器直接播放。原画保留手机分辨率，静止时帧率会降低。',
+    direct:
+      '原画保留手机分辨率。自动码率跟随分辨率和帧率，手动选择后会固定目标。静止时实际帧率和带宽会降低。',
+    h265: '手机硬件可能对齐画面尺寸。手动码率独立于分辨率和帧率。无法播放时可切回 H.264。',
     jpeg: '电脑逐帧转为 JPEG，最多 20 FPS。仅本次开启，会增加 CPU 和带宽占用。',
     still: '定时获取手机截图。仅本次开启，适合网络受限时使用。',
   }[mode.value]
@@ -310,7 +333,7 @@ async function start(usePlayer = false) {
     const jpeg = mode.value === 'jpeg'
     const player = usePlayer || typeof VideoDecoder !== 'function'
     if (!jpeg && player && !mediaSource())
-      return unavailable('此浏览器不支持 H.264 直传。可在设置里手动选择 JPEG 兼容模式。')
+      return unavailable('此浏览器不支持 ' + codecName() + ' 直传。请手动选择其他传输模式。')
     live(id, jpeg, player)
   } catch (e) {
     if (id !== generation) return
@@ -320,6 +343,9 @@ async function start(usePlayer = false) {
 }
 
 function live(id, jpeg, player) {
+  const format = codec()
+  const hevc = format === 'h265'
+  const name = codecName()
   let config,
     width,
     height,
@@ -362,18 +388,18 @@ function live(id, jpeg, player) {
   }
   function decoderFailed() {
     if (id !== generation) return
-    // Both paths consume the same H.264 stream. Never request JPEG or
+    // Both paths consume the same codec. Never request JPEG or
     // screenshots automatically, even on a codec error or network timeout.
     if (!player && mediaSource()) void start(true)
-    else fail('浏览器未能解码 H.264')
+    else fail('浏览器未能解码 ' + name)
   }
   function configure(bytes) {
-    const params = configuration(bytes)
+    const params = configuration(bytes, format)
     closeDecoder()
     config = bytes
     needKey = true
     if (player) {
-      decoder = playAvc(
+      decoder = playVideo(
         native,
         params,
         width,
@@ -400,7 +426,12 @@ function live(id, jpeg, player) {
       },
     })
     decoder = current
-    current.configure({ codec: params.codec, optimizeForLatency: true })
+    current.configure({
+      codec: params.codec,
+      codedWidth: width,
+      codedHeight: height,
+      optimizeForLatency: true,
+    })
   }
   function packet(data) {
     const header = new DataView(data)
@@ -445,6 +476,8 @@ function live(id, jpeg, player) {
   try {
     const params = new URLSearchParams({ size: $('quality').value, fps: fpsLimit.value })
     if (jpeg) params.set('jpeg', '1')
+    if (hevc) params.set('codec', format)
+    if (!jpeg && bitrate.value !== '0') params.set('mbps', bitrate.value)
     const socket = new WebSocket('wss://' + location.host + '/api/stream?' + params)
     ws = socket
     socket.binaryType = 'arraybuffer'
@@ -454,12 +487,12 @@ function live(id, jpeg, player) {
     streamTimer = setTimeout(() => fail('等待投屏超时'), 10000)
     socket.onclose = () => {
       if (id !== generation) return
-      if (canvas.hidden) fail('投屏连接失败')
+      if (canvas.hidden) fail(hevc ? '手机未能启动 H.265 投屏' : '投屏连接失败')
       else reconnect('正在重新连接投屏…')
     }
     socket.onmessage = ({ data }) => {
       if (id !== generation) return
-      if (data === 'unavailable') return fail('手机未能启动视频编码')
+      if (data === 'unavailable') return fail('手机未能启动 ' + name + ' 编码')
       if (!(data instanceof ArrayBuffer) || data.byteLength < 12) return fail('视频数据异常')
       if (jpeg) return void imagePacket(data)
       try {
@@ -500,7 +533,15 @@ const input = bindPhoneInput(canvas, {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && focus && !tools.open && !composer.open) exitFocus()
 })
-$('quality').onchange = () => void start()
+$('quality').onchange = () => {
+  describeMode()
+  void start()
+}
+$('use-avc').onclick = () => {
+  mode.value = 'direct'
+  describeMode()
+  void start()
+}
 for (const b of document.querySelectorAll('[data-key],[data-op]')) {
   b.onclick = () => {
     tools.close()
@@ -526,6 +567,7 @@ $('more').onclick = $('open-settings').onclick = () => {
 $('retry').onclick =
   $('try-again').onclick =
   mode.onchange =
+  bitrate.onchange =
   fpsLimit.onchange =
     () => {
       tools.close()

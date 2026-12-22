@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { hevcFixture } from './hevc-fixture.mjs'
 import { fileURLToPath } from 'node:url'
 
 const origin = 'https://remote.invalid:8843'
@@ -14,7 +15,7 @@ const assets = new Map([
 ])
 
 // Static page, mocked network boundary. Never connect to an ADB server, real LAN or phone here.
-async function fixture(page, { live = false } = {}) {
+async function fixture(page, { live = false, hevc = false } = {}) {
   const actions = []
   const events = []
   const streams = []
@@ -83,15 +84,34 @@ async function fixture(page, { live = false } = {}) {
   await page.routeWebSocket('wss://remote.invalid:8843/api/stream**', async (ws) => {
     const params = new URL(ws.url()).searchParams
     requests.streams.push(Object.fromEntries(params))
-    if (!live || params.get('jpeg') !== '1') return ws.send('unavailable')
-    const size = Number(params.get('size'))
-    streams.push(params.get('size'))
-    active = ws
     ws.onMessage((raw) => {
       if (raw === 'keepalive') return
       const event = JSON.parse(raw)
       if (event.op !== 'prepare') events.push(event)
     })
+    const size = Number(params.get('size'))
+    if (hevc && params.get('codec') === 'h265') {
+      const [width, height] = size === 1080 ? [480, 1072] : [1072, 2400]
+      const { csd, frame } = hevcFixture({ width, height })
+      const session = Buffer.alloc(12)
+      session[0] = 0x80
+      session.writeUInt32BE(width, 4)
+      session.writeUInt32BE(height, 8)
+      ws.send(session)
+      for (const [flag, nal] of [
+        [0x40, csd],
+        [0x20, frame],
+      ]) {
+        const header = Buffer.alloc(12)
+        header[0] = flag
+        header.writeUInt32BE(nal.length, 8)
+        ws.send(Buffer.concat([header, nal]))
+      }
+      return
+    }
+    if (!live || params.get('jpeg') !== '1') return ws.send('unavailable')
+    streams.push(params.get('size'))
+    active = ws
     const height = size || 2400
     await video(Math.round(height * 0.45), height)
   })
@@ -171,6 +191,117 @@ test('direct mode never selects a conversion or screenshot after a failure or re
   await expect(page.locator('#recovery')).toBeVisible()
   expect(requests.streams.at(-1).jpeg).toBeUndefined()
   expect(requests.screenshots).toBe(0)
+})
+
+test('HEVC uses the selected codec and bitrate and maps the entire aligned picture', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    // Substitute only the decode step. Feed the real packet parser, WebCodecs
+    // chunks and input mapper with a synthetic, hardware-aligned session.
+    window.VideoDecoder = class {
+      constructor({ output }) {
+        this.output = output
+      }
+      configure(config) {
+        this.config = config
+        window.lastConfig = config
+      }
+      decode(chunk) {
+        const payload = new Uint8Array(chunk.byteLength)
+        chunk.copyTo(payload)
+        window.keyData = Array.from(payload)
+        const c = document.createElement('canvas')
+        c.width = this.config.codedWidth
+        c.height = this.config.codedHeight
+        this.output(new VideoFrame(c, { timestamp: chunk.timestamp }))
+      }
+      close() {
+        this.state = 'closed'
+      }
+    }
+  })
+  const { login, requests, events } = await fixture(page, { hevc: true })
+  await login(false)
+  await expect(page.locator('#recovery')).toBeVisible()
+  const choose = async (selector, value) => {
+    await page.click('#more')
+    await page.selectOption(selector, value)
+    await expect(page.locator('#display')).toBeVisible()
+  }
+  await choose('#stream-mode', 'h265')
+  await expect(page.locator('#dimensions')).toHaveText('1072 × 2400')
+  const { csd, frame } = hevcFixture()
+  expect(await page.evaluate(() => window.lastConfig)).toMatchObject({
+    codec: 'hvc1.1.6.L153.B0',
+    codedWidth: 1072,
+    codedHeight: 2400,
+  })
+  expect(await page.evaluate(() => window.keyData)).toEqual([...csd, ...frame])
+  await page.click('#more')
+  await expect(page.locator('#bitrate option:checked')).toHaveText('自动 · 24 Mbps')
+  await expect(page.locator('#stream-details')).toContainText('1072 × 2400')
+  await page.selectOption('#bitrate', '8')
+  await expect(page.locator('#state')).toHaveAttribute('title', /目标 8 Mbps/)
+  await choose('#fps-limit', '30')
+  await page.click('#fullscreen')
+  for (const [size, w, h] of [
+    ['1080', 480, 1072],
+    ['0', 1072, 2400],
+  ]) {
+    await page.selectOption('#quality', size)
+    await expect(page.locator('#dimensions')).toHaveText(w + ' × ' + h)
+    expect(requests.streams.at(-1)).toEqual({ size, fps: '30', codec: 'h265', mbps: '8' })
+    const { rect } = await assertLayout(page)
+    for (const [px, py] of [
+      [0.01, 0.01],
+      [0.99, 0.01],
+      [0.01, 0.99],
+      [0.99, 0.99],
+    ]) {
+      const start = events.length
+      await page.mouse.click(rect.x + rect.width * px, rect.y + rect.height * py)
+      await expect.poll(() => events.length).toBe(start + 2)
+      expect(events[start]).toMatchObject({ action: 'down', width: w, height: h })
+      expect(Math.abs(events[start].x / w - px) * rect.width).toBeLessThan(1.5)
+      expect(Math.abs(events[start].y / h - py) * rect.height).toBeLessThan(1.5)
+    }
+  }
+  await choose('#bitrate', '0')
+  expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '30', codec: 'h265' })
+  expect(requests.screenshots).toBe(0)
+})
+
+test('unavailable HEVC offers explicit H.264 recovery and never selects JPEG', async ({ page }) => {
+  const { login, requests } = await fixture(page, { live: true })
+  await login(false)
+  await expect(page.locator('#recovery')).toBeVisible()
+  await expect(page.locator('#use-avc')).toBeHidden()
+  await page.click('#more')
+  await page.selectOption('#bitrate', '12')
+  await expect(page.locator('#recovery')).toBeVisible()
+  await page.click('#more')
+  await page.selectOption('#stream-mode', 'h265')
+  await expect(page.locator('#hint')).toContainText('H.265')
+  await expect(page.locator('#use-avc')).toBeVisible()
+  await page.click('#try-again')
+  await expect(page.locator('#use-avc')).toBeVisible()
+  expect(requests.streams.slice(-2)).toEqual(
+    Array(2).fill({ size: '0', fps: '60', codec: 'h265', mbps: '12' }),
+  )
+  expect(requests.screenshots).toBe(0)
+  await page.click('#use-avc')
+  await expect(page.locator('#recovery')).toBeVisible()
+  expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '60', mbps: '12' })
+  await page.click('#more')
+  await page.selectOption('#stream-mode', 'jpeg')
+  await expect(page.locator('#display')).toBeVisible()
+  expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '60', jpeg: '1' })
+  await page.click('#more')
+  await expect(page.locator('#bitrate')).toBeDisabled()
+  await page.selectOption('#stream-mode', 'h265')
+  await expect(page.locator('#use-avc')).toBeVisible()
+  expect(requests.streams.at(-1)).toMatchObject({ codec: 'h265', mbps: '12' })
 })
 
 test('without H.264 support login does not open a socket or request frames', async ({ page }) => {

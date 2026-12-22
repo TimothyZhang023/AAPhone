@@ -1,9 +1,9 @@
-//! Share one Android encoder for each serial/size/rate. Subscribers join at
+//! Share one Android encoder for each device and encoder configuration. Subscribers join at
 //! a fresh encoder configuration, never from a replay of earlier screens.
 use crate::lan::compat::Converter;
 use aaphone_core::{
     adb::Adb,
-    mirror::{Control, StreamInput, TouchAction, Video},
+    mirror::{Control, StreamInput, TouchAction, Video, VideoConfig},
 };
 use anyhow::{Context, Result};
 use axum::body::Bytes;
@@ -20,9 +20,7 @@ use uuid::Uuid;
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct Key {
     serial: String,
-    size: u16,
-    fps: u16,
-    jpeg: bool,
+    config: VideoConfig,
 }
 
 #[derive(Clone, Default)]
@@ -124,16 +122,12 @@ impl Pool {
         &self,
         adb: &Adb,
         serial: &str,
-        size: u16,
-        fps: u16,
-        jpeg: bool,
+        config: VideoConfig,
     ) -> Result<(Feed, Arc<Controller>)> {
-        anyhow::ensure!(aaphone_core::mirror::valid_fps(fps), "不支持的帧率");
+        let jpeg = config.jpeg();
         let key = Key {
             serial: serial.to_owned(),
-            size,
-            fps: if jpeg { fps.min(20) } else { fps },
-            jpeg,
+            config,
         };
         let mut sessions = self.0.lock().await;
         sessions.retain(|_, v| v.strong_count() > 0);
@@ -144,11 +138,7 @@ impl Pool {
             p.control.lock().await.channel.reset_video().await?;
             (p, frames)
         } else {
-            let (video, control) = if jpeg {
-                Video::compatible(adb, serial, size, fps).await?
-            } else {
-                Video::open(adb, serial, size, fps).await?
-            };
+            let (video, control) = Video::with_config(adb, serial, config).await?;
             let converter = jpeg.then(Converter::new).transpose()?;
             let (tx, frames) = broadcast::channel(if jpeg { 4 } else { 24 });
             let publisher = Arc::new(Publisher {

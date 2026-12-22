@@ -1,5 +1,8 @@
 use super::{Service, access::Grant, stream};
-use aaphone_core::android::Action;
+use aaphone_core::{
+    android::Action,
+    mirror::{VideoCodec, VideoConfig, VideoOptions},
+};
 use axum::{
     Extension, Json, Router,
     body::Body,
@@ -330,6 +333,23 @@ struct StreamOptions {
     size: u16,
     fps: Option<u16>,
     jpeg: Option<String>,
+    codec: VideoCodec,
+    mbps: u16,
+}
+impl StreamOptions {
+    fn resolve(self) -> Result<VideoConfig, Code> {
+        if !matches!(self.jpeg.as_deref(), None | Some("1")) {
+            return Err(Code::BAD_REQUEST);
+        }
+        VideoOptions {
+            size: self.size,
+            fps: self.fps.unwrap_or(60),
+            codec: self.codec,
+            mbps: self.mbps,
+        }
+        .resolve(self.jpeg.is_some())
+        .map_err(|_| Code::BAD_REQUEST)
+    }
 }
 
 async fn websocket(
@@ -338,13 +358,7 @@ async fn websocket(
     Query(options): Query<StreamOptions>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Code> {
-    let fps = options.fps.unwrap_or(60);
-    if !aaphone_core::mirror::valid_size(options.size)
-        || !aaphone_core::mirror::valid_fps(fps)
-        || !matches!(options.jpeg.as_deref(), None | Some("1"))
-    {
-        return Err(Code::BAD_REQUEST);
-    }
+    let config = options.resolve()?;
     // Two browsers may be watching while one replaces its socket to select
     // another quality. Let the closing connection release its slot first.
     let permit = timeout(
@@ -360,21 +374,44 @@ async fn websocket(
         .max_frame_size(2048)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            stream::session(
-                socket,
-                app,
-                grant,
-                options.jpeg.is_some(),
-                options.size,
-                fps,
-            )
-            .await;
+            stream::session(socket, app, grant, config).await;
         }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn validate_stream_query_before_allocating_a_video_slot() {
+        fn parse(query: &str) -> Result<VideoConfig, Code> {
+            let uri = format!("/api/stream?{query}").parse().unwrap();
+            Query::<StreamOptions>::try_from_uri(&uri)
+                .map_err(|_| Code::BAD_REQUEST)?
+                .0
+                .resolve()
+        }
+        assert_eq!(parse(""), parse("codec=h264&fps=60&size=0&mbps=24"));
+        assert!(parse("codec=h265&size=1920&fps=30&mbps=8").is_ok());
+        assert_ne!(parse("codec=h265"), parse("codec=h264"));
+        assert!(parse("size=1080&jpeg=1").unwrap().jpeg());
+        for bad in [
+            "codec=h263",
+            "codec=h265%20foo",
+            "codec=h265&jpeg=1",
+            "jpeg=1&mbps=2",
+            "codec=h264&codec=h265",
+            "mbps=-1",
+            "mbps=49",
+            "mbps=1.5",
+            "size=99",
+            "fps=20",
+            "extra=1",
+            "jpeg=0",
+        ] {
+            assert_eq!(parse(bad), Err(Code::BAD_REQUEST), "{bad}");
+        }
+    }
+
     #[test]
     fn reject_cross_origin_requests_and_unexpected_hosts() {
         let peer = Peer {

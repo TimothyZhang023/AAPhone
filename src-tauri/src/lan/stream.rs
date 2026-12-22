@@ -1,5 +1,5 @@
 use super::{Service, access::Grant};
-use aaphone_core::mirror::StreamInput;
+use aaphone_core::mirror::{StreamInput, VideoConfig};
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use std::{sync::Arc, time::Duration};
@@ -9,14 +9,9 @@ pub(super) async fn session(
     mut socket: WebSocket,
     app: Arc<Service>,
     grant: Grant,
-    jpeg: bool,
-    size: u16,
-    fps: u16,
+    config: VideoConfig,
 ) {
-    let session = app
-        .pool
-        .subscribe(&app.host.adb, &app.serial, size, fps, jpeg)
-        .await;
+    let session = app.pool.subscribe(&app.host.adb, &app.serial, config).await;
     let Ok((mut video, control)) = session else {
         let _ = socket.send(Message::Text("unavailable".into())).await;
         return;

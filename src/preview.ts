@@ -1,7 +1,13 @@
 import { Channel } from '@tauri-apps/api/core'
 import { ScrcpyVideoCodecId } from '@yume-chan/scrcpy'
 import { WebCodecsVideoDecoder } from '@yume-chan/scrcpy-decoder-webcodecs'
-import { frameRate, rotationPanel, type Rotation } from '../remote/display.mjs'
+import {
+  bitrateMenu,
+  frameRate,
+  rotationPanel,
+  streamSummary,
+  type Rotation,
+} from '../remote/display.mjs'
 import { bindPhoneInput } from '../remote/input.mjs'
 import { call, action } from './api'
 import {
@@ -39,6 +45,8 @@ export class Preview {
   private mode: Mode = 'offline'
   private rate = frameRate($('fps'))
   private maxFps = 60
+  private codec: 'h264' | 'h265' = 'h264'
+  private mbps = 0
   private still = false
   private decoder?: WebCodecsVideoDecoder
   private timer?: number
@@ -75,21 +83,34 @@ export class Preview {
     const active = show('投屏与方向设置')
     const mode = el('select', 'field')
     mode.id = 'stream-mode'
-    mode.append(new Option('H.264 直传', 'direct'), new Option('截图模式', 'still'))
-    mode.value = this.still ? 'still' : 'direct'
+    mode.append(
+      new Option('H.264 直传', 'direct'),
+      new Option('H.265 直传', 'h265'),
+      new Option('截图模式', 'still'),
+    )
+    mode.value = this.still ? 'still' : this.codec === 'h265' ? 'h265' : 'direct'
+    const bitrate = el('select', 'field')
+    bitrate.id = 'bitrate'
+    bitrateMenu(bitrate, Number(quality.value), this.maxFps, this.mbps)
+    bitrate.disabled = this.still
     const fps = el('select', 'field')
     fps.id = 'fps-limit'
     for (const n of [60, 30, 15]) fps.append(new Option(n + ' FPS', String(n)))
     fps.value = String(this.maxFps)
     fps.disabled = this.still
-    mode.onchange = fps.onchange = () => {
-      close()
-      if (this.serial !== serial) return
-      this.still = mode.value === 'still'
-      quality.disabled = this.still
-      this.maxFps = Number(fps.value)
-      if (this.mode !== 'paused') void this.start()
-    }
+    mode.onchange =
+      bitrate.onchange =
+      fps.onchange =
+        () => {
+          close()
+          if (this.serial !== serial) return
+          this.still = mode.value === 'still'
+          this.codec = mode.value === 'h265' ? 'h265' : 'h264'
+          this.mbps = Number(bitrate.value)
+          quality.disabled = this.still
+          this.maxFps = Number(fps.value)
+          if (this.mode !== 'paused') void this.start()
+        }
     const select = el('select', 'field')
     select.id = 'rotation'
     const { control: force, holder } = check('覆盖应用指定的方向')
@@ -99,18 +120,25 @@ export class Preview {
     const status = note('正在读取手机方向…')
     status.id = 'rotation-status'
     status.setAttribute('role', 'status')
+    const details = note('')
+    details.id = 'stream-details'
     body.append(
       field('传输模式', mode),
+      field('目标码率', bitrate),
       field('帧率上限', fps),
+      details,
       note(
         this.still
           ? '截图模式每秒更新约一次，仅本次开启。'
-          : '直传使用手机编码的 H.264。画面静止时，实际显示帧率会降低。',
+          : this.codec === 'h265'
+            ? '手机硬件可能对齐画面尺寸。手动码率不随分辨率和帧率改变。'
+            : '自动码率跟随分辨率和帧率，手动选择后会固定目标。',
       ),
       field('手机方向', select),
       holder,
       status,
     )
+    this.updateDetails()
     foot.append(button('关闭', close), apply)
     const refresh = rotationPanel({ select, force, apply, status }, (change) => {
       if (!active() || this.serial !== serial) throw new Error('手机已切换')
@@ -151,6 +179,7 @@ export class Preview {
     this.stop()
     this.serial = serial
     this.still = false
+    this.codec = 'h264'
     quality.disabled = false
     frame.hidden = !serial
     $('offline').hidden = !!serial
@@ -181,6 +210,7 @@ export class Preview {
 
   private indicate(mode: Mode, message: string) {
     this.mode = mode
+    this.updateDetails()
     const live = this.ready
     viewport.classList.toggle('ready', live)
     $('stream-state').classList.toggle('online', live)
@@ -201,7 +231,35 @@ export class Preview {
         el('span', '', message),
       )
       if (mode === 'error')
-        veil.append(el('span', 'stream-help', '请重试，或在投屏设置中手动选择截图模式。'))
+        veil.append(
+          el(
+            'span',
+            'stream-help',
+            this.codec === 'h265'
+              ? '请检查手机和电脑是否支持 H.265，或在投屏设置中切回 H.264。'
+              : '请重试，或在投屏设置中手动选择截图模式。',
+          ),
+        )
+    }
+  }
+
+  private updateDetails() {
+    const details = body.querySelector<HTMLElement>('#stream-details')
+    const summary =
+      this.mode === 'live'
+        ? streamSummary(
+            this.codec,
+            canvas.width,
+            canvas.height,
+            Number(quality.value),
+            this.maxFps,
+            this.mbps,
+          )
+        : ''
+    if (summary) streamLabel.title = 'scrcpy · ' + summary
+    if (details) {
+      details.hidden = !summary
+      details.textContent = summary
     }
   }
 
@@ -212,6 +270,7 @@ export class Preview {
     this.lastSize = [width, height]
     canvas.width = width
     canvas.height = height
+    this.updateDetails()
     this.fit()
   }
 
@@ -244,7 +303,7 @@ export class Preview {
       this.stop()
       const reason = e instanceof Error ? e.message : String(e)
       streamLabel.title = reason
-      // An interrupted stream may retry H.264 only. Screenshots always
+      // Reconnect using the chosen codec only. Screenshots always
       // require an explicit choice in display settings.
       const index = liveSince && performance.now() - liveSince > 30000 ? 0 : attempt
       if (retry && index < reconnectDelays.length) {
@@ -259,8 +318,15 @@ export class Preview {
     }
     try {
       if (!WebCodecsVideoDecoder.isSupported) throw new Error('当前 WebView 不支持 WebCodecs')
+      const hevc = this.codec === 'h265'
+      const options = {
+        codec: this.codec,
+        mbps: this.mbps,
+        size: Number(quality.value),
+        fps: this.maxFps,
+      }
       const decoder = new WebCodecsVideoDecoder({
-        codec: ScrcpyVideoCodecId.H264,
+        codec: hevc ? ScrcpyVideoCodecId.H265 : ScrcpyVideoCodecId.H264,
         renderer: {
           setSize: (w, h) => {
             if (this.id === id) this.size(w, h)
@@ -272,7 +338,6 @@ export class Preview {
             if (this.mode !== 'live') {
               liveSince = performance.now()
               this.indicate('live', '实时投屏')
-              streamLabel.title = 'scrcpy · H.264 · ' + canvas.width + ' × ' + canvas.height
             }
           },
         },
@@ -307,8 +372,7 @@ export class Preview {
       await call('mirror_start', {
         serial,
         id,
-        maxSize: Number(quality.value),
-        maxFps: this.maxFps,
+        options,
         frames,
       })
       if (this.id !== id) {

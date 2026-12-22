@@ -1,3 +1,13 @@
+export function targetMbps(size: number, fps: number, mbps?: number): number
+export function streamSummary(
+  codec: 'h264' | 'h265',
+  width: number,
+  height: number,
+  size: number,
+  fps: number,
+  mbps: number,
+): string
+export function bitrateMenu(select: HTMLSelectElement, size: number, fps: number, mbps: number): void
 export function frameRate(label: HTMLElement): { reset(): void; tick(): void }
 export type RotationMode =
   'auto' | 'lock' | 'portrait' | 'landscape' | 'reverse_landscape' | 'reverse_portrait'

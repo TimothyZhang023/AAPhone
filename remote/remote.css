@@ -620,8 +620,14 @@ dialog > button {
   text-align: center;
   font-size: 12px;
 }
+#recovery {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 0;
+}
 #recovery button {
-  padding: 0 18px;
+  padding: 0 14px;
   background: #253337;
   color: var(--green);
   margin: 0 4px;
@@ -673,6 +679,11 @@ dialog > button {
 .force button {
   color: var(--green);
   padding: 0 10px;
+}
+#stream-details {
+  margin: 12px 0 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--green);
 }
 #mode-info {
   margin: 10px 0 14px;

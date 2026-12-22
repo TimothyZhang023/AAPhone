@@ -1,4 +1,6 @@
 import test from 'node:test'
+import { hevcFixture } from './hevc-fixture.mjs'
+import { targetMbps, streamSummary } from '../remote/display.mjs'
 import assert from 'node:assert/strict'
 import { configuration, initialization, fragment } from '../remote/mse.mjs'
 
@@ -61,4 +63,72 @@ test('AVC fragments keep encoded bytes and track timing beyond a 32-bit timestam
     assert.equal(!!(trun.readUInt32BE(20) & 0x10000), !key)
     assert.deepEqual([...mdat], [0, 0, 0, 6, 6, 5, 0, 0, 3, 1, 0, 0, 0, 3, 0x65, 0x21, 0xab])
   }
+})
+
+test('HEVC SPS, Main10 and temporal layers produce complete hvc1 sample entries', () => {
+  for (const main10 of [false, true]) {
+    const { csd, vps, sps, pps, profile } = hevcFixture({ main10 })
+    const c = configuration(csd, 'h265')
+    assert.equal(c.codec, main10 ? 'hvc1.2.6.H153.B0' : 'hvc1.1.6.L153.B0')
+    const { ftyp, moov } = children(initialization(c, 1072, 2400))
+    assert(ftyp.includes('hvc1'))
+    const { mdia } = children(children(moov).trak)
+    const { stbl } = children(children(mdia).minf)
+    const { hvc1 } = children(children(stbl).stsd, 8)
+    assert.equal(hvc1.readUInt16BE(24), 1072)
+    assert.equal(hvc1.readUInt16BE(26), 2400)
+    const { hvcC } = children(hvc1, 78)
+    const depth = main10 ? 0xfa : 0xf8
+    assert.deepEqual(
+      [...hvcC],
+      [
+        1,
+        ...profile,
+        0xf0,
+        0,
+        0xfc,
+        0xfd,
+        depth,
+        depth,
+        0,
+        0,
+        main10 ? 23 : 15,
+        3,
+        ...[vps, sps, pps].flatMap((n, i) => [0xa0 + i, 0, 1, 0, n.length, ...n]),
+      ],
+    )
+  }
+})
+
+test('hvc1 fragments carry encoded samples unchanged without duplicate parameter sets', () => {
+  const { csd, frame } = hevcFixture()
+  const { mdat } = children(fragment(Uint8Array.of(...csd, ...frame), true, 1, 0, 16667, 'hvc1'))
+  assert.deepEqual([...mdat], [0, 0, 0, 3, 0x26, 1, 0x80])
+  assert.throws(() => fragment(csd, true, 1, 0, 16667, 'hvc1'))
+  for (const invalid of [
+    csd.slice(8),
+    csd.slice(0, -7),
+    params,
+    hevcFixture({ width: 0 }).csd,
+    hevcFixture({ height: 8193 }).csd,
+  ]) {
+    assert.throws(() => configuration(invalid, 'h265'))
+  }
+  assert.throws(() => configuration(csd, 'h264'))
+  assert.throws(() => configuration(params, 'vp9'))
+})
+test('manual bandwidth targets stay fixed across size and FPS changes', () => {
+  for (const [size, base] of [
+    [0, 16],
+    [1920, 12],
+    [1600, 9],
+    [1080, 6],
+    [720, 3],
+  ]) {
+    for (const fps of [15, 30, 60]) {
+      assert.equal(targetMbps(size, fps), base * (fps === 60 ? 1.5 : 1))
+      assert.equal(targetMbps(size, fps, 8), 8)
+    }
+  }
+  assert.equal(streamSummary('h265', 1072, 2400, 0, 60, 8), 'H.265 · 1072 × 2400 · 目标 8 Mbps')
 })

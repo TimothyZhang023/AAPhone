@@ -57,7 +57,9 @@ node scripts/check-phone.mjs --input --background
 $phone = './plugins/aaphone/skills/android-phone/scripts/phone.mjs'
 $env:AAPHONE_PHONE_SERIAL = (node $phone android_devices | ConvertFrom-Json).active
 if (!$env:AAPHONE_PHONE_SERIAL) { throw '请先在桌面端选择手机' }
-cargo test --locked -p aaphone-core --test device -- --ignored
+cargo test --locked -p aaphone-core --test device scrcpy_stream -- --ignored
+# 另在支持 H.265 的设备上检查 VPS、SPS、PPS 和关键帧
+cargo test --locked -p aaphone-core --test device scrcpy_hevc -- --ignored
 # 仅连接指定的这一台手机，用临时配置检查固定手机和恢复自动选择时的投屏
 cargo test --locked -p aaphone selection_preserves_same_phone_stream -- --ignored
 ```
@@ -80,7 +82,7 @@ $env:AAPHONE_WEB_INPUT = '1'
 cargo test --locked -p aaphone browser_phone_round_trip -- --ignored --nocapture
 ```
 
-测试使用独立临时配置和一次性密码，通过管道把凭据交给浏览器测试进程。Rust 监听选定的局域网，测试结束即关闭。脚本核对证书、未登录拒绝、跨源拒绝、密码、临时及持久 Cookie、方向查询和视频像素，分别通过桌面鼠标和移动触摸控制真实手机。校验原画尺寸和底部三键位置，全屏进入后台设置，返回主页，切换 720 和原画，再用截图模式发一条 AAPhone 测试通知。键盘测试会在 AAPhone 的临时输入框中输入、退格、移动光标和删除，然后取消，复查范围未变。仅在内存中检查像素。可在执行前指定 `$env:AAPHONE_WEB_SHARE="1"` 并发订阅桌面原画流，验证浏览器加入和切换画质。使用 `$env:AAPHONE_WEB_PLAYER="1"` 可在 Edge 禁用 WebCodecs 以单独验证分片 MP4 路径。WebKit 缺少 H.264 支持时，测试会先确认未自动转换，再手动选择 JPEG。WebKit 测试覆盖移动布局和触摸，真实 iOS/macOS 的证书提示和原生全屏行为仍需实机核对。
+测试使用独立临时配置和一次性密码，通过管道把凭据交给浏览器测试进程。Rust 监听选定的局域网，测试结束即关闭。脚本核对证书、未登录拒绝、跨源拒绝、密码、临时及持久 Cookie、方向查询和视频像素，分别通过桌面鼠标和移动触摸控制真实手机。校验原画尺寸和底部三键位置，全屏进入后台设置，返回主页，切换 720 和原画，再用截图模式发一条 AAPhone 测试通知。键盘测试会在 AAPhone 的临时输入框中输入、退格、移动光标和删除，然后取消，复查范围未变。仅在内存中检查像素。可在执行前指定 `$env:AAPHONE_WEB_SHARE="1"` 并发订阅桌面原画流，验证浏览器加入和切换画质。使用 `$env:AAPHONE_WEB_PLAYER="1"` 可在 Edge 禁用 WebCodecs 以单独验证分片 MP4 路径。增加 `$env:AAPHONE_WEB_HEVC="1"` 在桌面浏览器测试 H.265，核对手机发送和浏览器解码的尺寸，测试自动码率、固定 8 Mbps、五档分辨率、帧率变化和切回 H.264。仅测桌面时设置 `$env:AAPHONE_WEB_ENGINE="chromium"`。WebKit 缺少 H.264 支持时，测试会先确认未自动转换，再手动选择 JPEG。WebKit 测试覆盖移动布局和触摸，真实 iOS/macOS 的证书提示和原生全屏行为仍需实机核对。
 
 ## 通道与一致性
 
@@ -88,11 +90,11 @@ Android 的 `PhoneListener` 只接受来自 ADB shell 或调试系统 root UID �
 
 桌面和 MCP 进程使用同一个目录里的 `receiver.lock` 选出唯一接收方。其他进程读同一 SQLite WAL，在接收进程退出后重新竞争文件锁。查询在一次数据库快照里取游标和列表，分页时不会跳过并发到达的消息。清除历史不会重置递增序号。
 
-投屏与通知各有独立的 ADB 通道。Rust 启动固定版本的 scrcpy 服务，转发 H.264 数据和触摸事件。Tauri 只向本地窗口发送二进制数据，WebCodecs 在前端解码。`crates/core/assets/scrcpy-server` 是上游发布的未修改依赖。更换版本时同步 Rust 启动参数、会话帧头、控制协议、第三方声明和 `tests/project.test.mjs` 的哈希，再做实体手机验收。
+投屏与通知各有独立的 ADB 通道。Rust 启动固定版本的 scrcpy 服务，转发 H.264 或 H.265 数据和触摸事件。Tauri 只向本地窗口发送二进制数据，WebCodecs 在前端解码。`crates/core/assets/scrcpy-server` 是上游发布的未修改依赖。更换版本时同步 Rust 启动参数、会话帧头、控制协议、第三方声明和 `tests/project.test.mjs` 的哈希，再做实体手机验收。
 
-局域网服务独立嵌入 `remote/` 的静态资源。浏览器通过同源 HTTPS 登录，WSS 在同一个连接中传输视频、触摸、按键和直接输入的 ASCII。默认原画使用 scrcpy 的 `max_size=0`，帧率上限默认 60，可选 30 或 15。原画、1920、1600、1080、720 在 60 FPS 下的目标码率依次为 24、18、13.5、9、4.5 Mbps，在 30 和 15 FPS 下为 16、12、9、6、3 Mbps。实际帧率按最终画面更新计数。相同设备、画质、帧率和传输模式的连接共享一条采集通道，新订阅者从新配置和关键帧开始。每个连接有独立的有界队列，触控按来源区分。
+局域网服务独立嵌入 `remote/` 的静态资源。浏览器通过同源 HTTPS 登录，WSS 在同一个连接中传输视频、触摸、按键和直接输入的 ASCII。默认原画使用 scrcpy 的 `max_size=0`，帧率上限默认 60，可选 30 或 15。自动码率时，原画、1920、1600、1080、720 在 60 FPS 下的目标码率依次为 24、18、13.5、9、4.5 Mbps，在 30 和 15 FPS 下为 16、12、9、6、3 Mbps。直传支持手动指定目标码率，WSS 查询参数 `codec` 只接受 `h264`（默认）或 `h265`，`mbps` 只接受 0（自动）或 1 到 48 的整数。JPEG 兼容请求不能同时指定 HEVC 或手动码率。实际帧率按最终画面更新计数。相同设备、分辨率上限、实际帧率上限、编码、目标码率和传输模式的连接共享一条采集通道，新订阅者从新配置和关键帧开始。每个连接有独立的有界队列，触控按来源区分。
 
-网页使用 WebCodecs 解码 Annex B 格式的 H.264。原生播放器路径在浏览器中把同一批 NAL 单元改为长度前缀，封装为分片 MP4 后交给 MediaSource 或 ManagedMediaSource。编码器关闭 B 帧。直传失败只重试直传或显示设置入口。用户手动选择 JPEG 时，电脑用 OpenH264 解码 Baseline AVC 并转为 JPEG，最多 20 FPS。手动截图模式只使用按需截图和受限 HTTP 操作。
+网页使用 WebCodecs 解码 Annex B 格式的 H.264 和 [H.265](https://www.w3.org/TR/webcodecs-hevc-codec-registration/)。HEVC 关键帧携带 VPS、SPS 和 PPS。原生播放器路径在浏览器中把同一批 NAL 单元改为长度前缀，封装为分片 MP4 后交给 MediaSource 或 ManagedMediaSource。HEVC 的 `hvc1` 样本项使用 `hvcC` 保存完整参数集。触摸坐标按实际画面尺寸换算，[scrcpy 会读取编码器的尺寸对齐要求](https://github.com/Genymobile/scrcpy/blob/v5.0.1/server/src/main/java/com/genymobile/scrcpy/video/SurfaceEncoder.java#L70-L85)。编码器关闭 B 帧。直传失败只重试直传或显示设置入口。用户手动选择 JPEG 时，电脑用 OpenH264 解码 Baseline AVC 并转为 JPEG，最多 20 FPS。手动截图模式只使用按需截图和受限 HTTP 操作。
 
 每个已授权的投屏连接固定同一目标。网页资源禁止引用 Tauri IPC 或直接把剪贴板、通知内容和配置带入页面。改动访问限制时需运行网络、认证、吊销和真机测试。不要将手机标识、真实截图、证书私钥、密码、会话 Cookie 或本机配置提交到仓库。
 

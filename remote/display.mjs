@@ -1,3 +1,22 @@
+// Keep the displayed automatic target in sync with VideoOptions::resolve.
+// Explicit targets are independent of resolution, codec and frame rate.
+export function targetMbps(size, fps, mbps = 0) {
+  return mbps || { 0: 16, 1920: 12, 1600: 9, 1080: 6, 720: 3 }[size] * (fps === 60 ? 1.5 : 1)
+}
+export function streamSummary(codec, width, height, size, fps, mbps) {
+  const name = codec === 'h265' ? 'H.265' : 'H.264'
+  return name + ' · ' + width + ' × ' + height + ' · 目标 ' + targetMbps(size, fps, mbps) + ' Mbps'
+}
+
+export function bitrateMenu(select, size, fps, mbps) {
+  const auto = targetMbps(size, fps)
+  select.replaceChildren(
+    new Option('自动 · ' + auto + ' Mbps', '0'),
+    ...[1, 2, 4, 6, 8, 12, 16, 20, 24, 32, 48].map((n) => new Option(n + ' Mbps', String(n))),
+  )
+  select.value = String(mbps)
+}
+
 // Count frames after presentation. Android sends very few frames on a static screen.
 export function frameRate(label) {
   let timer, count, start

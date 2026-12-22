@@ -160,17 +160,29 @@ async function browserTest(engine, mobile) {
       hasTouch: mobile,
       locale: 'zh-CN',
     })
+    const hevc = !mobile && process.env.AAPHONE_WEB_HEVC === '1'
     const player = !mobile && process.env.AAPHONE_WEB_PLAYER === '1'
     if (mobile)
       await page.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }))
     if (player) await page.addInitScript(() => delete globalThis.VideoDecoder)
     const issues = []
-    let streams = 0,
+    let wireSize,
+      lastQuery,
+      streams = 0,
       liveFrames = 0
     page.on('websocket', (socket) => {
       if (new URL(socket.url()).pathname !== '/api/stream') return
-      ++streams
-      socket.on('framereceived', () => ++liveFrames)
+      lastQuery = Object.fromEntries(new URL(socket.url()).searchParams)
+      const current = ++streams
+      wireSize = undefined
+      liveFrames = 0
+      socket.on('framereceived', ({ payload }) => {
+        if (current !== streams) return
+        ++liveFrames
+        if (Buffer.isBuffer(payload) && payload.length === 12 && payload[0] & 128) {
+          wireSize = [payload.readUInt32BE(4), payload.readUInt32BE(8)]
+        }
+      })
     })
     if (process.env.AAPHONE_WEB_DIAGNOSTICS) {
       const t = Date.now()
@@ -212,6 +224,26 @@ async function browserTest(engine, mobile) {
       await page.selectOption('#stream-mode', 'jpeg')
     }
     await page.locator('#display').waitFor()
+    if (hevc) {
+      assert(direct, 'Need a browser with HEVC support')
+      assert.equal(await page.locator('#stream-mode').inputValue(), 'direct')
+      await page.click('#more')
+      await page.selectOption('#stream-mode', 'h265')
+      await page.locator('#display').waitFor()
+      assert.deepEqual(lastQuery, { size: '0', fps: '60', codec: 'h265' })
+      await page.click('#more')
+      await page.selectOption('#bitrate', '8')
+      await page.locator('#display').waitFor()
+      assert.deepEqual(lastQuery, { size: '0', fps: '60', codec: 'h265', mbps: '8' })
+      const title = await page.locator('#state').getAttribute('title')
+      assert(title.includes('H.265') && title.includes('8 Mbps'))
+      assert(title.includes(player ? '原生播放器' : 'WebCodecs'), 'Wrong HEVC player')
+      const size = await page.locator('#display').evaluate((c) => [c.width, c.height])
+      assert.deepEqual(size, wireSize, 'HEVC decode cropped the scrcpy session')
+      console.log('H.265 direct at native size, automatic then 8 Mbps PASS', wireSize)
+    }
+    const connected = streams
+    if (!hevc) assert.equal(connected, 1)
     const mode = await page.locator('#state').getAttribute('data-mode')
     console.log(
       engine.name(),
@@ -294,13 +326,18 @@ async function browserTest(engine, mobile) {
     await assertPicture(page)
     await press(page, '返回主页', mobile)
     await target('发送测试通知')
-    assert.equal(streams, 1, 'Live stream restarted during interaction')
+    assert.equal(streams, connected, 'Live stream restarted during interaction')
     assert(liveFrames >= 4, 'Too few frames for the two screen changes')
     assert.equal(await page.locator('#state').getAttribute('data-mode'), mode)
     if (process.env.AAPHONE_WEB_INPUT === '1') await verifyWebInput(page, mobile)
     for (const size of [1920, 1600, 1080, 720, 0]) {
       await page.selectOption('#quality', String(size))
       await assertPicture(page, size)
+      if (hevc) {
+        assert.deepEqual(await page.locator('#display').evaluate((c) => [c.width, c.height]), wireSize)
+        assert.deepEqual(lastQuery, { size: String(size), fps: '60', codec: 'h265', mbps: '8' })
+        assert.equal(await page.locator('#native-video').evaluate((v) => !v.hidden), player)
+      }
       assert.equal(await page.locator('#state').getAttribute('data-mode'), mode)
       if (size === 720) {
         await press(page, '后台运行设置', mobile)
@@ -309,6 +346,17 @@ async function browserTest(engine, mobile) {
         await press(page, '返回主页', mobile)
         await target('发送测试通知')
       }
+    }
+    if (hevc) {
+      await page.click('#more')
+      await page.selectOption('#fps-limit', '30')
+      await assertPicture(page)
+      assert.deepEqual(lastQuery, { size: '0', fps: '30', codec: 'h265', mbps: '8' })
+      await page.click('#more')
+      await page.selectOption('#stream-mode', 'direct')
+      await assertPicture(page)
+      assert.deepEqual(lastQuery, { size: '0', fps: '30', mbps: '8' })
+      console.log('HEVC to AVC and independent FPS, size, bitrate PASS')
     }
     await page.click('#more')
     await page.selectOption('#stream-mode', 'still')
