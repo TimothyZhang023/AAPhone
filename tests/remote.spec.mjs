@@ -262,6 +262,88 @@ async function assertLayout(page) {
   return { rect, dims }
 }
 
+test('Home Screen fullscreen uses reachable height and keeps controls off the picture', async ({
+  browser,
+}) => {
+  const page = await browser.newPage({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 440, height: 956 },
+  })
+  try {
+    await page.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }))
+    const { login, video, events, actions } = await fixture(page, { live: true })
+    // Simulate an installed iOS app whose dynamic viewport lost a second 62px.
+    await page.addStyleTag({
+      content: `
+      @media (orientation: portrait) {
+        :root { --top:62px; --bottom:34px }
+        #remote { height:calc(100dvh - 62px) }
+      }
+      @media (orientation: landscape) {
+        :root { --left:62px; --right:62px; --bottom:21px }
+      }`,
+    })
+    await login()
+    await expect(page.locator('#display')).toBeVisible()
+    await page.locator('#fullscreen').tap()
+    const height = () => page.locator('#remote').evaluate((node) => node.clientHeight)
+    const tintAlpha = () =>
+      page.locator('#ambient').evaluate((c) => c.getContext('2d').getImageData(0, 0, 1, 1).data[3])
+    await expect.poll(height).toBe(956)
+    await expect.poll(tintAlpha).toBe(255)
+    for (const [w, h, cw, ch, side, bottom] of [
+      [440, 956, 480, 1080, 0, 34],
+      [956, 440, 2400, 1080, 62, 21],
+      [440, 956, 1080, 2400, 0, 34],
+    ]) {
+      await page.setViewportSize({ width: w, height: h })
+      await video(cw, ch)
+      await expect.poll(height).toBe(h)
+      const { rect } = await assertLayout(page)
+      const home = await page.locator('[data-key="home"]').boundingBox()
+      expect(home.y + home.height).toBeLessThanOrEqual(h - bottom + 1)
+      expect(rect.x).toBeGreaterThanOrEqual(side)
+      if (w < h) {
+        expect(rect.y).toBeCloseTo(62, 0)
+        expect(rect.height).toBeCloseTo(816, 0)
+        expect(home.y + home.height).toBeCloseTo(h - bottom, 0)
+      }
+      for (const selector of ['#more', '#leave', '#quality', '#fps']) {
+        const control = await page.locator(selector).boundingBox()
+        expect(control.x).toBeGreaterThanOrEqual(rect.x + rect.width - 0.5)
+        expect(control.x + control.width).toBeLessThanOrEqual(w - side + 0.5)
+      }
+      for (const [x, y] of [
+        [0.01, 0.01],
+        [0.99, 0.01],
+        [0.01, 0.99],
+        [0.99, 0.99],
+      ]) {
+        const index = events.length
+        await page.touchscreen.tap(rect.x + rect.width * x, rect.y + rect.height * y)
+        await expect.poll(() => events.length).toBe(index + 2)
+        expect(events[index]).toMatchObject({ action: 'down', width: cw, height: ch })
+        expect(Math.abs(events[index].x / cw - x) * rect.width).toBeLessThan(1.5)
+        expect(Math.abs(events[index].y / ch - y) * rect.height).toBeLessThan(1.5)
+      }
+    }
+    // Some launches instead expose only a shorter window. The bottom must still be usable.
+    await page.addStyleTag({ content: ':root{height:956px;--top:0px}' })
+    await page.setViewportSize({ width: 440, height: 894 })
+    await expect.poll(height).toBe(894)
+    await assertLayout(page)
+    for (const key of ['back', 'home', 'recents'])
+      await page.locator('nav [data-key="' + key + '"]').tap()
+    await expect.poll(() => actions.map((a) => a.key)).toEqual(['back', 'home', 'recents'])
+    await page.locator('#leave').tap()
+    await expect.poll(tintAlpha).toBe(0)
+    await expect(page.locator('#fullscreen')).toBeVisible()
+  } finally {
+    await page.close()
+  }
+})
+
 test('native resolution, live quality and bottom navigation track the picture across layouts', async ({
   page,
 }) => {

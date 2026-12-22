@@ -161,6 +161,8 @@ async function browserTest(engine, mobile) {
       locale: 'zh-CN',
     })
     const player = !mobile && process.env.AAPHONE_WEB_PLAYER === '1'
+    if (mobile)
+      await page.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }))
     if (player) await page.addInitScript(() => delete globalThis.VideoDecoder)
     const issues = []
     let streams = 0,
@@ -249,10 +251,28 @@ async function browserTest(engine, mobile) {
     await page.locator('#rotation:enabled').waitFor()
     assert.equal(await page.locator('#fps-limit').inputValue(), '60')
     await page.click('#tools [data-close]')
+    if (mobile)
+      await page.evaluate(() => {
+        const root = globalThis.document.documentElement.style
+        root.setProperty('--top', '47px')
+        root.setProperty('--bottom', '34px')
+      })
     await page.click('#fullscreen')
     await page.locator('#leave').waitFor()
     await delay(550)
     await assertPicture(page)
+    const frame = await page.locator('#display').boundingBox()
+    if (player) assert.deepEqual(await page.locator('#native-video').boundingBox(), frame)
+    if (mobile) {
+      const home = await page.locator('[data-key="home"]').boundingBox()
+      const controls = await page.locator('#toolbar').boundingBox()
+      assert(
+        Math.abs(frame.y - 47) < 1 && Math.abs(home.y + home.height - 810) < 1,
+        'Incorrect fullscreen safe area',
+      )
+      assert(controls.x >= frame.x + frame.width - 1, 'Toolbar obstructed the screen')
+      console.log('Mobile fullscreen uses available height, navigation and controls clear')
+    }
     await press(page, '后台运行设置', mobile)
     if (mobile)
       assert(
@@ -262,7 +282,14 @@ async function browserTest(engine, mobile) {
     await target('返回主页')
     await page.click('#leave')
     await page.locator('#fullscreen').waitFor()
-    if (mobile) await page.setViewportSize({ width: 844, height: 390 })
+    if (mobile) {
+      await page.evaluate(() => {
+        const root = globalThis.document.documentElement.style
+        root.removeProperty('--top')
+        root.removeProperty('--bottom')
+      })
+      await page.setViewportSize({ width: 844, height: 390 })
+    }
     await delay(600)
     await assertPicture(page)
     await press(page, '返回主页', mobile)

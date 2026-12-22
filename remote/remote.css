@@ -193,7 +193,21 @@ textarea {
 #connect {
   margin-top: 20px;
 }
+.installed,
+.installed body {
+  height: 100vh;
+}
+.installed #remote {
+  position: absolute;
+  height: var(--app-height, 100vh);
+}
+:root.installed:has(#remote:not([hidden])),
+:root:has(body.focus) {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
 #remote {
+  --rail: 44px;
   position: fixed;
   inset: 0;
   height: 100vh;
@@ -351,9 +365,47 @@ nav svg {
 #leave {
   display: none;
 }
-.focus #remote {
-  background: black;
+#ambient {
+  display: none;
 }
+/* iOS can use the root's background outside the paintable viewport. */
+:root:has(body.focus),
+.focus #remote {
+  background: #213046;
+}
+.focus #remote {
+  isolation: isolate;
+  padding-bottom: 0;
+  overflow: hidden;
+}
+.focus #ambient {
+  display: block;
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  width: 100%;
+  height: 100%;
+  opacity: 0.52;
+}
+.focus #screen {
+  background: transparent;
+  box-shadow: none;
+}
+.focus #navigation {
+  height: calc(44px + var(--bottom));
+  padding-bottom: var(--bottom);
+  background: rgb(9 14 20 / 32%);
+}
+.focus .actions button {
+  text-shadow: 0 1px 3px #0009;
+}
+.focus #dimensions,
+.focus #fps {
+  color: white;
+  text-shadow: 0 1px 3px #000b;
+}
+
 .focus header .brand,
 .focus .status,
 .focus #type,
@@ -386,18 +438,36 @@ nav svg {
   display: none;
 }
 .aside.compact #view {
-  margin-right: 54px;
+  margin-right: var(--reserve);
 }
 .aside.compact header {
-  right: calc(var(--right) + 5px);
+  right: var(--right);
+  width: var(--rail);
+  align-items: center;
+  top: calc(var(--top) + 4px);
 }
 .aside.compact #quality {
   appearance: none;
   text-align: center;
   text-align-last: center;
   padding: 0;
-  width: 44px;
+  width: 100%;
   height: 44px;
+  font-size: 13px;
+  border-color: #ffffff26;
+  background: #0e1a25a8;
+}
+.aside.compact .actions {
+  align-items: center;
+  margin: 0;
+  width: 100%;
+}
+.aside.compact .actions button {
+  width: 100%;
+}
+.aside.compact #fps {
+  width: 100%;
+  font-size: 11px;
 }
 dialog {
   padding: 20px;

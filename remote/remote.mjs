@@ -32,25 +32,86 @@ function state(label, mode = 'waiting') {
   $('state').textContent = label
   $('state').dataset.mode = mode
 }
+// Some iOS Home Screen launches report 100dvh shorter than the area the
+// document can actually paint. Use the large viewport only in standalone
+// mode, and never put navigation below the last reachable point.
+const installed = navigator.standalone || matchMedia('(display-mode: standalone)').matches
+const view = $('view')
+const screenBox = $('screen')
+const ambient = $('ambient').getContext('2d')
+let nextTint = 0,
+  tintTimer
+function tint() {
+  if (!ambient || !focus || canvas.hidden || resizing || nextTint === Infinity) return
+  const wait = nextTint - performance.now()
+  if (wait > 0) {
+    // Sample the final frame too when the phone stops sending changes.
+    tintTimer ??= setTimeout(() => {
+      tintTimer = undefined
+      tint()
+    }, Math.ceil(wait))
+    return
+  }
+  const source = native.hidden ? canvas : native
+  if (source === native && (!native.videoWidth || native.readyState < 2)) return
+  // The backdrop must never interrupt playback, even if the browser denies
+  // drawing video into a canvas. No pixel readback or extra stream.
+  nextTint = performance.now() + 1000
+  try {
+    ambient.drawImage(source, 0, 0, ambient.canvas.width, ambient.canvas.height)
+  } catch {
+    clearTint()
+    nextTint = Infinity
+  }
+}
+function clearTint() {
+  clearTimeout(tintTimer)
+  tintTimer = undefined
+  ambient?.clearRect(0, 0, ambient.canvas.width, ambient.canvas.height)
+  nextTint = 0
+}
+
 function fit() {
   if (!canvas.width || !canvas.height || remote.hidden) return
-  const view = $('view')
   const aspect = canvas.width / canvas.height
-  const bar = $('navigation').offsetHeight
-  // Compare a 44px row with a 54px side rail, using the usable area before
-  // placing controls. Neither layout overlaps the phone's status bar.
+  const bar = $('navigation').getBoundingClientRect().height
   const padding = getComputedStyle(remote)
   const w = remote.clientWidth - parseFloat(padding.paddingLeft) - parseFloat(padding.paddingRight)
   const h = remote.clientHeight - parseFloat(padding.paddingTop) - parseFloat(padding.paddingBottom)
+  // Use the unused width alongside a fitted phone first. Move it only far
+  // enough to keep the entire touch surface clear of the controls.
   const gap = w - (h - bar) * aspect
-  const compact = focus && gap < 190 && aspect > 1 && gap > 54 - 44 * aspect
-  remote.classList.toggle('aside', focus && (gap >= 190 || compact))
+  const rail = parseFloat(padding.getPropertyValue('--rail'))
+  const aside = focus && h - bar >= 182 && (gap >= rail || (aspect > 1 && gap >= rail - 44 * aspect))
+  const compact = aside && gap < 190
+  const reserve = compact ? Math.max(0, Math.min(rail, 2 * rail - gap)) : 0
+  remote.classList.toggle('aside', aside)
   remote.classList.toggle('compact', compact)
-  const width = Math.max(1, Math.min(view.clientWidth, (view.clientHeight - bar) * aspect))
-  $('screen').style.width = width + 'px'
+  remote.style.setProperty('--reserve', reserve + 'px')
+  const area = view.getBoundingClientRect()
+  const width = Math.max(1, Math.min(area.width, (area.height - bar) * aspect))
+  screenBox.style.width = width + 'px'
   native.style.height = canvas.style.height = width / aspect + 'px'
 }
-new ResizeObserver(fit).observe($('view'))
+let layoutFrame
+function viewportChanged() {
+  cancelAnimationFrame(layoutFrame)
+  layoutFrame = requestAnimationFrame(() => {
+    if (installed) {
+      const available = window.innerHeight
+      const large = document.documentElement.getBoundingClientRect().height
+      const reachable = large > available && document.elementFromPoint(window.innerWidth / 2, large - 1)
+      remote.style.setProperty('--app-height', (reachable ? large : available) + 'px')
+    }
+    fit()
+  })
+}
+document.documentElement.classList.toggle('installed', !!installed)
+new ResizeObserver(fit).observe(view)
+window.addEventListener('resize', viewportChanged)
+window.addEventListener('pageshow', viewportChanged)
+window.visualViewport?.addEventListener('resize', viewportChanged)
+viewportChanged()
 function present(w, h, mode, player = false) {
   clearTimeout(streamTimer)
   rate.tick()
@@ -59,6 +120,7 @@ function present(w, h, mode, player = false) {
   if (!w || !h || w > 8192 || h > 8192) throw Error('画面尺寸异常')
   if (canvas.width !== w || canvas.height !== h || canvas.hidden) {
     input.cancel()
+    clearTint()
     canvas.width = w
     canvas.height = h
     $('dimensions').textContent = w + ' × ' + h
@@ -71,10 +133,12 @@ function present(w, h, mode, player = false) {
     state({ live: '实时投屏', jpeg: '兼容投屏', still: '截图模式' }[mode], mode)
     $('state').title = mode === 'live' ? (player ? 'H.264 · 原生播放器' : 'H.264 · WebCodecs') : ''
   }
+  if (player) tint()
 }
 function draw(frame, w, h, mode) {
   present(w, h, mode)
   ctx.drawImage(frame, 0, 0, w, h)
+  tint()
 }
 function closeDecoder() {
   if (decoder && decoder.state !== 'closed') decoder.close()
@@ -95,6 +159,7 @@ function reset(message) {
   }
   closeDecoder()
   rate.reset()
+  clearTint()
   native.hidden = true
   $('state').title = ''
   $('loader').hidden = false
@@ -511,7 +576,9 @@ function setFocus(enabled) {
   focus = enabled
   remote.classList.remove('aside', 'compact')
   document.body.classList.toggle('focus', enabled)
-  requestAnimationFrame(fit)
+  if (enabled) tint()
+  else clearTint()
+  viewportChanged()
 }
 function exitFocus() {
   setFocus(false)
