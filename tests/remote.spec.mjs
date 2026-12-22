@@ -566,6 +566,7 @@ test('native resolution, live quality and bottom navigation track the picture ac
     [844, 390, true],
     [844, 390, false],
     [320, 568, false],
+    [320, 568, true],
   ]) {
     await page.setViewportSize({ width: w, height: h })
     if (full !== (await page.locator('#leave').isVisible()))
@@ -578,6 +579,12 @@ test('native resolution, live quality and bottom navigation track the picture ac
       await video(cw, ch)
       const { rect, dims } = await assertLayout(page)
       expect(dims).toEqual([cw, ch])
+      if (w === 320 && full && cw < ch) {
+        // In the narrow side rail, a custom arrow replaces the native select indicator.
+        const shortcut = page.locator('.aside.compact #quality')
+        await expect(shortcut).toBeInViewport({ ratio: 1 })
+        await expect(shortcut).not.toHaveCSS('background-image', 'none')
+      }
       for (const [px, py] of [
         [0.03, 0.03],
         [0.97, 0.03],
@@ -596,7 +603,6 @@ test('native resolution, live quality and bottom navigation track the picture ac
       }
     }
   }
-  await page.click('#fullscreen')
   for (const size of ['1920', '1600', '1080', '720', '0']) {
     await page.selectOption('#quality', size)
     await expect(page.locator('#state')).toHaveAttribute('data-mode', 'jpeg')

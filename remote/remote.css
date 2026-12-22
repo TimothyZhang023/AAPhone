@@ -455,12 +455,8 @@ nav svg {
   height: 44px;
   font-size: 13px;
   border-color: #ffffff26;
-  background:
-    linear-gradient(45deg, transparent 50%, currentColor 50%) calc(50% - 2px) bottom 7px / 4px 4px
-      no-repeat,
-    linear-gradient(-45deg, transparent 50%, currentColor 50%) calc(50% + 2px) bottom 7px / 4px 4px
-      no-repeat,
-    #0e1a25a8;
+  background: #0e1a25a8 conic-gradient(from 315deg at 50% 100%, currentColor 90deg, transparent 90deg)
+    center bottom 7px / 10px 5px no-repeat;
 }
 .aside.compact .actions {
   align-items: center;
