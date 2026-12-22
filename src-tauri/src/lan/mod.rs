@@ -3,6 +3,7 @@
 mod access;
 pub(crate) mod compat;
 use crate::capture::Pool;
+mod flow;
 mod http;
 mod identity;
 mod stream;
@@ -371,10 +372,10 @@ mod tests {
                 .pool
                 .subscribe(&app.host.adb, &app.serial, config)
                 .await?;
-            feed.next_packet().await?;
+            feed.next_frame().await?;
             Some(tokio::spawn(async move {
                 let _control = control;
-                while feed.next_packet().await.is_ok() {}
+                while feed.next_frame().await.is_ok() {}
             }))
         } else {
             None

@@ -255,7 +255,11 @@ export function playVideo(video, config, width, height, fps, present, fail) {
   const mime = 'video/mp4; codecs="' + config.codec + '"'
   if (!Source?.isTypeSupported(mime)) throw Error('浏览器无法直接播放这路 ' + name)
   const source = new Source()
-  const queue = [initialization(config, width, height)]
+  let init = initialization(config, width, height)
+  const queue = []
+  const maxPending = Math.max(3, Math.ceil(fps * 0.12))
+  let appended = 0
+  let pendingBytes = 0
   let buffer,
     last,
     callback,
@@ -275,7 +279,15 @@ export function playVideo(video, config, width, height, fps, present, fail) {
         buffer.remove(0, video.currentTime - 6)
         return
       }
-      if (queue.length) buffer.appendBuffer(queue.shift())
+      if (init) {
+        buffer.appendBuffer(init)
+        init = undefined
+      } else if (queue.length) {
+        const sample = queue.shift()
+        buffer.appendBuffer(sample.data)
+        pendingBytes -= sample.data.byteLength
+        appended = sample.end
+      }
     } catch {
       error()
     }
@@ -287,8 +299,9 @@ export function playVideo(video, config, width, height, fps, present, fail) {
       const end = ranges.end(ranges.length - 1)
       const delay = end - video.currentTime
       // Skip stale output after a slow network burst. Keep only a short lead.
-      if (delay > 0.24) video.currentTime = end - 0.06
-      const rate = delay > 0.12 ? 1.08 : 1
+      const lead = Math.max(0.045, 1 / fps)
+      if (delay > Math.max(0.15, lead * 3)) video.currentTime = end - lead
+      const rate = delay > lead * 2 ? 1.1 : 1
       if (video.playbackRate !== rate) video.playbackRate = rate
     }
     append()
@@ -331,15 +344,26 @@ export function playVideo(video, config, width, height, fps, present, fail) {
   return {
     push(bytes, key, timestamp) {
       if (closed) return
-      if (queue.length > 60) throw Error('浏览器播放积压，请降低帧率或画质')
+      // Discard only samples that have not entered SourceBuffer. Resume at
+      // a sync sample without leaving a timestamp hole or losing the init.
+      if (queue.length >= maxPending || pendingBytes > 2 * 1024 * 1024 || dts - appended > 150000) {
+        queue.length = 0
+        pendingBytes = 0
+        dts = appended
+        last = undefined
+        if (!key) return false
+      }
       // A static phone may pause for seconds. Keep a contiguous media timeline
       // so that the next touch never has to wait out that gap.
       const elapsed = timestamp - last
       const duration = elapsed > 0 && elapsed < 100000 ? elapsed : Math.round(timeScale / fps)
       last = timestamp
-      queue.push(fragment(bytes, key, ++sequence, dts, duration, config.type))
+      const data = fragment(bytes, key, ++sequence, dts, duration, config.type)
       dts += duration
+      pendingBytes += data.byteLength
+      queue.push({ data, end: dts })
       append()
+      return true
     },
     close() {
       closed = true

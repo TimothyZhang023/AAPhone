@@ -257,9 +257,11 @@ pub async fn mirror_start(
         .await
         .map_err(message)?;
     let task = tokio::spawn(async move {
-        while let Ok(bytes) = video.next_packet().await {
-            if frames.send(Response::new(Vec::<u8>::from(bytes))).is_err() {
-                return;
+        while let Ok(frame) = video.next_frame().await {
+            for bytes in frame.packets() {
+                if frames.send(Response::new(Vec::<u8>::from(bytes))).is_err() {
+                    return;
+                }
             }
         }
         let _ = frames.send(Response::new(Vec::<u8>::new()));
@@ -322,25 +324,26 @@ mod tests {
         let mirror = MirrorSlot::default();
         let config = VideoOptions::avc(720, 30).resolve(false)?;
         let (mut video, control) = mirror.1.subscribe(&host.adb, &serial, config).await?;
-        tokio::time::timeout(Duration::from_secs(10), video.next_packet()).await??;
+        tokio::time::timeout(Duration::from_secs(10), video.next_frame()).await??;
         let (mut remote, _remote_control) = mirror.1.subscribe(&host.adb, &serial, config).await?;
         assert!(video.shares_with(&remote));
         tokio::time::timeout(Duration::from_secs(8), async {
             let mut flags = 0;
             while flags != 0xe0 {
-                let packet = remote.next_packet().await?;
-                flags |= packet[0] & 0xe0;
+                for packet in remote.next_frame().await?.packets() {
+                    flags |= packet[0] & 0xe0;
+                }
             }
             Ok::<_, anyhow::Error>(())
         })
         .await??;
         drop(remote);
-        tokio::time::timeout(Duration::from_secs(8), video.next_packet()).await??;
+        tokio::time::timeout(Duration::from_secs(8), video.next_frame()).await??;
         *mirror.0.lock().await = Some(Running {
             serial: serial.clone(),
             id: 7,
             control,
-            task: tokio::spawn(async move { while video.next_packet().await.is_ok() {} }),
+            task: tokio::spawn(async move { while video.next_frame().await.is_ok() {} }),
         });
         for selected in [Some(serial.clone()), None] {
             save_selection(&host, &mirror, selected)

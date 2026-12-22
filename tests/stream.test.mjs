@@ -2,7 +2,7 @@ import test from 'node:test'
 import { hevcFixture } from './hevc-fixture.mjs'
 import { targetMbps, streamSummary } from '../remote/display.mjs'
 import assert from 'node:assert/strict'
-import { configuration, initialization, fragment } from '../remote/mse.mjs'
+import { configuration, initialization, fragment, playVideo } from '../remote/mse.mjs'
 
 // Synthetic NALs only. The payloads need not be decodable for a container test.
 const params = Uint8Array.of(0, 0, 0, 1, 0x67, 0x64, 0, 0x2a, 0x12, 0, 0, 1, 0x68, 0x33)
@@ -131,4 +131,68 @@ test('manual bandwidth targets stay fixed across size and FPS changes', () => {
     }
   }
   assert.equal(streamSummary('h265', 1072, 2400, 0, 60, 8), 'H.265 · 1072 × 2400 · 目标 8 Mbps')
+})
+
+test('stalled MediaSource discards unappended predictions and resumes on a contiguous keyframe', () => {
+  const original = globalThis.window
+  let openSource
+  const appended = []
+  const buffer = {
+    updating: false,
+    appendBuffer(data) {
+      appended.push(data)
+      this.updating = true
+    },
+    complete() {
+      this.updating = false
+      this.onupdateend()
+    },
+  }
+  class MediaSource extends Blob {
+    static isTypeSupported() {
+      return true
+    }
+    constructor() {
+      super()
+      openSource = () => this.onsourceopen()
+    }
+    addSourceBuffer() {
+      return buffer
+    }
+  }
+  const video = {
+    currentTime: 0,
+    buffered: { length: 0 },
+    play: async () => {},
+    pause() {},
+    removeAttribute() {},
+    load() {},
+  }
+  globalThis.window = { MediaSource }
+  let player
+  try {
+    player = playVideo(video, configuration(params), 480, 1080, 60, () => {}, assert.fail)
+    const idr = Uint8Array.of(0, 0, 1, 0x65, 0x24)
+    const delta = Uint8Array.of(0, 0, 1, 0x41, 0x22)
+    player.push(idr, true, 0)
+    openSource()
+    buffer.complete()
+    assert.equal(appended.length, 2)
+    for (let i = 1; i <= 8; i++) assert.equal(player.push(delta, false, i * 16667), true)
+    assert.equal(player.push(delta, false, 9 * 16667), false)
+    assert.equal(player.push(idr, true, 1_000_000), true)
+    buffer.complete()
+    assert.equal(appended.length, 3)
+    const { moof, mdat } = children(appended[2])
+    assert.equal(children(children(moof).traf).tfdt.readBigUInt64BE(4), 16667n)
+    assert.equal(mdat[4], 0x65)
+    video.buffered = { length: 1, end: () => 0.6 }
+    buffer.complete()
+    assert(Math.abs(video.currentTime - 0.555) < 0.001)
+    assert.equal(appended.length, 3)
+  } finally {
+    player?.close()
+    if (original === undefined) delete globalThis.window
+    else globalThis.window = original
+  }
 })

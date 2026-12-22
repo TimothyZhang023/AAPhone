@@ -19,8 +19,27 @@ async function fixture(page, { live = false, hevc = false } = {}) {
   const actions = []
   const events = []
   const streams = []
-  const requests = { screenshots: 0, streams: [], credentials: [], rotations: [] }
+  const requests = { screenshots: 0, streams: [], credentials: [], rotations: [], sync: 0 }
   let active
+  let hevcSocket
+  const sendFormat = async (width, height, beforeKey) => {
+    const { csd, frame } = hevcFixture({ width, height })
+    const session = Buffer.alloc(12)
+    session[0] = 0x80
+    session.writeUInt32BE(width, 4)
+    session.writeUInt32BE(height, 8)
+    hevcSocket.send(session)
+    if (beforeKey) await beforeKey()
+    for (const [flag, nal] of [
+      [0x40, csd],
+      [0x20, frame],
+    ]) {
+      const header = Buffer.alloc(12)
+      header[0] = flag
+      header.writeUInt32BE(nal.length, 8)
+      hevcSocket.send(Buffer.concat([header, nal]))
+    }
+  }
   const video = async (width, height) => {
     const bytes = await page.evaluate(
       ([width, height]) => {
@@ -86,27 +105,18 @@ async function fixture(page, { live = false, hevc = false } = {}) {
     requests.streams.push(Object.fromEntries(params))
     ws.onMessage((raw) => {
       if (raw === 'keepalive') return
+      if (raw === 'sync') {
+        requests.sync++
+        return
+      }
       const event = JSON.parse(raw)
       if (event.op !== 'prepare') events.push(event)
     })
     const size = Number(params.get('size'))
     if (hevc && params.get('codec') === 'h265') {
+      hevcSocket = ws
       const [width, height] = size === 1080 ? [480, 1072] : [1072, 2400]
-      const { csd, frame } = hevcFixture({ width, height })
-      const session = Buffer.alloc(12)
-      session[0] = 0x80
-      session.writeUInt32BE(width, 4)
-      session.writeUInt32BE(height, 8)
-      ws.send(session)
-      for (const [flag, nal] of [
-        [0x40, csd],
-        [0x20, frame],
-      ]) {
-        const header = Buffer.alloc(12)
-        header[0] = flag
-        header.writeUInt32BE(nal.length, 8)
-        ws.send(Buffer.concat([header, nal]))
-      }
+      await sendFormat(width, height)
       return
     }
     if (!live || params.get('jpeg') !== '1') return ws.send('unavailable')
@@ -140,6 +150,8 @@ async function fixture(page, { live = false, hevc = false } = {}) {
     events,
     streams,
     video,
+    sendFormat,
+    sendVideo: (data) => hevcSocket.send(data),
     login,
     revoke: () => {
       loggedIn = false
@@ -345,6 +357,139 @@ test('HEVC uses the selected codec and bitrate and maps the entire aligned pictu
   }
   await choose('#bitrate', '0')
   expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '30', codec: 'h265' })
+  expect(requests.screenshots).toBe(0)
+})
+
+test('temporary downscaling requires explicit consent and cannot override fixed choices', async ({
+  page,
+}) => {
+  const { login, requests } = await fixture(page, { live: true })
+  await login(false)
+  await expect(page.locator('#recovery')).toBeVisible()
+  await page.click('#open-settings')
+  const option = page.getByLabel('弱网时允许降低分辨率')
+  await expect(option).not.toBeChecked()
+  await option.check()
+  await expect.poll(() => requests.streams.at(-1)).toEqual({ size: '0', fps: '60', adaptive: '1' })
+  await page.selectOption('#stream-mode', 'h265')
+  await expect
+    .poll(() => requests.streams.at(-1))
+    .toEqual({ size: '0', fps: '60', codec: 'h265', adaptive: '1' })
+  await page.selectOption('#bitrate', '8')
+  await expect(option).toBeHidden()
+  await expect
+    .poll(() => requests.streams.at(-1))
+    .toEqual({ size: '0', fps: '60', codec: 'h265', mbps: '8' })
+  await page.selectOption('#bitrate', '0')
+  await expect(option).toBeChecked()
+  await page.selectOption('#resolution', '720')
+  await expect(option).toBeHidden()
+  await expect.poll(() => requests.streams.at(-1)).toEqual({ size: '720', fps: '60', codec: 'h265' })
+  await page.selectOption('#resolution', '1600')
+  await expect
+    .poll(() => requests.streams.at(-1))
+    .toEqual({ size: '1600', fps: '60', codec: 'h265', adaptive: '1' })
+  await page.selectOption('#stream-mode', 'jpeg')
+  await expect(option).toBeHidden()
+  await expect.poll(() => requests.streams.at(-1)).toEqual({ size: '1600', fps: '60', jpeg: '1' })
+  await page.reload()
+  await expect(page.locator('#recovery')).toBeVisible()
+  await page.click('#open-settings')
+  await expect(option).not.toBeChecked()
+  expect(requests.streams.at(-1).adaptive).toBeUndefined()
+})
+
+test('a slow decoder waits for a new keyframe on the same connection and reports adaptive rate', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.decoded = []
+    window.VideoDecoder = class {
+      constructor({ output }) {
+        this.output = output
+        this.decodeQueueSize = 0
+      }
+      configure(config) {
+        this.config = config
+      }
+      decode(chunk) {
+        window.decoded.push([chunk.type, chunk.timestamp])
+        const canvas = document.createElement('canvas')
+        canvas.width = this.config.codedWidth
+        canvas.height = this.config.codedHeight
+        this.output(new VideoFrame(canvas, { timestamp: chunk.timestamp }))
+        this.decodeQueueSize = 9
+      }
+      close() {
+        this.state = 'closed'
+      }
+    }
+  })
+  const { login, requests, events, sendFormat, sendVideo } = await fixture(page, { hevc: true })
+  await login(false)
+  await expect(page.locator('#recovery')).toBeVisible()
+  await page.click('#more')
+  await page.check('#adaptive-size')
+  await expect.poll(() => requests.streams.at(-1).adaptive).toBe('1')
+  await page.selectOption('#stream-mode', 'h265')
+  await expect(page.locator('#display')).toBeVisible()
+  const n = requests.streams.length
+  const packet = (key, pts) => {
+    const data = hevcFixture().frame
+    const header = Buffer.alloc(12)
+    header.writeUInt32BE(pts, 4)
+    header.writeUInt32BE(data.length, 8)
+    if (key) header[0] = 0x20
+    sendVideo(Buffer.concat([header, data]))
+  }
+  packet(false, 17000)
+  packet(false, 34000)
+  await expect.poll(() => requests.sync).toBe(1)
+  await expect(page.locator('#display')).toBeVisible()
+  expect(await page.evaluate(() => window.decoded)).toEqual([['key', 0]])
+  sendVideo(JSON.stringify({ bitrate: 3_500_000, skipped: 9 }))
+  packet(true, 51000)
+  await expect
+    .poll(() => page.evaluate(() => window.decoded))
+    .toEqual([
+      ['key', 0],
+      ['key', 51000],
+    ])
+  await expect(page.locator('#stream-details')).toContainText('目标 3.5 Mbps')
+  await expect(page.locator('#network-info')).toContainText('已跳过 9 帧')
+  await expect(page.locator('#bitrate option:checked')).toHaveText('自动 · 3.5 Mbps')
+  await expect(page.locator('#bitrate')).toHaveValue('0')
+  await expect(page.locator('#resolution')).toHaveValue('0')
+  // Automatic downscaling and recovery carry a session header and keyframe
+  // over this same socket. Always send touches in the last displayed extent.
+  await page.click('#tools [data-close]')
+  for (const [w, h, mbps] of [
+    [480, 1072, 1.5],
+    [1072, 2400, 24],
+  ]) {
+    sendVideo(JSON.stringify({ bitrate: mbps * 1_000_000, skipped: 9 }))
+    await sendFormat(w, h, async () => {
+      await expect(page.locator('#stream-details')).toContainText('目标 ' + mbps + ' Mbps')
+      const old = await page.locator('#display').evaluate((c) => ({ width: c.width, height: c.height }))
+      const before = events.length
+      await page.locator('#display').click()
+      await expect.poll(() => events.length).toBe(before + 2)
+      expect(events[before]).toMatchObject({ action: 'down', ...old })
+    })
+    await expect(page.locator('#dimensions')).toHaveText(w + ' × ' + h)
+    await expect(page.locator('#stream-details')).toContainText('目标 ' + mbps + ' Mbps')
+    await expect(page.locator('#quality')).toHaveValue('0')
+    const { rect } = await assertLayout(page)
+    const before = events.length
+    await page.mouse.click(rect.x + rect.width * 0.92, rect.y + rect.height * 0.07)
+    await expect.poll(() => events.length).toBe(before + 2)
+    expect(events[before]).toMatchObject({ action: 'down', width: w, height: h })
+    expect(Math.abs(events[before].x / w - 0.92) * rect.width).toBeLessThan(1.5)
+    expect(Math.abs(events[before].y / h - 0.07) * rect.height).toBeLessThan(1.5)
+  }
+  await expect(page.locator('#network-info')).not.toContainText('弱网')
+  await expect(page.locator('#bitrate option:checked')).toHaveText('自动 · 24 Mbps')
+  expect(requests.streams).toHaveLength(n)
   expect(requests.screenshots).toBe(0)
 })
 

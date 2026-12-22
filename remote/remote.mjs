@@ -1,4 +1,4 @@
-import { bitrateMenu, frameRate, rotationPanel, streamSummary } from './display.mjs'
+import { bitrateMenu, frameRate, rotationPanel, streamSummary, targetMbps } from './display.mjs'
 import { configuration, mediaSource, playVideo } from './mse.mjs'
 import { bindPhoneInput } from './input.mjs'
 
@@ -7,6 +7,8 @@ const canvas = $('display')
 const native = $('native-video')
 const rate = frameRate($('fps'))
 const details = $('stream-details')
+const network = $('network-info')
+let effectiveMbps = 0
 const quality = $('quality')
 const resolution = $('resolution')
 // The toolbar and settings dialog share the same long-edge limits.
@@ -119,6 +121,17 @@ window.addEventListener('resize', viewportChanged)
 window.addEventListener('pageshow', viewportChanged)
 window.visualViewport?.addEventListener('resize', viewportChanged)
 viewportChanged()
+function describeLive(w, h, player) {
+  details.textContent = streamSummary(
+    codec(),
+    w,
+    h,
+    Number(quality.value),
+    Number(fpsLimit.value),
+    Number(bitrate.value) || effectiveMbps,
+  )
+  $('state').title = details.textContent + ' · ' + (player ? '原生播放器' : 'WebCodecs')
+}
 function present(w, h, mode, player = false) {
   clearTimeout(streamTimer)
   rate.tick()
@@ -133,15 +146,7 @@ function present(w, h, mode, player = false) {
     $('dimensions').textContent = w + ' × ' + h
     details.classList.remove('pending')
     if (mode === 'live') {
-      details.textContent = streamSummary(
-        codec(),
-        w,
-        h,
-        Number(quality.value),
-        Number(fpsLimit.value),
-        Number(bitrate.value),
-      )
-      $('state').title = details.textContent + ' · ' + (player ? '原生播放器' : 'WebCodecs')
+      describeLive(w, h, player)
     } else {
       details.textContent = (mode === 'jpeg' ? 'JPEG' : '截图') + ' · ' + $('dimensions').textContent
     }
@@ -170,6 +175,8 @@ function reset(message) {
   $('dimensions').textContent = ''
   details.textContent = message
   details.classList.add('pending')
+  if (effectiveMbps) showTarget(0)
+  network.hidden = true
   quality.title = '投屏分辨率'
   generation++
   clearTimeout(streamTimer)
@@ -202,6 +209,7 @@ function signedOut(message = '') {
   $('password').value = ''
   if (!message) $('remember').checked = false
   mode.value = 'direct'
+  adaptiveSize.checked = false
   describeMode()
   $('password').type = 'password'
   $('show-password').textContent = '显示'
@@ -309,20 +317,29 @@ function unavailable(reason) {
 const mode = $('stream-mode')
 const fpsLimit = $('fps-limit')
 const bitrate = $('bitrate')
+const adaptiveSize = $('adaptive-size')
 const codec = () => (mode.value === 'h265' ? 'h265' : 'h264')
 const codecName = () => (codec() === 'h265' ? 'H.265' : 'H.264')
 // Start every visit in direct mode, even if the browser restored form fields.
 mode.value = 'direct'
+adaptiveSize.checked = false
+function showTarget(mbps) {
+  effectiveMbps = mbps
+  const auto = mbps || targetMbps(Number(quality.value), Number(fpsLimit.value))
+  bitrate.options[0].text = '自动 · ' + auto + ' Mbps'
+}
 function describeMode() {
   resolution.value = quality.value
   resolution.disabled = quality.disabled = fpsLimit.disabled = mode.value === 'still'
   bitrate.disabled = mode.value === 'jpeg' || mode.value === 'still'
   bitrate.hidden = bitrate.disabled
+  adaptiveSize.disabled = bitrate.disabled || Number(bitrate.value) > 0 || quality.value === '720'
+  $('adaptive-option').hidden = adaptiveSize.disabled
   $('tools').querySelector('label[for="bitrate"]').hidden = bitrate.disabled
   bitrateMenu(bitrate, Number(quality.value), Number(fpsLimit.value), Number(bitrate.value))
   $('mode-info').textContent = {
-    direct: '选择后立即生效。自动码率随分辨率和帧率调整，手动选择后保持固定。',
-    h265: '选择后立即生效。手动码率保持固定。手机编码器可能会略微缩小画面尺寸。',
+    direct: '自动码率会随网络状况调整，最高值取决于分辨率和帧率。手动选择后保持固定。',
+    h265: '自动码率会随网络状况调整，手动选择后保持固定。编码器可能会略微缩小画面尺寸。',
     jpeg: '可调整分辨率。电脑逐帧转为 JPEG，不使用视频码率，最多 20 FPS。',
     still: '定时获取原始尺寸的手机截图。切换到直传模式可调整分辨率、码率和帧率。',
   }[mode.value]
@@ -361,6 +378,38 @@ function live(id, jpeg, player) {
     needKey = true
   let rendering = false,
     queued
+  const maxPending = Math.max(3, Math.ceil(Number(fpsLimit.value) * 0.12))
+  let newestTimestamp = 0
+  let lastDraw = -Infinity
+  let changingSize = false
+  function report(data) {
+    const { bitrate: bits, skipped } = JSON.parse(data)
+    if (!Number.isSafeInteger(bits) || bits < 1 || !Number.isSafeInteger(skipped) || skipped < 0) return
+    const messages = []
+    if (!jpeg && bitrate.value === '0') {
+      const ceiling = targetMbps(Number(quality.value), Number(fpsLimit.value))
+      const next = Math.min(bits / 1000000, ceiling)
+      changingSize =
+        adaptiveSize.checked && !adaptiveSize.disabled && next !== (effectiveMbps || ceiling)
+      showTarget(next)
+      if (effectiveMbps < ceiling) {
+        messages.push('弱网调节中，上限 ' + ceiling + ' Mbps')
+      }
+      if (!canvas.hidden) describeLive(canvas.width, canvas.height, player)
+    }
+    if (skipped) messages.push('转发时已跳过 ' + skipped + ' 帧')
+    if (skipped >= 16 && !jpeg && bitrate.value !== '0') {
+      messages.push('如仍卡顿，建议改用自动码率')
+    }
+    network.textContent = messages.join(' · ')
+    network.hidden = !messages.length
+  }
+  function resync() {
+    needKey = true
+    if (ws?.readyState === WebSocket.OPEN) ws.send('sync')
+    clearTimeout(streamTimer)
+    streamTimer = setTimeout(() => fail('等待关键帧超时'), 10000)
+  }
   function fail(message) {
     if (generation === id) unavailable(message + '。请重试或在设置里更改传输模式。')
   }
@@ -424,8 +473,13 @@ function live(id, jpeg, player) {
     const current = new VideoDecoder({
       output(frame) {
         try {
-          if (id === generation && decoder === current)
-            draw(frame, frame.displayWidth, frame.displayHeight, 'live')
+          if (id !== generation || decoder !== current) return
+          // Decode references, but avoid painting every stale output in
+          // a burst. Always paint the newest frame, even on a static phone.
+          const now = performance.now()
+          if (frame.timestamp < newestTimestamp && now - lastDraw < 40) return
+          draw(frame, frame.displayWidth, frame.displayHeight, 'live')
+          lastDraw = now
         } finally {
           frame.close()
         }
@@ -448,7 +502,11 @@ function live(id, jpeg, player) {
     if (flags & 0x80) {
       width = header.getUint32(4)
       height = header.getUint32(8)
-      if (width !== canvas.width || height !== canvas.height) {
+      // A size change may precede its keyframe over a slow link. The server
+      // can map taps on the still-visible picture for an adaptive resize.
+      const mapped = changingSize && !canvas.hidden && width > height === canvas.width > canvas.height
+      changingSize = false
+      if (!mapped && (width !== canvas.width || height !== canvas.height)) {
         resizing = true
         input.cancel()
       }
@@ -462,17 +520,28 @@ function live(id, jpeg, player) {
     const bytes = new Uint8Array(data, 12)
     if (flags & 0x40) return configure(bytes)
     const key = !!(flags & 0x20)
-    if (!config || !decoder || (!key && needKey)) return
-    needKey = false
+    if (!config || (!key && needKey)) return
     const timestamp = Number(header.getBigUint64(0) & ((1n << 61n) - 1n))
-    if (player) return decoder.push(bytes, key, timestamp)
+    needKey = false
+    if (player) {
+      if (decoder.push(bytes, key, timestamp) === false) resync()
+      return
+    }
+    if (decoder && decoder.decodeQueueSize >= maxPending) {
+      closeDecoder()
+      if (!key) return resync()
+    }
+    if (!decoder) {
+      configure(config)
+      needKey = false
+    }
+    newestTimestamp = timestamp
     let payload = bytes
     if (key) {
       payload = new Uint8Array(config.length + bytes.length)
       payload.set(config)
       payload.set(bytes, config.length)
     }
-    if (decoder.decodeQueueSize > 32) return fail('浏览器解码积压，请降低帧率或画质')
     decoder.decode(
       new EncodedVideoChunk({
         type: key ? 'key' : 'delta',
@@ -485,6 +554,7 @@ function live(id, jpeg, player) {
   try {
     const params = new URLSearchParams({ size: quality.value, fps: fpsLimit.value })
     if (jpeg) params.set('jpeg', '1')
+    if (adaptiveSize.checked && !adaptiveSize.disabled) params.set('adaptive', '1')
     if (hevc) params.set('codec', format)
     if (!jpeg && bitrate.value !== '0') params.set('mbps', bitrate.value)
     const socket = new WebSocket('wss://' + location.host + '/api/stream?' + params)
@@ -502,6 +572,14 @@ function live(id, jpeg, player) {
     socket.onmessage = ({ data }) => {
       if (id !== generation) return
       if (data === 'unavailable') return fail('手机未能启动 ' + name + ' 编码')
+      if (typeof data === 'string') {
+        try {
+          report(data)
+        } catch {
+          fail('投屏状态异常')
+        }
+        return
+      }
       if (!(data instanceof ArrayBuffer) || data.byteLength < 12) return fail('视频数据异常')
       if (jpeg) return void imagePacket(data)
       try {
@@ -550,7 +628,8 @@ resolution.onchange = () => {
   quality.value = resolution.value
   applyStreamSettings()
 }
-for (const select of [quality, mode, bitrate, fpsLimit]) select.onchange = applyStreamSettings
+for (const select of [quality, mode, bitrate, fpsLimit, adaptiveSize])
+  select.onchange = applyStreamSettings
 $('use-avc').onclick = () => {
   mode.value = 'direct'
   applyStreamSettings()

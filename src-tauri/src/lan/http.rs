@@ -335,10 +335,14 @@ struct StreamOptions {
     jpeg: Option<String>,
     codec: VideoCodec,
     mbps: u16,
+    adaptive: Option<String>,
 }
 impl StreamOptions {
     fn resolve(self) -> Result<VideoConfig, Code> {
-        if !matches!(self.jpeg.as_deref(), None | Some("1")) {
+        if !matches!(self.jpeg.as_deref(), None | Some("1"))
+            || !matches!(self.adaptive.as_deref(), None | Some("1"))
+            || (self.adaptive.is_some() && (self.jpeg.is_some() || self.mbps != 0))
+        {
             return Err(Code::BAD_REQUEST);
         }
         VideoOptions {
@@ -358,6 +362,13 @@ async fn websocket(
     Query(options): Query<StreamOptions>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Code> {
+    let adaptation = if options.jpeg.is_some() || options.mbps != 0 {
+        stream::Adaptation::Fixed
+    } else if options.adaptive.is_some() {
+        stream::Adaptation::BitrateAndSize
+    } else {
+        stream::Adaptation::Bitrate
+    };
     let config = options.resolve()?;
     // Two browsers may be watching while one replaces its socket to select
     // another quality. Let the closing connection release its slot first.
@@ -374,7 +385,7 @@ async fn websocket(
         .max_frame_size(2048)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            stream::session(socket, app, grant, config).await;
+            stream::session(socket, app, grant, config, adaptation).await;
         }))
 }
 
@@ -394,7 +405,11 @@ mod tests {
         assert!(parse("codec=h265&size=1920&fps=30&mbps=8").is_ok());
         assert_ne!(parse("codec=h265"), parse("codec=h264"));
         assert!(parse("size=1080&jpeg=1").unwrap().jpeg());
+        assert_eq!(parse("codec=h265&adaptive=1"), parse("codec=h265"));
         for bad in [
+            "adaptive=0",
+            "adaptive=1&mbps=8",
+            "jpeg=1&adaptive=1",
             "codec=h263",
             "codec=h265%20foo",
             "codec=h265&jpeg=1",

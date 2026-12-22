@@ -225,9 +225,50 @@ impl VideoConfig {
         self.jpeg
     }
 
+    pub fn bitrate(self) -> u32 {
+        self.bitrate
+    }
+
+    pub fn bandwidth_floor(scale: bool) -> u32 {
+        // Only a viewer who accepted a smaller picture can fall below
+        // the lowest manual preset. Keep the full-size image legible.
+        if scale { 500_000 } else { 1_000_000 }
+    }
+
+    /// Cap automatic streams without changing the selected codec or FPS.
+    /// Only a viewer who explicitly opted in may get a smaller picture.
+    pub fn for_bandwidth(self, bits_per_second: u32, scale: bool) -> Self {
+        let bitrate = bits_per_second.clamp(Self::bandwidth_floor(scale), self.bitrate);
+        let mut size = self.size;
+        if scale && bitrate < self.bitrate {
+            let limit = match bitrate {
+                ..=1_000_000 => 720,
+                1_000_001..=3_500_000 => 1080,
+                3_500_001..=7_000_000 => 1600,
+                7_000_001..=12_000_000 => 1920,
+                _ => 0,
+            };
+            if size == 0 || (limit != 0 && limit < size) {
+                size = limit;
+            }
+        }
+        Self {
+            bitrate,
+            size,
+            ..self
+        }
+    }
+
     fn arguments(self) -> String {
-        // No frame reordering. Only the JPEG converter needs Baseline AVC.
-        let profile = if self.jpeg { "profile=1," } else { "" };
+        // Make regular random access possible after a lost prediction chain.
+        // The JPEG converter always decodes the full chain locally.
+        let profile = if self.jpeg {
+            "profile=1,"
+        } else if self.bitrate <= 8_000_000 {
+            "i-frame-interval=1,"
+        } else {
+            "i-frame-interval=2,"
+        };
         format!(
             "video_codec={} max_size={} max_fps={} video_bit_rate={} video_codec_options={profile}max-bframes=0,latency=0",
             self.codec.name(),
@@ -238,24 +279,68 @@ impl VideoConfig {
     }
 }
 
-impl Session {
-    async fn open(adb: &Adb, serial: &str, config: Option<VideoConfig>) -> Result<Self> {
-        let scid = format!("{:08x}", Uuid::new_v4().as_fields().0 & 0x7fff_ffff);
-        let remote = format!("/data/local/tmp/aaphone-{scid}.jar");
-        let socket_name = format!("scrcpy_{scid}");
+// A viewer can disconnect or cancel a bitrate change between the upload
+// and scrcpy startup. Keep cleanup armed until the early unlink succeeds.
+struct ServerJar {
+    adb: Adb,
+    serial: String,
+    path: String,
+    removed: bool,
+}
+
+impl ServerJar {
+    async fn upload(adb: &Adb, serial: &str, scid: u32) -> Result<Self> {
+        let remote = Self {
+            adb: adb.clone(),
+            serial: serial.to_owned(),
+            path: format!("/data/local/tmp/aaphone-{scid:08x}.jar"),
+            removed: false,
+        };
         let mut jar = tempfile::Builder::new()
             .prefix("aaphone-")
             .suffix(".jar")
             .tempfile()?;
         jar.write_all(SERVER)?;
         jar.flush()?;
-        adb.push_server(serial, jar.path(), &remote).await?;
-        drop(jar);
+        adb.push_server(serial, jar.path(), &remote.path).await?;
+        Ok(remote)
+    }
+
+    async fn unlink(&mut self) {
+        self.removed = self
+            .adb
+            .shell(&self.serial, &["rm", "-f", &self.path])
+            .await
+            .is_ok();
+    }
+}
+
+impl Drop for ServerJar {
+    fn drop(&mut self) {
+        if !self.removed
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            let adb = self.adb.clone();
+            let serial = self.serial.clone();
+            let path = self.path.clone();
+            rt.spawn(async move {
+                let _ = adb.shell(&serial, &["rm", "-f", &path]).await;
+            });
+        }
+    }
+}
+
+impl Session {
+    async fn open(adb: &Adb, serial: &str, config: Option<VideoConfig>) -> Result<Self> {
+        let scid = Uuid::new_v4().as_fields().0 & 0x7fff_ffff;
+        let socket_name = format!("scrcpy_{scid:08x}");
+        let mut jar = ServerJar::upload(adb, serial, scid).await?;
+        let remote = &jar.path;
         // All shell arguments here are generated constants, including the unique hex filename.
         let video = config.is_some();
         let options = config.map(VideoConfig::arguments).unwrap_or_default();
         let shell = format!(
-            "trap 'rm -f {remote}' EXIT; CLASSPATH={remote} app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid} log_level=warn tunnel_forward=true audio=false video={video} {options} control=true send_device_meta=false power_on=false clipboard_autosync=false cleanup=false"
+            "trap 'rm -f {remote}' EXIT; CLASSPATH={remote} app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid:08x} log_level=warn tunnel_forward=true audio=false video={video} {options} control=true send_device_meta=false power_on=false clipboard_autosync=false cleanup=false"
         );
         let mut process = adb.launch(serial, &["shell", &shell])?;
         let result = timeout(Duration::from_secs(12), async {
@@ -288,7 +373,7 @@ impl Session {
         })
         .await;
         // scrcpy has loaded all classes. Its own default cleanup uses the same early unlink.
-        let _ = adb.shell(serial, &["rm", "-f", &remote]).await;
+        jar.unlink().await;
         let (video, socket) = result.context("启动 scrcpy 超时")??;
         Ok(Self {
             video,
@@ -618,6 +703,32 @@ pub async fn paste(adb: &Adb, serial: &str, value: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires an explicitly selected physical phone"]
+    async fn cancelled_encoder_start_removes_its_own_upload() -> Result<()> {
+        let requested = std::env::var("AAPHONE_PHONE_SERIAL")?;
+        ensure!(!requested.trim().is_empty(), "请指定目标手机");
+        let adb = Adb::discover();
+        let serial = crate::adb::resolve(&adb.devices().await?, Some(&requested))?;
+        let id = Uuid::new_v4().as_fields().0 & 0x7fff_ffff;
+        let jar = ServerJar::upload(&adb, &serial, id).await?;
+        let path = jar.path.clone();
+        adb.shell(&serial, &["test", "-f", &path]).await?;
+        drop(jar);
+        timeout(Duration::from_secs(5), async {
+            while adb
+                .shell(&serial, &["test", "!", "-e", &path])
+                .await
+                .is_err()
+            {
+                sleep(Duration::from_millis(80)).await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
     #[test]
     fn encoder_presets_are_independent_of_manual_bitrate() {
         let auto = VideoOptions {
@@ -662,12 +773,29 @@ mod tests {
                 assert_eq!(
                     fixed.arguments(),
                     format!(
-                        "video_codec=h265 max_size={size} max_fps={fps} video_bit_rate=8000000 video_codec_options=max-bframes=0,latency=0"
+                        "video_codec=h265 max_size={size} max_fps={fps} video_bit_rate=8000000 video_codec_options=i-frame-interval=1,max-bframes=0,latency=0"
                     )
                 );
             }
         }
         let jpeg = auto.resolve(true).unwrap();
+        assert_eq!(base.for_bandwidth(u32::MAX, false), base);
+        assert_eq!(base.for_bandwidth(0, false).bitrate(), 1_000_000);
+        assert_eq!(base.for_bandwidth(1_500_000, false).bitrate(), 1_500_000);
+        assert_eq!(base.for_bandwidth(2_000_000, false).fps, base.fps);
+        assert_eq!(base.for_bandwidth(2_000_000, false).size, base.size);
+        assert_eq!(base.for_bandwidth(2_000_000, false).codec, base.codec);
+        assert_eq!(base.for_bandwidth(base.bitrate(), false), base);
+        assert_eq!(base.for_bandwidth(0, true).bitrate(), 500_000);
+        assert_eq!(base.for_bandwidth(500_000, true).size, 720);
+        assert_eq!(base.for_bandwidth(1_000_000, true).size, 720);
+        assert_eq!(base.for_bandwidth(2_000_000, true).size, 1080);
+        assert_eq!(base.for_bandwidth(4_000_000, true).size, 1600);
+        assert_eq!(base.for_bandwidth(8_000_000, true).size, 1920);
+        assert_eq!(base.for_bandwidth(base.bitrate(), true), base);
+        let small = VideoOptions::avc(720, 60).resolve(false).unwrap();
+        assert_eq!(small.for_bandwidth(2_000_000, true).size, 720);
+        assert!(!jpeg.arguments().contains("i-frame-interval"));
         assert!(jpeg.arguments().contains("profile=1,"));
         assert_eq!(jpeg.fps, 20);
         assert_ne!(jpeg, base);

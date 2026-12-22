@@ -62,6 +62,8 @@ cargo test --locked -p aaphone-core --test device scrcpy_stream -- --ignored
 cargo test --locked -p aaphone-core --test device scrcpy_hevc -- --ignored
 # 仅连接指定的这一台手机，用临时配置检查固定手机和恢复自动选择时的投屏
 cargo test --locked -p aaphone selection_preserves_same_phone_stream -- --ignored
+# 验证投屏启动被取消时，只清理本次上传到指定手机的临时文件
+cargo test --locked -p aaphone-core cancelled_encoder_start_removes_its_own_upload -- --ignored
 ```
 
 `check-phone.mjs` 只操作桌面已选中的手机或唯一在线的手机。可传 `--serial` 再次限定目标。它会打开 AAPhone，检查当前方向的截图尺寸，通过手机端按钮发两条测试通知，核对等待、订阅、客户端退出后的接收、分页和去重。测试只查询 AAPhone 的测试通知，保留本机收件记录，不保存截图，不操作剪贴板。两次通知都由手机端发出，首次运行若有发送权限提示，需在手机上确认。可选 `--input` 在默认同步范围下打开包名对话框，输入一个测试包名，逐字检查，再取消编辑并核对同步范围。追加 `--background` 会打开后台设置，退到桌面约 12 秒发送一条本应用测试通知，确认电脑入库、手机回执及两个 MCP 协议版本的资源更新。Rust 单独检查 H.264 会话、配置和关键帧。
@@ -92,11 +94,20 @@ Android 的 `PhoneListener` 只接受来自 ADB shell 或调试系统 root UID �
 
 投屏与通知各有独立的 ADB 通道。Rust 启动固定版本的 scrcpy 服务，转发 H.264 或 H.265 数据和触摸事件。Tauri 只向本地窗口发送二进制数据，WebCodecs 在前端解码。`crates/core/assets/scrcpy-server` 是上游发布的未修改依赖。更换版本时同步 Rust 启动参数、会话帧头、控制协议、第三方声明和 `tests/project.test.mjs` 的哈希，再做实体手机验收。
 
-局域网服务独立嵌入 `remote/` 的静态资源。浏览器通过同源 HTTPS 登录，WSS 在同一个连接中传输视频、触摸、按键和直接输入的 ASCII。默认原画使用 scrcpy 的 `max_size=0`，帧率上限默认 60，可选 30 或 15。自动码率时，原画、1920、1600、1080、720 在 60 FPS 下的目标码率依次为 24、18、13.5、9、4.5 Mbps，在 30 和 15 FPS 下为 16、12、9、6、3 Mbps。直传支持手动指定目标码率，WSS 查询参数 `codec` 只接受 `h264`（默认）或 `h265`，`mbps` 只接受 0（自动）或 1 到 48 的整数。JPEG 兼容请求不能同时指定 HEVC 或手动码率。实际帧率按最终画面更新计数。相同设备、分辨率上限、实际帧率上限、编码、目标码率和传输模式的连接共享一条采集通道，新订阅者从新配置和关键帧开始。每个连接有独立的有界队列，触控按来源区分。
+局域网服务独立嵌入 `remote/` 的静态资源。浏览器通过同源 HTTPS 登录，WSS 在同一个连接中传输视频、触摸、按键和直接输入的 ASCII。默认原画使用 scrcpy 的 `max_size=0`，帧率上限默认 60，可选 30 或 15。自动码率时，原画、1920、1600、1080、720 在 60 FPS 下的目标码率上限依次为 24、18、13.5、9、4.5 Mbps，在 30 和 15 FPS 下为 16、12、9、6、3 Mbps。直传支持手动指定目标码率，WSS 查询参数 `codec` 只接受 `h264`（默认）或 `h265`，`mbps` 只接受 0（自动）或 1 到 48 的整数。JPEG 兼容请求不能同时指定 HEVC 或手动码率。实际帧率按最终画面更新计数。相同设备、分辨率上限、实际帧率上限、编码、目标码率和传输模式的连接共享一条采集通道，新订阅者从新配置和关键帧开始。每个连接独立记录消费进度，触控按来源区分。
 
 网页使用 WebCodecs 解码 Annex B 格式的 H.264 和 [H.265](https://www.w3.org/TR/webcodecs-hevc-codec-registration/)。HEVC 关键帧携带 VPS、SPS 和 PPS。原生播放器路径在浏览器中把同一批 NAL 单元改为长度前缀，封装为分片 MP4 后交给 MediaSource 或 ManagedMediaSource。HEVC 的 `hvc1` 样本项使用 `hvcC` 保存完整参数集。触摸坐标按实际画面尺寸换算，[scrcpy 会读取编码器的尺寸对齐要求](https://github.com/Genymobile/scrcpy/blob/v5.0.1/server/src/main/java/com/genymobile/scrcpy/video/SurfaceEncoder.java#L70-L85)。编码器关闭 B 帧。直传失败只重试直传或显示设置入口。用户手动选择 JPEG 时，电脑用 OpenH264 解码 Baseline AVC 并转为 JPEG，最多 20 FPS。手动截图模式只使用按需截图和受限 HTTP 操作。
 
 每个已授权的投屏连接固定同一目标。网页资源禁止引用 Tauri IPC 或直接把剪贴板、通知内容和配置带入页面。改动访问限制时需运行网络、认证、吊销和真机测试。不要将手机标识、真实截图、证书私钥、密码、会话 Cookie 或本机配置提交到仓库。
+
+### 弱网投屏
+
+- 采集端只为每个格式保存会话头和编码参数。广播队列保留最多 16 个直传视频帧或 2 个 JPEG。JPEG 只取最新一帧。直传帧在队列里超过 210 毫秒且已有更新时可跳过。丢失参考帧后要等下一个关键帧，保留仍完整的静止画面。桌面和浏览器各自恢复。屏幕静止时可以通过 [scrcpy 的视频重置指令](https://github.com/Genymobile/scrcpy/blob/v5.0.1/server/src/main/java/com/genymobile/scrcpy/control/ControlMessage.java) 请求新画面，按采集源限制频率。
+- WSS 每发完一个视频帧就发送带序号的 Ping。浏览器原生 Pong 累计确认已接收的字节，无法证明已经显示。服务端按在途帧数和字节数限制发送。通常允许 6 个在途帧，低码率允许 8 至 12 个，JPEG 允许 2 个。稳定的高往返延迟可按带宽适当扩大窗口，直传最多 16 个。已进入 TCP 的字节无法撤回。
+- 自动码率由每个网页连接独立调节。持续排队或严重拥堵触发降档，默认下限为 1 Mbps。允许临时缩小画面时可降到 0.5 Mbps。连续收到及时确认后再尝试升档，大帧的传输速度可以限制单次升档幅度。新编码器提供首个关键帧后才切换，沿用原来的 WebSocket。切换避开拖动操作，并换算切换期间仍按旧画面发来的触摸点。编码器资源不足时保留原流。
+- 只有自动码率的 H.264 和 H.265 直传允许查询参数 `adaptive=1`，表示同时允许临时降低最长边上限。缺省时只调码率。手动码率和 JPEG 都不参与自动调节。服务器按需发出文本状态，例如 `{"bitrate":1500000,"skipped":37}`。单位为 bit/s，跳帧数仅统计此连接在服务端转发时跳过的帧。
+- 网页的 WebCodecs 解码积压时释放旧解码器，分片 MP4 路径会清理尚未提交的片段并追赶播放进度。两种路径都可通过 `sync` 请求从下一关键帧继续。直传保持用户选择的编码，兼容模式仍需手动开启。
+- 验收时分别模拟下行限速和固定传播延迟，观察设置中的当前目标、实际尺寸和恢复情况。使用带独立序号的触摸标记测量从浏览器按下到标记出现在解码画面的时间，同时记录成功匹配数。网络收帧数、显示帧率、操作反馈延迟应分别统计。只保留汇总值，不保存屏幕或凭据。
 
 ## 输入与坐标回归
 
