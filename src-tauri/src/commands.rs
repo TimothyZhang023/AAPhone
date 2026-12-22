@@ -1,8 +1,10 @@
+use crate::capture::{Controller, Pool};
 use aaphone_core::{
     Host,
     adb::resolve,
     android::{Action, Info, Node},
-    mirror::{Control, StreamInput, Video},
+    mirror::StreamInput,
+    rotation::{Change, Rotation},
     store::{Page, Query, now},
 };
 use anyhow::Result;
@@ -15,6 +17,16 @@ use tauri::{
 use tokio::{sync::Mutex, task::JoinHandle};
 
 type Reply<T> = Result<T, String>;
+
+#[tauri::command]
+pub async fn phone_rotation(
+    host: State<'_, Host>,
+    serial: String,
+    change: Change,
+) -> Reply<Rotation> {
+    let target = host.target(Some(&serial)).await.map_err(message)?;
+    host.adb.rotation(&target, change).await.map_err(message)
+}
 fn message(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -22,7 +34,7 @@ fn message(e: impl std::fmt::Display) -> String {
 struct Running {
     serial: String,
     id: u32,
-    control: Arc<Mutex<Control>>,
+    control: Arc<Controller>,
     task: JoinHandle<()>,
 }
 
@@ -33,9 +45,12 @@ impl Drop for Running {
 }
 
 #[derive(Default)]
-pub struct MirrorSlot(Mutex<Option<Running>>);
+pub struct MirrorSlot(Mutex<Option<Running>>, Pool);
 
 impl MirrorSlot {
+    pub fn new(pool: Pool) -> Self {
+        Self(Mutex::new(None), pool)
+    }
     async fn close(&self, id: u32) {
         let mut slot = self.0.lock().await;
         if slot.as_ref().is_some_and(|v| v.id == id) {
@@ -55,7 +70,7 @@ impl MirrorSlot {
         }
     }
 
-    async fn controller(&self, serial: &str, id: Option<u32>) -> Option<Arc<Mutex<Control>>> {
+    async fn controller(&self, serial: &str, id: Option<u32>) -> Option<Arc<Controller>> {
         let slot = self.0.lock().await;
         slot.as_ref()
             .filter(|running| {
@@ -159,7 +174,7 @@ pub async fn device_action(
     } = action
         && let Some(ctrl) = mirror.controller(&serial, None).await
     {
-        ctrl.lock().await.paste(text).await.map_err(message)?;
+        ctrl.paste(text).await.map_err(message)?;
         return Ok(json!({"serial":serial,"dispatched":true,"clipboard_replaced":true}));
     }
     host.adb.act(&serial, action).await.map_err(message)
@@ -230,17 +245,20 @@ pub async fn mirror_start(
     serial: String,
     id: u32,
     max_size: u16,
+    max_fps: u16,
     frames: Channel<Response>,
 ) -> Reply<()> {
     let mut slot = mirror.0.lock().await;
     slot.take();
     let serial = host.target(Some(&serial)).await.map_err(message)?;
-    let (mut video, control) = Video::open(&host.adb, &serial, max_size)
+    let (mut video, control) = mirror
+        .1
+        .subscribe(&host.adb, &serial, max_size, max_fps, false)
         .await
         .map_err(message)?;
     let task = tokio::spawn(async move {
         while let Ok(bytes) = video.next_packet().await {
-            if frames.send(Response::new(bytes)).is_err() {
+            if frames.send(Response::new(Vec::<u8>::from(bytes))).is_err() {
                 return;
             }
         }
@@ -249,7 +267,7 @@ pub async fn mirror_start(
     *slot = Some(Running {
         serial,
         id,
-        control: Arc::new(Mutex::new(control)),
+        control,
         task,
     });
     Ok(())
@@ -271,8 +289,7 @@ pub async fn touch(
     let Some(controller) = mirror.controller(&serial, Some(id)).await else {
         return Err("预览会话已结束".into());
     };
-    let mut control = controller.lock().await;
-    control.input(event).await.map_err(message)
+    controller.input(event).await.map_err(message)
 }
 
 #[tauri::command]
@@ -302,13 +319,32 @@ mod tests {
             db: Store::open(dir.path())?,
         };
         anyhow::ensure!(host.target(None).await? == serial, "请只连接指定的实体手机");
-        let (mut video, control) = Video::open(&host.adb, &serial, 720).await?;
-        tokio::time::timeout(Duration::from_secs(10), video.next_packet()).await??;
         let mirror = MirrorSlot::default();
+        let (mut video, control) = mirror
+            .1
+            .subscribe(&host.adb, &serial, 720, 30, false)
+            .await?;
+        tokio::time::timeout(Duration::from_secs(10), video.next_packet()).await??;
+        let (mut remote, _remote_control) = mirror
+            .1
+            .subscribe(&host.adb, &serial, 720, 30, false)
+            .await?;
+        assert!(video.shares_with(&remote));
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let mut flags = 0;
+            while flags != 0xe0 {
+                let packet = remote.next_packet().await?;
+                flags |= packet[0] & 0xe0;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        drop(remote);
+        tokio::time::timeout(Duration::from_secs(8), video.next_packet()).await??;
         *mirror.0.lock().await = Some(Running {
             serial: serial.clone(),
             id: 7,
-            control: Arc::new(Mutex::new(control)),
+            control,
             task: tokio::spawn(async move { while video.next_packet().await.is_ok() {} }),
         });
         for selected in [Some(serial.clone()), None] {

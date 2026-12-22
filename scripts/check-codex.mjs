@@ -65,7 +65,7 @@ host.stdin.on('error', fail)
 host.on('exit', (code) => fail(new Error('Codex exited ' + code)))
 try {
   await call('initialize', {
-    clientInfo: { name: 'aaphone_check', version: '0.3.1' },
+    clientInfo: { name: 'aaphone_check', version: '0.3.2' },
     capabilities: { experimentalApi: true },
   })
   send({ method: 'initialized' })
@@ -131,6 +131,7 @@ try {
     server.toolsError ?? '',
   )
   assert(tools.includes('android_devices'))
+  assert(tools.includes('android_rotation'))
   assert(tools.includes('notifications_wait'))
   const run = async (tool, args = {}) => {
     const result = await call('mcpServer/tool/call', {

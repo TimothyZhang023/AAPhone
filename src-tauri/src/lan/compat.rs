@@ -1,5 +1,5 @@
 //! A browser without VideoDecoder still gets the live scrcpy controls. Convert
-//! H.264 to JPEG locally and only for the life of this authenticated socket.
+//! H.264 to JPEG locally and once per explicitly requested compatibility stream.
 use anyhow::{Result, ensure};
 use jpeg_encoder::{Encoder, ImageBuffer, JpegColorType};
 use openh264::{
@@ -7,7 +7,7 @@ use openh264::{
     formats::YUVSource,
 };
 
-pub(super) struct Converter {
+pub(crate) struct Converter {
     decoder: Decoder,
     config: Vec<u8>,
 }

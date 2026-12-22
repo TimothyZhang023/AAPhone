@@ -1,11 +1,27 @@
 import { Channel } from '@tauri-apps/api/core'
 import { ScrcpyVideoCodecId } from '@yume-chan/scrcpy'
 import { WebCodecsVideoDecoder } from '@yume-chan/scrcpy-decoder-webcodecs'
+import { frameRate, rotationPanel, type Rotation } from '../remote/display.mjs'
 import { bindPhoneInput } from '../remote/input.mjs'
 import { call, action } from './api'
-import { $, bind, el, icon, setIcon, toast } from './ui'
+import {
+  $,
+  bind,
+  body,
+  button,
+  check,
+  close,
+  el,
+  field,
+  foot,
+  icon,
+  note,
+  setIcon,
+  show,
+  toast,
+} from './ui'
 
-type Mode = 'offline' | 'starting' | 'paused' | 'live' | 'compat'
+type Mode = 'offline' | 'starting' | 'paused' | 'live' | 'still' | 'error'
 
 const viewport = $('viewport')
 const frame = $('phone')
@@ -21,6 +37,9 @@ export class Preview {
   private serial: string | null = null
   private id = 0
   private mode: Mode = 'offline'
+  private rate = frameRate($('fps'))
+  private maxFps = 60
+  private still = false
   private decoder?: WebCodecsVideoDecoder
   private timer?: number
   private reconnectTimer?: number
@@ -35,6 +54,7 @@ export class Preview {
     quality.onchange = () => {
       if (this.serial && this.mode !== 'paused') void this.start()
     }
+    bind('display-settings', () => this.settings())
     bind('focus', () => this.focus())
     window.addEventListener('keydown', (event) => {
       if ($<HTMLDialogElement>('dialog').open) return
@@ -47,6 +67,56 @@ export class Preview {
       fallback: (data) => this.enqueue((serial) => action(serial, data)),
       compose,
     })
+  }
+
+  private settings() {
+    const serial = this.serial
+    if (!serial) return
+    const active = show('投屏与方向设置')
+    const mode = el('select', 'field')
+    mode.id = 'stream-mode'
+    mode.append(new Option('H.264 直传', 'direct'), new Option('截图模式', 'still'))
+    mode.value = this.still ? 'still' : 'direct'
+    const fps = el('select', 'field')
+    fps.id = 'fps-limit'
+    for (const n of [60, 30, 15]) fps.append(new Option(n + ' FPS', String(n)))
+    fps.value = String(this.maxFps)
+    fps.disabled = this.still
+    mode.onchange = fps.onchange = () => {
+      close()
+      if (this.serial !== serial) return
+      this.still = mode.value === 'still'
+      quality.disabled = this.still
+      this.maxFps = Number(fps.value)
+      if (this.mode !== 'paused') void this.start()
+    }
+    const select = el('select', 'field')
+    select.id = 'rotation'
+    const { control: force, holder } = check('覆盖应用指定的方向')
+    force.id = 'force-rotation'
+    const apply = el('button', 'btn primary', '应用方向')
+    apply.id = 'apply-rotation'
+    const status = note('正在读取手机方向…')
+    status.id = 'rotation-status'
+    status.setAttribute('role', 'status')
+    body.append(
+      field('传输模式', mode),
+      field('帧率上限', fps),
+      note(
+        this.still
+          ? '截图模式每秒更新约一次，仅本次开启。'
+          : '直传使用手机编码的 H.264。画面静止时，实际显示帧率会降低。',
+      ),
+      field('手机方向', select),
+      holder,
+      status,
+    )
+    foot.append(button('关闭', close), apply)
+    const refresh = rotationPanel({ select, force, apply, status }, (change) => {
+      if (!active() || this.serial !== serial) throw new Error('手机已切换')
+      return call<Rotation>('phone_rotation', { serial, change })
+    })
+    void refresh()
   }
 
   private enqueue(task: (serial: string, id: number) => Promise<void>) {
@@ -66,7 +136,7 @@ export class Preview {
   }
 
   private get ready() {
-    return this.mode === 'live' || this.mode === 'compat'
+    return this.mode === 'live' || this.mode === 'still'
   }
 
   private warn = (e: unknown) => toast(String(e), true)
@@ -80,6 +150,8 @@ export class Preview {
     if (this.serial === serial) return
     this.stop()
     this.serial = serial
+    this.still = false
+    quality.disabled = false
     frame.hidden = !serial
     $('offline').hidden = !!serial
     if (!serial) {
@@ -91,6 +163,7 @@ export class Preview {
   }
 
   private stop() {
+    this.rate.reset()
     this.input.reset()
     const id = this.id++
     if (this.timer) window.clearTimeout(this.timer)
@@ -120,9 +193,15 @@ export class Preview {
     veil.hidden = live || mode === 'offline'
     if (!veil.hidden) {
       veil.replaceChildren(
-        mode === 'paused' ? icon('Pause') : icon('LoaderCircle', 'spin'),
+        mode === 'paused'
+          ? icon('Pause')
+          : mode === 'error'
+            ? icon('CircleAlert')
+            : icon('LoaderCircle', 'spin'),
         el('span', '', message),
       )
+      if (mode === 'error')
+        veil.append(el('span', 'stream-help', '请重试，或在投屏设置中手动选择截图模式。'))
     }
   }
 
@@ -156,26 +235,26 @@ export class Preview {
     const serial = this.serial,
       id = this.id
     this.indicate('starting', '启动投屏中')
+    streamLabel.title = ''
+    if (this.still) return this.snapshot(serial, id)
     let liveSince = 0
-    const fallback = (e: unknown, disconnected = false) => {
-      if (this.id !== id || this.mode === 'compat') return
+    const failed = (e: unknown, disconnected = false) => {
+      if (this.id !== id || this.mode === 'still') return
       const retry = disconnected || this.mode === 'live' || attempt > 0
       this.stop()
       const reason = e instanceof Error ? e.message : String(e)
       streamLabel.title = reason
-      this.indicate('starting', '切换到兼容模式')
-      void this.snapshot(serial, this.id)
-      // A short ADB outage may fall between device polls. Retry the stream after
-      // EOF, but leave permanently unsupported decoders in screenshot mode.
+      // An interrupted stream may retry H.264 only. Screenshots always
+      // require an explicit choice in display settings.
       const index = liveSince && performance.now() - liveSince > 30000 ? 0 : attempt
       if (retry && index < reconnectDelays.length) {
-        const fallbackId = this.id
-        const reconnect = () => {
-          if (fallbackId !== this.id || this.serial !== serial) return
-          if (this.input.active) this.reconnectTimer = window.setTimeout(reconnect, 500)
-          else void this.start(index + 1)
-        }
-        this.reconnectTimer = window.setTimeout(reconnect, reconnectDelays[index])
+        this.indicate('starting', '正在重新连接')
+        const retryId = this.id
+        this.reconnectTimer = window.setTimeout(() => {
+          if (retryId === this.id && this.serial === serial) void this.start(index + 1)
+        }, reconnectDelays[index])
+      } else {
+        this.indicate('error', '直传失败')
       }
     }
     try {
@@ -189,6 +268,7 @@ export class Preview {
           draw: (video) => {
             if (this.id !== id) return
             context.drawImage(video, 0, 0, canvas.width, canvas.height)
+            this.rate.tick()
             if (this.mode !== 'live') {
               liveSince = performance.now()
               this.indicate('live', '实时投屏')
@@ -199,11 +279,11 @@ export class Preview {
       })
       this.decoder = decoder
       const writer = decoder.writable.getWriter()
-      void writer.closed.catch(fallback)
+      void writer.closed.catch(failed)
       const frames = new Channel<ArrayBuffer>((raw) => {
         if (id !== this.id) return
         if (raw.byteLength < 12) {
-          fallback(new Error('投屏连接中断'), true)
+          failed(new Error('投屏连接中断'), true)
           return
         }
         const header = new DataView(raw)
@@ -213,7 +293,7 @@ export class Preview {
           return
         }
         const data = new Uint8Array(raw, 12)
-        if (flags & 0x40) void writer.write({ type: 'configuration', data }).catch(fallback)
+        if (flags & 0x40) void writer.write({ type: 'configuration', data }).catch(failed)
         else
           void writer
             .write({
@@ -222,18 +302,24 @@ export class Preview {
               data,
               pts: header.getBigUint64(0) & ((1n << 61n) - 1n),
             })
-            .catch(fallback)
+            .catch(failed)
       })
-      await call('mirror_start', { serial, id, maxSize: Number(quality.value), frames })
+      await call('mirror_start', {
+        serial,
+        id,
+        maxSize: Number(quality.value),
+        maxFps: this.maxFps,
+        frames,
+      })
       if (this.id !== id) {
         await call('mirror_stop', { id })
       } else {
         this.timer = window.setTimeout(() => {
-          if (id === this.id && this.mode === 'starting') fallback(new Error('未收到解码画面'))
+          if (id === this.id && this.mode === 'starting') failed(new Error('未收到解码画面'))
         }, 6000)
       }
     } catch (e) {
-      fallback(e)
+      failed(e)
     }
   }
 
@@ -246,7 +332,8 @@ export class Preview {
         if (this.id !== id) return
         this.size(bitmap.width, bitmap.height)
         context.drawImage(bitmap, 0, 0)
-        if (this.mode !== 'compat') this.indicate('compat', '截图模式')
+        this.rate.tick()
+        if (this.mode !== 'still') this.indicate('still', '截图模式')
       } finally {
         bitmap.close()
       }

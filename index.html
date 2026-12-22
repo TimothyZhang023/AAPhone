@@ -101,6 +101,7 @@
         <div class="stage-tools">
           <div id="stream-state" class="stream-state">
             <i class="lamp"></i><span id="stream-label">等待连接</span>
+            <span id="fps" title="实际显示帧率，画面静止时会降低">— FPS</span>
           </div>
           <div class="spacer"></div>
           <label class="quality" title="投屏最长边">
@@ -112,6 +113,15 @@
               <option value="1920">超清 1920</option></select
             ><i data-icon="ChevronDown"></i>
           </label>
+          <button
+            class="icon-btn"
+            data-phone
+            id="display-settings"
+            aria-label="投屏与方向设置"
+            title="投屏与方向设置"
+          >
+            <i data-icon="Settings2"></i>
+          </button>
           <button class="icon-btn" data-phone id="pause" aria-label="暂停投屏" title="暂停投屏">
             <i data-icon="Pause"></i>
           </button>

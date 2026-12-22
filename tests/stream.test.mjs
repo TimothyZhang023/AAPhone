@@ -1,0 +1,64 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { configuration, initialization, fragment } from '../remote/mse.mjs'
+
+// Synthetic NALs only. The payloads need not be decodable for a container test.
+const params = Uint8Array.of(0, 0, 0, 1, 0x67, 0x64, 0, 0x2a, 0x12, 0, 0, 1, 0x68, 0x33)
+function children(bytes, start = 0) {
+  const b = Buffer.from(bytes)
+  const result = {}
+  while (start < b.length) {
+    const length = b.readUInt32BE(start)
+    assert(length >= 8 && length + start <= b.length, 'Invalid box boundary')
+    const name = b.toString('ascii', start + 4, start + 8)
+    result[name] = b.subarray(start + 8, start + length)
+    start += length
+  }
+  assert.equal(start, b.length)
+  return result
+}
+test('AVC initialization preserves SPS, PPS, codec and display size', () => {
+  const c = configuration(params)
+  assert.equal(c.codec, 'avc1.64002a')
+  assert.throws(() => configuration(params.slice(0, 9)))
+  assert.throws(() => configuration(Uint8Array.of(1, 2, 3)))
+  assert.throws(() => initialization(c, 0, 720))
+  for (const [w, h] of [
+    [1080, 2400],
+    [2400, 1080],
+  ]) {
+    const { ftyp, moov } = children(initialization(c, w, h))
+    assert(ftyp && moov)
+    const { trak, mvex } = children(moov)
+    assert(children(mvex).trex)
+    const { tkhd, mdia } = children(trak)
+    assert.equal(tkhd.readUInt32BE(76), w * 65536)
+    assert.equal(tkhd.readUInt32BE(80), h * 65536)
+    const { stbl } = children(children(mdia).minf)
+    const { avc1 } = children(children(stbl).stsd, 8)
+    assert.equal(avc1.readUInt16BE(24), w)
+    assert.equal(avc1.readUInt16BE(26), h)
+    const { avcC } = children(avc1, 78)
+    assert.deepEqual(
+      [...avcC],
+      [1, ...c.profile, 255, 225, 0, c.sps.length, ...c.sps, 1, 0, c.pps.length, ...c.pps],
+    )
+  }
+})
+test('AVC fragments keep encoded bytes and track timing beyond a 32-bit timestamp', () => {
+  const nal = Uint8Array.of(0, 0, 1, 6, 5, 0, 0, 3, 1, 0, 0, 0, 1, 0x65, 0x21, 0xab)
+  const dts = 2 ** 32 + 390000
+  for (const key of [true, false]) {
+    const piece = fragment(nal, key, 43, dts, 16667)
+    const { moof, mdat } = children(piece)
+    const { mfhd, traf } = children(moof)
+    assert.equal(mfhd.readUInt32BE(4), 43)
+    const { trun, tfdt } = children(traf)
+    assert.equal(tfdt.readBigUInt64BE(4), BigInt(dts))
+    assert.equal(trun.readUInt32BE(8), piece.byteLength - mdat.byteLength)
+    assert.equal(trun.readUInt32BE(12), 16667)
+    assert.equal(trun.readUInt32BE(16), mdat.byteLength)
+    assert.equal(!!(trun.readUInt32BE(20) & 0x10000), !key)
+    assert.deepEqual([...mdat], [0, 0, 0, 6, 6, 5, 0, 0, 3, 1, 0, 0, 0, 3, 0x65, 0x21, 0xab])
+  }
+})

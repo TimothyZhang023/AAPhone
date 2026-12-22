@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 
-// Only Tauri's IPC boundary is replaced. The actual UI, decoder fallback and event handlers run.
+// Only Tauri's IPC boundary is replaced. The actual UI, display settings and event handlers run.
 async function open(page, serials = ['A']) {
   await page.addInitScript((names) => {
     window.isTauri = true
@@ -10,6 +10,8 @@ async function open(page, serials = ['A']) {
       selected: null,
       actions: [],
       streams: 0,
+      snapshots: 0,
+      rotations: [],
       receiver: {
         state: 'live',
         background: { running: true, battery_exempt: true, restricted: false },
@@ -113,17 +115,27 @@ async function open(page, serials = ['A']) {
               battery: 52,
               charging: true,
             }
+          case 'phone_rotation': {
+            state.rotations.push(params)
+            return {
+              mode: params.change.mode || 'portrait',
+              actual: 'portrait',
+              forced: params.change.force ?? false,
+            }
+          }
           case 'mirror_start':
+            state.fps = params.maxFps
             state.streams++
             state.size = params.maxSize
             if (window.disconnectPreview) {
               params.frames.onmessage(new ArrayBuffer(0))
               return
             }
-            throw new Error('Test WebCodecs fallback')
+            throw new Error('Test unsupported WebCodecs')
           case 'mirror_stop':
             return
           case 'screen':
+            state.snapshots++
             return png
           case 'device_action':
             state.actions.push(params)
@@ -242,13 +254,48 @@ test('background diagnostics and the phone setup shortcut distinguish a frozen a
   await expect(dialog).not.toContainText('手机常驻服务运行中')
 })
 
+async function chooseScreenshots(page) {
+  await page.click('#display-settings')
+  await page.selectOption('#stream-mode', 'still')
+  await expect(page.locator('#stream-label')).toHaveText('截图模式')
+}
+test('desktop keeps direct mode until the user explicitly selects screenshots', async ({ page }) => {
+  await page.setViewportSize({ width: 880, height: 600 })
+  await open(page)
+  await expect(page.locator('#stream-label')).toHaveText('直传失败')
+  expect(await page.evaluate(() => window.deviceTest.fps)).toBe(60)
+  await page.click('#display-settings')
+  await expect(page.locator('#stream-mode')).toHaveValue('direct')
+  await expect(page.locator('#rotation')).toHaveValue('portrait')
+  await page.selectOption('#rotation', 'lock')
+  await page.check('#force-rotation')
+  await page.click('#apply-rotation')
+  await expect
+    .poll(() => page.evaluate(() => window.deviceTest.rotations))
+    .toEqual([
+      { serial: 'A', change: {} },
+      { serial: 'A', change: { mode: 'lock', force: true } },
+    ])
+  await page.selectOption('#fps-limit', '15')
+  await expect(page.locator('#stream-label')).toHaveText('直传失败')
+  expect(await page.evaluate(() => window.deviceTest.fps)).toBe(15)
+  expect(await page.evaluate(() => window.deviceTest.snapshots)).toBe(0)
+  await chooseScreenshots(page)
+  await expect(page.locator('#fps')).toHaveText(/^\d+ FPS$/)
+  await expect(page.locator('#fps')).toBeInViewport()
+  await page.click('#display-settings')
+  await page.selectOption('#stream-mode', 'direct')
+  await expect(page.locator('#stream-label')).toHaveText('直传失败')
+})
+
 test('a lost stream retries automatically and pause cancels further retries', async ({ page }) => {
   await page.clock.install()
   await page.addInitScript(() => {
     window.disconnectPreview = true
   })
   await open(page)
-  await expect(page.locator('#stream-label')).toHaveText('截图模式')
+  await expect(page.locator('#stream-label')).toHaveText('正在重新连接')
+  expect(await page.evaluate(() => window.deviceTest.snapshots)).toBe(0)
   const attempts = () => page.evaluate(() => window.deviceTest.streams)
   expect(await attempts()).toBe(1)
   await page.clock.fastForward(3200)
@@ -268,7 +315,7 @@ test('offline, wireless connection and returning to the selected device', async 
   await page.getByRole('button', { name: '192.168.50.2:35511' }).click()
   await page.getByRole('button', { name: '连接', exact: true }).click()
   await expect(page.locator('#serial')).toHaveText('192.168.50.2:35511')
-  await expect(page.locator('#stream-label')).toHaveText('截图模式')
+  await expect(page.locator('#stream-label')).toHaveText('直传失败')
   await page.evaluate(() => {
     window.deviceTest.names = ['B']
   })
@@ -303,9 +350,11 @@ test('multiple devices require a choice, stale text cannot go to the next device
   expect(await actions(page)).toHaveLength(0)
 })
 
-test('fallback preview maps gestures, pause, navigation, Unicode and app launch', async ({ page }) => {
+test('manual screenshot preview maps gestures, pause, navigation, Unicode and app launch', async ({
+  page,
+}) => {
   await open(page)
-  await expect(page.locator('#stream-label')).toHaveText('截图模式')
+  await chooseScreenshots(page)
   const display = page.locator('#display')
   await display.click()
   await expect.poll(() => actions(page)).toHaveLength(1)
@@ -395,7 +444,7 @@ test('desktop uses native size, attaches navigation and directs typing only into
 }) => {
   await open(page)
   const display = page.locator('#display')
-  await expect(page.locator('#stream-label')).toHaveText('截图模式')
+  await chooseScreenshots(page)
   await expect(page.locator('#quality')).toHaveValue('0')
   expect(await page.evaluate(() => window.deviceTest.size)).toBe(0)
   for (const focus of [false, true]) {
@@ -420,6 +469,9 @@ test('desktop uses native size, attaches navigation and directs typing only into
   await expect(page.locator('textarea')).toHaveValue('测试')
   await expect(page.getByRole('checkbox')).toBeChecked()
   await page.keyboard.press('Escape')
+  await expect(page.locator('#quality')).toBeDisabled()
+  await page.click('#display-settings')
+  await page.selectOption('#stream-mode', 'direct')
   await page.selectOption('#quality', '720')
   await expect.poll(() => page.evaluate(() => window.deviceTest.size)).toBe(720)
   await page.click('#pause')

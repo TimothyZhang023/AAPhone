@@ -15,6 +15,7 @@ description: '通过 AAPhone 和本机 ADB 操作已授权的 Android 实体手�
 
 - `android_info` 给出前台包名和实际屏幕尺寸。优先使用 `android_ui` 的可见节点，必要时用 `android_screenshot` 查看图像。脚本模式用 `node scripts/phone.mjs android_screenshot --image screen.png` 将截图保存到当前任务的临时目录。安全界面可能返回黑屏。
 - 优先用 `android_tap_node` 精确匹配唯一标签、描述或资源 ID。坐标用原图像素，左上角为原点。用 `android_tap`、`android_swipe`、`android_key` 操作。长按用相同起止点，时长至少 600 毫秒。旋转或界面改变后重新读取。
+- 用 `android_rotation` 只传 `serial` 查询主屏方向。用户要求改变方向时，传 `mode` 为 `lock`（锁定当前）、`portrait`、`landscape`、`reverse_portrait`、`reverse_landscape` 或 `auto`。只有需要覆盖应用方向时才传 `force: true`。这些设置会保留在手机上，`auto` 会同时解除覆盖。核对 `actual` 后重新获取坐标。
 - 编辑文字时，`android_key` 的 `delete` 删除光标前的字符，`forward_delete` 删除光标后的字符。核对光标所在输入框和结果后再继续。
 - 用 `android_apps` 确认包名，系统应用需设置 `include_system`。`android_launch` 打开应用，`android_panel` 打开通知栏、设置或配套程序。仅在用户要求强行停止时使用 `android_stop`。
 - 确认输入焦点后用 `android_type`。部分中文输入法会改写按键输入的英文字母和句点。输入后先核对屏幕实际内容，发现不符时不要重复输入或提交。中文、换行或字面量 `%s` 需要 `paste=true`，会覆盖手机剪贴板。输入和提交是两个动作。核验结果后再决定是否重复或继续，尤其是发送、购买和删除等操作。

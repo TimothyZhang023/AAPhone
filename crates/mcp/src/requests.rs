@@ -82,6 +82,16 @@ pub struct KeyInput {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RotationInput {
+    pub serial: Option<String>,
+    /// Omit to read. Lock keeps the currently visible orientation. Auto restores system rotation.
+    pub mode: Option<aaphone_core::rotation::Mode>,
+    /// Explicitly override app orientation requests on this phone. May letterbox apps.
+    pub force: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TypeText {
     /// Exact ADB serial. Omit to use the desktop selection or the only online device.
     pub serial: Option<String>,

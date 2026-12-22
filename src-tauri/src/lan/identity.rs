@@ -22,6 +22,9 @@ const FILE: &str = "lan.dpapi";
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub(super) struct Profile {
     pub enabled: bool,
+    /// Rotated when a new share or password invalidates previously remembered browsers.
+    #[serde(default)]
+    pub remember_scope: String,
     pub network: Option<Network>,
     pub target: String,
     pub model: String,
@@ -40,25 +43,35 @@ pub(super) fn verify(hash: &str, supplied: &str) -> bool {
     })
 }
 
+pub(super) fn read_private<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    ensure!(
+        std::fs::metadata(path)?.len() <= 65536,
+        "局域网配置文件异常"
+    );
+    let plain =
+        protect(std::fs::read(path)?, false).context("无法用当前 Windows 帐户解密局域网配置")?;
+    Ok(Some(serde_json::from_slice(&plain)?))
+}
+
+pub(super) fn write_private(path: &Path, record: &impl Serialize) -> Result<()> {
+    let bytes = protect(serde_json::to_vec(record)?, true)?;
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().context("局域网配置路径异常")?)?;
+    file.write_all(&bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(path).context("无法保存局域网配置")?;
+    Ok(())
+}
+
 impl Profile {
     pub fn load(dir: &Path) -> Result<Self> {
-        let path = dir.join(FILE);
-        if !path.try_exists()? {
-            return Ok(Self::default());
-        }
-        let raw = std::fs::read(path)?;
-        ensure!(raw.len() <= 65536, "局域网配置文件异常");
-        let plain = protect(raw, false).context("无法用当前 Windows 帐户解密局域网配置")?;
-        Ok(serde_json::from_slice(&plain)?)
+        Ok(read_private(&dir.join(FILE))?.unwrap_or_default())
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
-        let bytes = protect(serde_json::to_vec(self)?, true)?;
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        file.write_all(&bytes)?;
-        file.as_file().sync_all()?;
-        file.persist(dir.join(FILE)).context("无法保存局域网配置")?;
-        Ok(())
+        write_private(&dir.join(FILE), self)
     }
 
     pub fn password(&mut self, custom: Option<String>) -> Result<()> {
@@ -87,12 +100,16 @@ impl Profile {
             .map_err(|_| anyhow::anyhow!("无法安全保存密码"))?
             .to_string();
         self.generated = custom.is_none().then_some(secret);
+        self.remember_scope = Uuid::new_v4().to_string();
         Ok(())
     }
 
     pub fn prepare(&mut self, network: Network) -> Result<()> {
         if self.hash.is_empty() {
             self.password(None)?;
+        }
+        if !self.enabled || self.remember_scope.is_empty() || self.network != Some(network) {
+            self.remember_scope = Uuid::new_v4().to_string();
         }
         let now = OffsetDateTime::now_utc();
         if self.certificate.is_empty()

@@ -201,7 +201,12 @@ export function initLan(devices: Devices) {
       ),
       el('code', '', info.fingerprint),
     )
-    body.append(cert, note('登录后可查看并操作手机屏幕。请保管好密码，不要将端口转发到公网。'))
+    body.append(
+      cert,
+      note(
+        '浏览器可选择保持登录 30 天。关闭分享、更改密码或断开所有浏览器会取消记忆。请保管好密码，不要将端口转发到公网。',
+      ),
+    )
     foot.append(
       button('关闭分享', () => update('lan_disable'), 'btn danger'),
       button('断开所有浏览器', async () => {

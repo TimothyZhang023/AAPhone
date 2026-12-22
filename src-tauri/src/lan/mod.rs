@@ -1,7 +1,8 @@
 //! The LAN listener serves a small phone remote. Tauri IPC and the local database
 //! are never routed to HTTP. The shared device cannot follow automatic selection.
 mod access;
-mod compat;
+pub(crate) mod compat;
+use crate::capture::Pool;
 mod http;
 mod identity;
 mod stream;
@@ -79,6 +80,7 @@ fn networks() -> Vec<Network> {
 }
 
 struct Service {
+    pool: Pool,
     host: Host,
     network: Network,
     serial: String,
@@ -110,6 +112,7 @@ impl Drop for Running {
 
 #[derive(Default)]
 struct Inner {
+    pool: Pool,
     profile: Profile,
     active: Option<Running>,
     problem: Option<String>,
@@ -180,12 +183,14 @@ impl Inner {
             .await
             .context("无法监听局域网端口 8843，请检查端口占用")?;
         profile.save(&host.db.dir)?;
+        let access = Access::new(&profile, &host.db.dir);
         let service = Arc::new(Service {
+            pool: self.pool.clone(),
             host,
             network,
             serial: profile.target.clone(),
             model: profile.model.clone(),
-            access: Access::new(profile.hash.clone()),
+            access,
             shutdown: CancellationToken::new(),
             video: Arc::new(Semaphore::new(2)),
             frames: Semaphore::new(2),
@@ -199,6 +204,12 @@ impl Inner {
     }
 }
 impl Lan {
+    pub fn new(pool: Pool) -> Self {
+        Self(Arc::new(Mutex::new(Inner {
+            pool,
+            ..Inner::default()
+        })))
+    }
     pub async fn restore(self, host: Host) {
         let mut inner = self.0.lock().await;
         match Profile::load(&host.db.dir) {
@@ -269,7 +280,7 @@ pub async fn lan_disable(lan: State<'_, Lan>, host: State<'_, Host>) -> Reply<La
     let mut inner = lan.0.lock().await;
     if let Some(mut active) = inner.active.take() {
         active.service.shutdown.cancel();
-        active.service.access.revoke_all();
+        let _ = active.service.access.revoke_all();
         let _ = (&mut active.task).await;
     }
     inner.profile.enabled = false;
@@ -306,7 +317,7 @@ pub async fn lan_change_password(
     .map_err(message)?;
     p.save(&host.db.dir).map_err(message)?;
     if let Some(active) = &inner.active {
-        active.service.access.replace(p.hash.clone());
+        active.service.access.replace(&p);
     }
     inner.profile = p;
     Ok(inner.status())
@@ -316,7 +327,7 @@ pub async fn lan_change_password(
 pub async fn lan_revoke(lan: State<'_, Lan>) -> Reply<LanInfo> {
     let inner = lan.0.lock().await;
     if let Some(active) = &inner.active {
-        active.service.access.revoke_all();
+        active.service.access.revoke_all().map_err(message)?;
     }
     Ok(inner.status())
 }
@@ -352,6 +363,21 @@ mod tests {
         };
         let mut inner = Inner::default();
         inner.launch(host, profile, network).await?;
+        // Exercise a second, concurrent viewer without requiring a visible desktop.
+        let _desktop = if std::env::var_os("AAPHONE_WEB_SHARE").is_some() {
+            let app = &inner.active.as_ref().unwrap().service;
+            let (mut feed, control) = app
+                .pool
+                .subscribe(&app.host.adb, &app.serial, 0, 60, false)
+                .await?;
+            feed.next_packet().await?;
+            Some(tokio::spawn(async move {
+                let _control = control;
+                while feed.next_packet().await.is_ok() {}
+            }))
+        } else {
+            None
+        };
         let mut script = tokio::process::Command::new("node");
         script
             .current_dir(env!("CARGO_MANIFEST_DIR"))

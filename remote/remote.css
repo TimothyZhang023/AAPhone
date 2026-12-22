@@ -252,6 +252,7 @@ header strong {
   height: 36px;
   width: 78px;
 }
+#fps,
 #dimensions {
   color: var(--muted);
   white-space: nowrap;
@@ -280,6 +281,7 @@ header strong {
   pointer-events: none;
 }
 #screen {
+  position: relative;
   background: black;
   box-shadow: 0 5px 24px #0005;
   max-width: 100%;
@@ -289,6 +291,7 @@ header strong {
   visibility: hidden;
 }
 #display {
+  position: relative;
   width: 100%;
   display: block;
   touch-action: none;
@@ -300,8 +303,10 @@ header strong {
 }
 #waiting {
   position: absolute;
-  max-width: 90%;
+  max-width: min(90%, 400px);
+  text-align: center;
   display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 12px;
   font-size: 14px;
@@ -352,7 +357,6 @@ nav svg {
 .focus header .brand,
 .focus .status,
 .focus #type,
-.focus #more,
 .focus #fullscreen {
   display: none;
 }
@@ -371,6 +375,7 @@ nav svg {
   top: calc(var(--top) + 8px);
   right: calc(var(--right) + 8px);
   padding: 0;
+  flex-direction: column-reverse;
   z-index: 1;
 }
 .aside .actions {
@@ -473,6 +478,7 @@ dialog > button {
   .actions {
     gap: 0;
   }
+  body:not(.focus) .status,
   body:not(.focus) #dimensions {
     display: none;
   }
@@ -482,8 +488,7 @@ dialog > button {
   }
 }
 @media (max-width: 368px) {
-  header .brand img,
-  body:not(.focus) .status {
+  header .brand img {
     display: none;
   }
   .actions button {
@@ -526,5 +531,91 @@ dialog > button {
   * {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+#native-video {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 100%;
+  object-fit: fill;
+  pointer-events: none;
+}
+#native-video:not([hidden]) + #display {
+  opacity: 0;
+}
+#fps {
+  width: 45px;
+  flex-shrink: 0;
+  text-align: center;
+  font-size: 12px;
+}
+#recovery button {
+  padding: 0 18px;
+  background: #253337;
+  color: var(--green);
+  margin: 0 4px;
+}
+.preferences {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 22px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.preferences select {
+  width: 100%;
+  height: 42px;
+  border-radius: 10px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  background: #101719;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+}
+.preferences label,
+.force label {
+  margin: 0;
+}
+.force,
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.toggle {
+  margin: 15px 0 0;
+  cursor: pointer;
+}
+.toggle input {
+  appearance: auto;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--green);
+}
+.force {
+  margin-top: 8px;
+  justify-content: space-between;
+}
+.force button {
+  color: var(--green);
+  padding: 0 10px;
+}
+#mode-info {
+  margin: 10px 0 14px;
+}
+#rotation-status {
+  margin-top: 0;
+}
+@media (max-height: 255px) and (orientation: landscape) {
+  .actions,
+  body:not(.focus) header {
+    gap: 0;
+  }
+  .actions button {
+    min-height: 34px;
   }
 }

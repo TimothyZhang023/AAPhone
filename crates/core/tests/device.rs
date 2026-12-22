@@ -13,7 +13,7 @@ async fn scrcpy_stream() -> Result<()> {
     anyhow::ensure!(!requested.trim().is_empty(), "请指定目标手机");
     let adb = Adb::discover();
     let serial = resolve(&adb.devices().await?, Some(&requested))?;
-    let (mut video, _control) = Video::open(&adb, &serial, 1080).await?;
+    let (mut video, _control) = Video::open(&adb, &serial, 0, 60).await?;
     let mut flags = 0;
     tokio::time::timeout(Duration::from_secs(15), async {
         for _ in 0..40 {

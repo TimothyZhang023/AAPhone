@@ -51,6 +51,7 @@ test('MCP advertises typed Android tools and a single subscribable resource', as
       'android_tap_node',
       'android_swipe',
       'android_key',
+      'android_rotation',
       'android_type',
       'android_apps',
       'android_launch',
@@ -77,6 +78,7 @@ test('MCP advertises typed Android tools and a single subscribable resource', as
   assert.ok(byName.notifications_recent.inputSchema.properties.before_id)
   assert.match(JSON.stringify(byName.android_panel.inputSchema), /background_settings/)
   assert.match(JSON.stringify(byName.android_key.inputSchema), /"forward_delete"/)
+  assert.match(JSON.stringify(byName.android_rotation.inputSchema), /"reverse_landscape"/)
   assert.equal(byName.android_swipe.inputSchema.additionalProperties, false)
   const { resources } = await client.request('resources/list')
   assert.deepEqual(

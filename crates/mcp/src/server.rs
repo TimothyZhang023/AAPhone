@@ -235,6 +235,24 @@ impl PhoneServer {
     }
 
     #[tool(
+        description = "Read or set the physical Android display orientation. Without mode, read only. Changing it persists on the phone. Check actual after rotation and refresh the UI before tapping."
+    )]
+    async fn android_rotation(&self, Parameters(p): Parameters<RotationInput>) -> CallToolResult {
+        response(
+            async {
+                let serial = self.host.target(p.serial.as_deref()).await?;
+                let change = aaphone_core::rotation::Change {
+                    mode: p.mode,
+                    force: p.force,
+                };
+                let r = self.host.adb.rotation(&serial, change).await?;
+                Ok(json!({"serial":serial,"mode":r.mode,"actual":r.actual,"forced":r.forced}))
+            }
+            .await,
+        )
+    }
+
+    #[tool(
         description = "Enter text in the currently focused field without submitting it. Set paste=true for Chinese/Unicode. Paste overwrites the device clipboard. The active keyboard can transform direct ASCII input. Verify the field after entry."
     )]
     async fn android_type(&self, Parameters(p): Parameters<TypeText>) -> CallToolResult {

@@ -11,6 +11,7 @@
 | `android_devices`      | 无                                       | USB 或无线连接的实体手机、桌面选择、当前目标与接收状态                                         |
 | `android_connect`      | `address`                                | 连接已经配对的私有 IP 和端口，不保存配对码                                                     |
 | `android_info`         | `serial`                                 | 机型、Android 版本、主屏像素、前台包名和电量                                                   |
+| `android_rotation`     | `serial, mode?, force?`                  | 读取或修改 Android 主屏方向，返回系统设置 `mode`、实际方向 `actual` 和强制覆盖状态 `forced`    |
 | `android_ui`           | `serial, contains, limit`                | 查询界面元素和中心点，最多 200 个，遮盖密码节点                                                |
 | `android_screenshot`   | `serial`                                 | 原始像素 PNG。安全界面可能遮蔽截图                                                             |
 | `android_tap_node`     | `serial, selector`                       | 重新读取界面后精确匹配唯一的标签、描述或资源 ID                                                |
@@ -25,6 +26,12 @@
 | `notifications_status` | 无                                       | 不读正文，返回 `receiver`、`next_cursor` 和电脑当前时间                                        |
 | `notifications_recent` | 过滤条件、游标                           | 查询已同步记录，默认 20 条，最多 100 条                                                        |
 | `notifications_wait`   | 过滤条件、游标、`timeout_ms`             | 在当前任务内等待新记录，默认 25 秒，上限 50 秒，返回 `timed_out`                               |
+
+## 手机方向
+
+只传 `serial` 可查询当前状态。指定 `mode` 会改变手机的系统设置，断开投屏后仍然生效。可选值为 `auto`（自动旋转）、`lock`（锁定当前实际方向）、`portrait`、`landscape`、`reverse_portrait`、`reverse_landscape`。模式名指屏幕方向，手机和平板的自然方向可能不同。
+
+普通锁定允许应用自己指定方向。需要覆盖应用时一并传入 `force: true`，取消覆盖传入 `force: false`。省略时保留原有覆盖设置，`auto` 会同时解除覆盖。设备不支持时，`forced` 可能为空。操作后检查 `actual` 并重新读取界面和坐标。
 
 ## 通知时间线
 

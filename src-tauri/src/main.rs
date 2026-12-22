@@ -2,14 +2,16 @@
 
 use aaphone_core::Host;
 use tauri::Manager;
+mod capture;
 mod commands;
 mod lan;
 use commands::*;
 use lan::*;
 
 fn main() {
+    let pool = capture::Pool::default();
     tauri::Builder::default()
-        .manage(MirrorSlot::default())
+        .manage(MirrorSlot::new(pool.clone()))
         .invoke_handler(tauri::generate_handler![
             status,
             select_device,
@@ -18,6 +20,7 @@ fn main() {
             connect,
             forget_wireless,
             device_info,
+            phone_rotation,
             device_action,
             apps,
             nodes,
@@ -37,9 +40,9 @@ fn main() {
             lan_change_password,
             lan_revoke
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let host = Host::local()?;
-            let remote = Lan::default();
+            let remote = Lan::new(pool);
             app.manage(remote.clone());
             tauri::async_runtime::spawn(remote.restore(host.clone()));
             let local = host.clone();

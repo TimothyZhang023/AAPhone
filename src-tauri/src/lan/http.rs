@@ -123,6 +123,24 @@ fn routes(app: App) -> Router {
             }),
         )
         .route(
+            "/display.mjs",
+            get(|| async {
+                static_file(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../../../remote/display.mjs"),
+                )
+            }),
+        )
+        .route(
+            "/mse.mjs",
+            get(|| async {
+                static_file(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../../../remote/mse.mjs"),
+                )
+            }),
+        )
+        .route(
             "/app.webmanifest",
             get(|| async {
                 static_file(
@@ -145,6 +163,7 @@ fn routes(app: App) -> Router {
         .route("/api/status", get(status))
         .route("/api/frame", get(frame))
         .route("/api/input", post(input))
+        .route("/api/rotation", post(rotation))
         .route("/api/stream", get(websocket))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -173,7 +192,7 @@ fn approved(peer: Peer, method: &Method, path: &str, h: &HeaderMap) -> Option<St
         return None;
     }
     Some(format!(
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self' wss://{host}; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:; connect-src 'self' wss://{host}; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     ))
 }
 
@@ -213,6 +232,8 @@ async fn guard(
 #[serde(deny_unknown_fields)]
 struct Credentials {
     password: String,
+    #[serde(default)]
+    remember: bool,
 }
 
 async fn login(
@@ -220,16 +241,16 @@ async fn login(
     Extension(peer): Extension<Peer>,
     Json(c): Json<Credentials>,
 ) -> Result<Response, Code> {
-    let value = app.access.login(peer.ip, c.password).await?;
+    let value = app.access.login(peer.ip, c.password, c.remember).await?;
     Ok(([(header::SET_COOKIE, value)], Code::NO_CONTENT).into_response())
 }
 async fn logout(
     State(app): State<App>,
     Extension(peer): Extension<Peer>,
     headers: HeaderMap,
-) -> Response {
-    let value = app.access.logout(peer.ip, &headers);
-    ([(header::SET_COOKIE, value)], Code::NO_CONTENT).into_response()
+) -> Result<Response, Code> {
+    let value = app.access.logout(peer.ip, &headers)?;
+    Ok(([(header::SET_COOKIE, value)], Code::NO_CONTENT).into_response())
 }
 
 async fn status(State(app): State<App>) -> Json<Value> {
@@ -264,6 +285,25 @@ fn supported(action: &Action) -> bool {
     )
 }
 
+async fn rotation(
+    State(app): State<App>,
+    Extension(grant): Extension<Grant>,
+    Json(change): Json<aaphone_core::rotation::Change>,
+) -> Result<Json<aaphone_core::rotation::Rotation>, Code> {
+    let gate = if change.mode.is_some() {
+        &app.input
+    } else {
+        &app.frames
+    };
+    let _permit = gate.try_acquire().map_err(|_| Code::TOO_MANY_REQUESTS)?;
+    app.target().await.map_err(|_| Code::CONFLICT)?;
+    tokio::select! {
+        biased;
+        _=grant.ended()=>Err(Code::UNAUTHORIZED),
+        result=app.host.adb.rotation(&app.serial,change)=>result.map(Json).map_err(|_|Code::UNPROCESSABLE_ENTITY)
+    }
+}
+
 async fn input(
     State(app): State<App>,
     Extension(grant): Extension<Grant>,
@@ -288,6 +328,7 @@ async fn input(
 #[serde(default, deny_unknown_fields)]
 struct StreamOptions {
     size: u16,
+    fps: Option<u16>,
     jpeg: Option<String>,
 }
 
@@ -297,21 +338,37 @@ async fn websocket(
     Query(options): Query<StreamOptions>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Code> {
-    if !aaphone_core::mirror::valid_size(options.size) {
+    let fps = options.fps.unwrap_or(60);
+    if !aaphone_core::mirror::valid_size(options.size)
+        || !aaphone_core::mirror::valid_fps(fps)
+        || !matches!(options.jpeg.as_deref(), None | Some("1"))
+    {
         return Err(Code::BAD_REQUEST);
     }
-    let permit = app
-        .video
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| Code::TOO_MANY_REQUESTS)?;
+    // Two browsers may be watching while one replaces its socket to select
+    // another quality. Let the closing connection release its slot first.
+    let permit = timeout(
+        Duration::from_millis(900),
+        app.video.clone().acquire_owned(),
+    )
+    .await
+    .map_err(|_| Code::TOO_MANY_REQUESTS)?
+    .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     app.target().await.map_err(|_| Code::CONFLICT)?;
     Ok(upgrade
         .max_message_size(2048)
         .max_frame_size(2048)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            stream::session(socket, app, grant, options.jpeg.is_some(), options.size).await;
+            stream::session(
+                socket,
+                app,
+                grant,
+                options.jpeg.is_some(),
+                options.size,
+                fps,
+            )
+            .await;
         }))
 }
 

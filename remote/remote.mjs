@@ -1,7 +1,12 @@
+import { frameRate, rotationPanel } from './display.mjs'
+import { configuration, mediaSource, playAvc } from './mse.mjs'
 import { bindPhoneInput } from './input.mjs'
 
 const $ = (id) => document.getElementById(id)
 const canvas = $('display')
+const native = $('native-video')
+const rate = frameRate($('fps'))
+let resizing = false
 const ctx = canvas.getContext('2d', { alpha: false })
 const login = $('login'),
   remote = $('remote'),
@@ -13,8 +18,7 @@ let generation = 0,
   streamTimer,
   heartbeat,
   toastTimeout
-let forceStill = false,
-  focus = false,
+let focus = false,
   pending = Promise.resolve()
 function toast(message) {
   const t = $('toast')
@@ -44,10 +48,14 @@ function fit() {
   remote.classList.toggle('compact', compact)
   const width = Math.max(1, Math.min(view.clientWidth, (view.clientHeight - bar) * aspect))
   $('screen').style.width = width + 'px'
-  canvas.style.height = width / aspect + 'px'
+  native.style.height = canvas.style.height = width / aspect + 'px'
 }
 new ResizeObserver(fit).observe($('view'))
-function draw(frame, w, h, live) {
+function present(w, h, mode, player = false) {
+  clearTimeout(streamTimer)
+  rate.tick()
+  resizing = false
+  native.hidden = !player
   if (!w || !h || w > 8192 || h > 8192) throw Error('画面尺寸异常')
   if (canvas.width !== w || canvas.height !== h || canvas.hidden) {
     input.cancel()
@@ -57,12 +65,20 @@ function draw(frame, w, h, live) {
     $('quality').title = '投屏画质 · ' + w + ' × ' + h
     fit()
   }
-  ctx.drawImage(frame, 0, 0, w, h)
   if (canvas.hidden) {
     $('waiting').hidden = true
     canvas.hidden = false
-    state(live ? '实时投屏' : '截图模式', live ? 'live' : 'still')
+    state({ live: '实时投屏', jpeg: '兼容投屏', still: '截图模式' }[mode], mode)
+    $('state').title = mode === 'live' ? (player ? 'H.264 · 原生播放器' : 'H.264 · WebCodecs') : ''
   }
+}
+function draw(frame, w, h, mode) {
+  present(w, h, mode)
+  ctx.drawImage(frame, 0, 0, w, h)
+}
+function closeDecoder() {
+  if (decoder && decoder.state !== 'closed') decoder.close()
+  decoder = undefined
 }
 
 function reset(message) {
@@ -77,8 +93,12 @@ function reset(message) {
     ws.close()
     ws = undefined
   }
-  if (decoder && decoder.state !== 'closed') decoder.close()
-  decoder = undefined
+  closeDecoder()
+  rate.reset()
+  native.hidden = true
+  $('state').title = ''
+  $('loader').hidden = false
+  $('recovery').hidden = true
   ctx.clearRect(0, 0, canvas.width, canvas.height)
   canvas.hidden = true
   $('hint').textContent = message
@@ -93,6 +113,9 @@ function signedOut(message = '') {
   composer.close()
   $('text').value = ''
   $('password').value = ''
+  if (!message) $('remember').checked = false
+  mode.value = 'direct'
+  describeMode()
   $('password').type = 'password'
   $('show-password').textContent = '显示'
   $('device').textContent = 'Android'
@@ -141,7 +164,7 @@ $('login-form').onsubmit = async (e) => {
   if ($('connect').disabled) return
   $('connect').disabled = true
   try {
-    await api('login', { password: $('password').value })
+    await api('login', { password: $('password').value, remember: $('remember').checked })
     $('password').value = ''
     login.hidden = true
     await start()
@@ -171,7 +194,7 @@ async function snapshot(id) {
       image.src = url
       await image.decode()
       if (id !== generation) return
-      draw(image, image.naturalWidth, image.naturalHeight, false)
+      draw(image, image.naturalWidth, image.naturalHeight, 'still')
     } finally {
       URL.revokeObjectURL(url)
     }
@@ -188,7 +211,27 @@ function reconnect(text) {
     if (id === generation) start()
   }, 3000)
 }
-async function start() {
+function unavailable(reason) {
+  reset(reason)
+  state('投屏暂停', 'error')
+  $('loader').hidden = true
+  $('recovery').hidden = false
+}
+
+const mode = $('stream-mode')
+const fpsLimit = $('fps-limit')
+// Start every visit in direct mode, even if the browser restored form fields.
+mode.value = 'direct'
+function describeMode() {
+  $('quality').disabled = fpsLimit.disabled = mode.value === 'still'
+  $('mode-info').textContent = {
+    direct: '手机编码，浏览器直接播放。原画保留手机分辨率，静止时帧率会降低。',
+    jpeg: '电脑逐帧转为 JPEG，最多 20 FPS。仅本次开启，会增加 CPU 和带宽占用。',
+    still: '定时获取手机截图。仅本次开启，适合网络受限时使用。',
+  }[mode.value]
+}
+describeMode()
+async function start(usePlayer = false) {
   const id = reset('正在连接手机…')
   if (document.hidden) return
   try {
@@ -198,8 +241,12 @@ async function start() {
     remote.hidden = false
     login.hidden = true
     if (!data.online) return reconnect('等待电脑重新连接已分享的手机…')
-    if (forceStill) return snapshot(id)
-    live(id, !('VideoDecoder' in window))
+    if (mode.value === 'still') return snapshot(id)
+    const jpeg = mode.value === 'jpeg'
+    const player = usePlayer || typeof VideoDecoder !== 'function'
+    if (!jpeg && player && !mediaSource())
+      return unavailable('此浏览器不支持 H.264 直传。可在设置里手动选择 JPEG 兼容模式。')
+    live(id, jpeg, player)
   } catch (e) {
     if (id !== generation) return
     if (remote.hidden) signedOut(e.message)
@@ -207,30 +254,39 @@ async function start() {
   }
 }
 
-function live(id, jpeg) {
+function live(id, jpeg, player) {
   let config,
+    width,
+    height,
     needKey = true
   let rendering = false,
     queued
+  function fail(message) {
+    if (generation === id) unavailable(message + '。请重试或在设置里更改传输模式。')
+  }
   async function imagePacket(bytes) {
     if (rendering) {
       queued = bytes
       return
     }
     rendering = true
-    const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }))
+    let image, url
     try {
-      const image = new Image()
-      image.src = url
-      await image.decode()
+      const blob = new Blob([bytes], { type: 'image/jpeg' })
+      if (typeof createImageBitmap === 'function') image = await createImageBitmap(blob)
+      else {
+        url = URL.createObjectURL(blob)
+        image = new Image()
+        image.src = url
+        await image.decode()
+      }
       if (id !== generation) return
-      clearTimeout(streamTimer)
-      draw(image, image.naturalWidth, image.naturalHeight, true)
-      if ($('state').dataset.mode !== 'jpeg') state('兼容投屏', 'jpeg')
+      draw(image, image.width, image.height, 'jpeg')
     } catch {
-      fallback()
+      fail('JPEG 画面无法解码')
     } finally {
-      URL.revokeObjectURL(url)
+      image?.close?.()
+      if (url) URL.revokeObjectURL(url)
       rendering = false
       if (queued && id === generation) {
         const latest = queued
@@ -239,14 +295,90 @@ function live(id, jpeg) {
       }
     }
   }
-  function fallback() {
-    if (generation !== id) return
-    if (!jpeg) return live(reset('正在切换到兼容投屏…'), true)
-    const next = reset('正在切换到截图模式…')
-    void snapshot(next)
+  function decoderFailed() {
+    if (id !== generation) return
+    // Both paths consume the same H.264 stream. Never request JPEG or
+    // screenshots automatically, even on a codec error or network timeout.
+    if (!player && mediaSource()) void start(true)
+    else fail('浏览器未能解码 H.264')
+  }
+  function configure(bytes) {
+    const params = configuration(bytes)
+    closeDecoder()
+    config = bytes
+    needKey = true
+    if (player) {
+      decoder = playAvc(
+        native,
+        params,
+        width,
+        height,
+        Number(fpsLimit.value),
+        (w, h) => {
+          if (id === generation) present(w, h, 'live', true)
+        },
+        fail,
+      )
+      return
+    }
+    const current = new VideoDecoder({
+      output(frame) {
+        try {
+          if (id === generation && decoder === current)
+            draw(frame, frame.displayWidth, frame.displayHeight, 'live')
+        } finally {
+          frame.close()
+        }
+      },
+      error() {
+        if (decoder === current) decoderFailed()
+      },
+    })
+    decoder = current
+    current.configure({ codec: params.codec, optimizeForLatency: true })
+  }
+  function packet(data) {
+    const header = new DataView(data)
+    const flags = header.getUint8(0)
+    if (flags & 0x80) {
+      width = header.getUint32(4)
+      height = header.getUint32(8)
+      if (width !== canvas.width || height !== canvas.height) {
+        resizing = true
+        input.cancel()
+      }
+      config = undefined
+      needKey = true
+      closeDecoder()
+      clearTimeout(streamTimer)
+      streamTimer = setTimeout(() => fail('未收到新画面'), 10000)
+      return
+    }
+    const bytes = new Uint8Array(data, 12)
+    if (flags & 0x40) return configure(bytes)
+    const key = !!(flags & 0x20)
+    if (!config || !decoder || (!key && needKey)) return
+    needKey = false
+    const timestamp = Number(header.getBigUint64(0) & ((1n << 61n) - 1n))
+    if (player) return decoder.push(bytes, key, timestamp)
+    let payload = bytes
+    if (key) {
+      payload = new Uint8Array(config.length + bytes.length)
+      payload.set(config)
+      payload.set(bytes, config.length)
+    }
+    if (decoder.decodeQueueSize > 32) return fail('浏览器解码积压，请降低帧率或画质')
+    decoder.decode(
+      new EncodedVideoChunk({
+        type: key ? 'key' : 'delta',
+        timestamp,
+        data: payload,
+        transfer: [payload.buffer],
+      }),
+    )
   }
   try {
-    const params = new URLSearchParams({ size: $('quality').value })
+    const params = new URLSearchParams({ size: $('quality').value, fps: fpsLimit.value })
     if (jpeg) params.set('jpeg', '1')
     const socket = new WebSocket('wss://' + location.host + '/api/stream?' + params)
     ws = socket
@@ -254,80 +386,25 @@ function live(id, jpeg) {
     heartbeat = setInterval(() => {
       if (socket.readyState === 1) socket.send('keepalive')
     }, 18000)
-    streamTimer = setTimeout(fallback, 10000)
+    streamTimer = setTimeout(() => fail('等待投屏超时'), 10000)
     socket.onclose = () => {
-      if (id === generation) {
-        if (canvas.hidden) fallback()
-        else reconnect('重新连接投屏…')
-      }
+      if (id !== generation) return
+      if (canvas.hidden) fail('投屏连接失败')
+      else reconnect('正在重新连接投屏…')
     }
     socket.onmessage = ({ data }) => {
       if (id !== generation) return
-      if (!(data instanceof ArrayBuffer) || data.byteLength < 12) return fallback()
-      if (jpeg) {
-        void imagePacket(data)
-        return
-      }
+      if (data === 'unavailable') return fail('手机未能启动视频编码')
+      if (!(data instanceof ArrayBuffer) || data.byteLength < 12) return fail('视频数据异常')
+      if (jpeg) return void imagePacket(data)
       try {
-        const header = new DataView(data),
-          flags = header.getUint8(0)
-        if (flags & 0x80) {
-          config = null
-          needKey = true
-          if (decoder && decoder.state !== 'closed') decoder.close()
-          decoder = undefined
-          return
-        }
-        const buf = new Uint8Array(data, 12)
-        if (flags & 0x40) {
-          // Annex B parameter sets accompany every decoding configuration.
-          const pos = buf.findIndex(
-            (v, i) =>
-              i >= 2 && buf[i - 1] === 0 && buf[i - 2] === 0 && v === 1 && (buf[i + 1] & 31) === 7,
-          )
-          if (pos < 0 || buf.length < pos + 5) return fallback()
-          const codec =
-            'avc1.' +
-            Array.from(buf.slice(pos + 2, pos + 5), (b) => b.toString(16).padStart(2, '0')).join('')
-          config = buf
-          needKey = true
-          if (decoder && decoder.state !== 'closed') decoder.close()
-          const current = new VideoDecoder({
-            output: (frame) => {
-              try {
-                if (id !== generation || decoder !== current) return
-                clearTimeout(streamTimer)
-                draw(frame, frame.displayWidth, frame.displayHeight, true)
-              } finally {
-                frame.close()
-              }
-            },
-            error: () => {
-              if (decoder === current) fallback()
-            },
-          })
-          decoder = current
-          current.configure({ codec, optimizeForLatency: true })
-          return
-        }
-        const key = !!(flags & 0x20)
-        if (!config || !decoder || (!key && needKey)) return
-        let payload = buf
-        if (key) {
-          needKey = false
-          payload = new Uint8Array(config.length + buf.length)
-          payload.set(config)
-          payload.set(buf, config.length)
-        }
-        if (decoder.decodeQueueSize > 50) return fallback()
-        const timestamp = Number(header.getBigUint64(0) & ((1n << 61n) - 1n))
-        decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp, data: payload }))
+        packet(data)
       } catch {
-        fallback()
+        decoderFailed()
       }
     }
   } catch {
-    fallback()
+    fail('无法建立投屏连接')
   }
 }
 
@@ -347,7 +424,7 @@ function action(data) {
   return pending
 }
 const input = bindPhoneInput(canvas, {
-  ready: () => !canvas.hidden && !remote.hidden && !tools.open && !composer.open,
+  ready: () => !resizing && !canvas.hidden && !remote.hidden && !tools.open && !composer.open,
   live: () => ws?.readyState === WebSocket.OPEN,
   send: (event) => {
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(event))
@@ -358,10 +435,7 @@ const input = bindPhoneInput(canvas, {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && focus && !tools.open && !composer.open) exitFocus()
 })
-$('quality').onchange = () => {
-  forceStill = false
-  void start()
-}
+$('quality').onchange = () => void start()
 for (const b of document.querySelectorAll('[data-key],[data-op]')) {
   b.onclick = () => {
     tools.close()
@@ -369,20 +443,30 @@ for (const b of document.querySelectorAll('[data-key],[data-op]')) {
   }
 }
 for (const b of document.querySelectorAll('[data-close]')) b.onclick = () => b.closest('dialog').close()
-$('more').onclick = () => {
-  $('compat').textContent = forceStill ? '恢复实时投屏' : '使用截图模式'
+const refreshRotation = rotationPanel(
+  {
+    select: $('rotation'),
+    force: $('force-rotation'),
+    status: $('rotation-status'),
+    apply: $('apply-rotation'),
+  },
+  async (change) => (await api('rotation', change)).json(),
+)
+$('more').onclick = $('open-settings').onclick = () => {
+  input.cancel()
   tools.showModal()
+  tools.scrollTop = 0
+  void refreshRotation()
 }
-$('retry').onclick = () => {
-  tools.close()
-  forceStill = false
-  void start()
-}
-$('compat').onclick = () => {
-  tools.close()
-  forceStill = !forceStill
-  void start()
-}
+$('retry').onclick =
+  $('try-again').onclick =
+  mode.onchange =
+  fpsLimit.onchange =
+    () => {
+      tools.close()
+      describeMode()
+      void start()
+    }
 function openComposer(value = '') {
   $('text').value = value
   $('text').oninput()

@@ -1,5 +1,5 @@
 use super::{Service, access::Grant};
-use aaphone_core::mirror::{StreamInput, Video};
+use aaphone_core::mirror::StreamInput;
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use std::{sync::Arc, time::Duration};
@@ -11,51 +11,21 @@ pub(super) async fn session(
     grant: Grant,
     jpeg: bool,
     size: u16,
+    fps: u16,
 ) {
-    // A browser has its own scrcpy session, so a paused/minimized Tauri preview
-    // cannot interrupt it. Each session is always pinned to the shared serial.
-    let session = if jpeg {
-        Video::compatible(&app.host.adb, &app.serial, size).await
-    } else {
-        Video::open(&app.host.adb, &app.serial, size).await
-    };
-    let Ok((mut video, mut control)) = session else {
-        let _ = socket.send(Message::Text("fallback".into())).await;
+    let session = app
+        .pool
+        .subscribe(&app.host.adb, &app.serial, size, fps, jpeg)
+        .await;
+    let Ok((mut video, control)) = session else {
+        let _ = socket.send(Message::Text("unavailable".into())).await;
         return;
     };
     let (mut output, mut input) = socket.split();
-    // Keep the packet read alive while handling input. Cancelling read_exact midway
-    // through a packet header would desynchronize the whole H.264 stream.
     let frames = async {
-        let mut converter = if jpeg {
-            let Ok(c) = super::compat::Converter::new() else {
-                return;
-            };
-            Some(c)
-        } else {
-            None
-        };
         while let Ok(packet) = video.next_packet().await {
-            let packet = if let Some(c) = converter.take() {
-                let Ok((next, image)) = c.packet(packet).await else {
-                    // A codec incompatibility won't improve on reconnect.
-                    let _ = output.send(Message::Text("fallback".into())).await;
-                    break;
-                };
-                converter = Some(next);
-                let Some(bytes) = image else {
-                    continue;
-                };
-                bytes
-            } else {
-                packet
-            };
             if !matches!(
-                timeout(
-                    Duration::from_secs(5),
-                    output.send(Message::Binary(packet.into()))
-                )
-                .await,
+                timeout(Duration::from_secs(5), output.send(Message::Binary(packet))).await,
                 Ok(Ok(()))
             ) {
                 break;

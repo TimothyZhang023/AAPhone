@@ -3,6 +3,7 @@ pub mod adb;
 pub mod android;
 pub mod mirror;
 mod monitor;
+pub mod rotation;
 pub mod store;
 mod transport;
 

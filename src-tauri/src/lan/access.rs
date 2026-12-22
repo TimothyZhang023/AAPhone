@@ -1,17 +1,40 @@
-use super::identity;
+use super::identity::{self, Profile};
 use axum::http::{HeaderMap, StatusCode, header};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
 use std::{
     collections::HashMap,
     net::IpAddr,
     sync::Mutex,
     time::{Duration, Instant},
 };
+use time::OffsetDateTime;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const COOKIE: &str = "__Host-aaphone";
 const SESSION_SECONDS: u64 = 8 * 60 * 60;
+const REMEMBER_SECONDS: u64 = 30 * 24 * 60 * 60;
+const FILE: &str = "lan-browsers.dpapi";
+type TokenId = [u8; 32];
+fn digest(raw: &str) -> TokenId {
+    Sha256::digest(raw.as_bytes()).into()
+}
+
+#[derive(Serialize, Deserialize)]
+struct Remembered {
+    scope: String,
+    entries: Vec<Record>,
+}
+#[derive(Serialize, Deserialize)]
+struct Record {
+    id: TokenId,
+    ip: IpAddr,
+    until: i64,
+}
+
 const MAX_SESSIONS: usize = 6;
 const WINDOW: Duration = Duration::from_secs(60);
 type Reject = StatusCode;
@@ -20,6 +43,7 @@ type Reject = StatusCode;
 pub(super) struct Grant {
     pub cancel: CancellationToken,
     pub expires: Instant,
+    remembered_until: Option<i64>,
     ip: IpAddr,
 }
 impl Grant {
@@ -34,10 +58,59 @@ impl Grant {
 struct State {
     hash: String,
     epoch: u64,
-    sessions: HashMap<String, Grant>,
+    sessions: HashMap<TokenId, Grant>,
+    file: PathBuf,
+    scope: String,
     attempts: Vec<(IpAddr, Instant)>,
 }
 impl State {
+    fn save(&self) -> anyhow::Result<()> {
+        let entries = self
+            .sessions
+            .iter()
+            .filter_map(|(&id, g)| {
+                Some(Record {
+                    id,
+                    ip: g.ip,
+                    until: g.remembered_until?,
+                })
+            })
+            .collect();
+        identity::write_private(
+            &self.file,
+            &Remembered {
+                scope: self.scope.clone(),
+                entries,
+            },
+        )
+    }
+    fn restore(&mut self) {
+        // A missing or unreadable browser list must never grant access or block
+        // password login. Only the encrypted token digests survive restart.
+        let Ok(Some(list)) = identity::read_private::<Remembered>(&self.file) else {
+            return;
+        };
+        if self.scope.is_empty() || list.scope != self.scope || list.entries.len() > MAX_SESSIONS {
+            return;
+        }
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        for Record { id, ip, until } in list.entries {
+            let remaining = until.saturating_sub(now);
+            if !(1..=REMEMBER_SECONDS as i64).contains(&remaining) {
+                continue;
+            }
+            self.sessions.insert(
+                id,
+                Grant {
+                    ip,
+                    expires: Instant::now() + Duration::from_secs(remaining as u64),
+                    remembered_until: Some(until),
+                    cancel: CancellationToken::new(),
+                },
+            );
+        }
+    }
+
     fn clear(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         for (_, g) in self.sessions.drain() {
@@ -73,14 +146,18 @@ pub(super) struct Access {
 }
 
 impl Access {
-    pub fn new(hash: String) -> Self {
+    pub fn new(profile: &Profile, dir: &Path) -> Self {
+        let mut state = State {
+            hash: profile.hash.clone(),
+            scope: profile.remember_scope.clone(),
+            file: dir.join(FILE),
+            epoch: 0,
+            sessions: HashMap::new(),
+            attempts: vec![],
+        };
+        state.restore();
         Self {
-            state: Mutex::new(State {
-                hash,
-                epoch: 0,
-                sessions: HashMap::new(),
-                attempts: vec![],
-            }),
+            state: Mutex::new(state),
             workers: Semaphore::new(2),
         }
     }
@@ -89,16 +166,24 @@ impl Access {
         state.purge(Instant::now());
         state.sessions.len()
     }
-    pub fn replace(&self, hash: String) {
+    pub fn replace(&self, profile: &Profile) {
         let mut s = self.state.lock().unwrap();
         s.clear();
-        s.hash = hash;
+        s.hash = profile.hash.clone();
+        s.scope = profile.remember_scope.clone();
         s.attempts.clear();
     }
-    pub fn revoke_all(&self) {
-        self.state.lock().unwrap().clear();
+    pub fn revoke_all(&self) -> anyhow::Result<()> {
+        let mut s = self.state.lock().unwrap();
+        s.clear();
+        s.save()
     }
-    pub async fn login(&self, ip: IpAddr, password: String) -> Result<String, Reject> {
+    pub async fn login(
+        &self,
+        ip: IpAddr,
+        password: String,
+        remember: bool,
+    ) -> Result<String, Reject> {
         if password.is_empty() || password.len() > 128 {
             return Err(Reject::UNAUTHORIZED);
         }
@@ -121,24 +206,38 @@ impl Access {
             return Err(Reject::UNAUTHORIZED);
         }
         s.attempts.retain(|(a, _)| *a != ip);
+        let mut persist = remember;
         if s.sessions.len() >= MAX_SESSIONS
             && let Some(oldest) = s
                 .sessions
                 .iter()
                 .min_by_key(|(_, g)| g.expires)
-                .map(|(k, _)| k.clone())
+                .map(|(k, _)| *k)
             && let Some(old) = s.sessions.remove(&oldest)
         {
+            persist |= old.remembered_until.is_some();
             old.cancel.cancel();
         }
         let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let seconds = if remember {
+            REMEMBER_SECONDS
+        } else {
+            SESSION_SECONDS
+        };
         let grant = Grant {
             ip,
-            expires: Instant::now() + Duration::from_secs(SESSION_SECONDS),
+            expires: Instant::now() + Duration::from_secs(seconds),
+            remembered_until: remember
+                .then(|| OffsetDateTime::now_utc().unix_timestamp() + seconds as i64),
             cancel: CancellationToken::new(),
         };
-        s.sessions.insert(token.clone(), grant);
-        Ok(cookie(&token, SESSION_SECONDS))
+        let id = digest(&token);
+        s.sessions.insert(id, grant);
+        if persist && s.save().is_err() {
+            s.sessions.remove(&id);
+            return Err(Reject::SERVICE_UNAVAILABLE);
+        }
+        Ok(cookie(&token, remember.then_some(seconds)))
     }
 
     pub fn grant(&self, ip: IpAddr, headers: &HeaderMap) -> Result<Grant, Reject> {
@@ -146,28 +245,32 @@ impl Access {
         let mut s = self.state.lock().unwrap();
         s.purge(Instant::now());
         s.sessions
-            .get(token)
+            .get(&token)
             .filter(|g| g.ip == ip)
             .cloned()
             .ok_or(Reject::UNAUTHORIZED)
     }
 
-    pub fn logout(&self, ip: IpAddr, headers: &HeaderMap) -> String {
+    pub fn logout(&self, ip: IpAddr, headers: &HeaderMap) -> Result<String, Reject> {
         let mut s = self.state.lock().unwrap();
         if let Some(t) = token(headers)
-            && s.sessions.get(t).is_some_and(|g| g.ip == ip)
-            && let Some(g) = s.sessions.remove(t)
+            && s.sessions.get(&t).is_some_and(|g| g.ip == ip)
+            && let Some(g) = s.sessions.remove(&t)
         {
             g.cancel.cancel();
+            if g.remembered_until.is_some() {
+                s.save().map_err(|_| Reject::SERVICE_UNAVAILABLE)?;
+            }
         }
-        cookie("", 0)
+        Ok(cookie("", Some(0)))
     }
 }
 
-fn cookie(token: &str, seconds: u64) -> String {
-    format!("{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={seconds}")
+fn cookie(token: &str, seconds: Option<u64>) -> String {
+    let max_age = seconds.map_or_else(String::new, |n| format!("; Max-Age={n}"));
+    format!("{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict{max_age}")
 }
-fn token(headers: &HeaderMap) -> Option<&str> {
+fn token(headers: &HeaderMap) -> Option<TokenId> {
     headers
         .get(header::COOKIE)?
         .to_str()
@@ -176,16 +279,18 @@ fn token(headers: &HeaderMap) -> Option<&str> {
         .filter_map(|c| c.trim().split_once('='))
         .find(|(name, _)| *name == COOKIE)
         .map(|(_, value)| value)
+        .filter(|value| value.len() == 64 && value.bytes().all(|c| c.is_ascii_hexdigit()))
+        .map(digest)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::identity::Profile;
     use super::*;
 
     #[test]
     fn login_throttle_has_per_ip_and_total_bounds() {
-        let a = Access::new("test".into());
+        let dir = tempfile::tempdir().unwrap();
+        let a = Access::new(&Profile::default(), dir.path());
         let mut s = a.state.lock().unwrap();
         let ip = "192.168.3.2".parse().unwrap();
         let t = Instant::now();
@@ -204,18 +309,110 @@ mod tests {
     async fn secure_sessions_are_bound_and_revocable() -> anyhow::Result<()> {
         let mut p = Profile::default();
         p.password(None)?;
-        let access = Access::new(p.hash);
+        let dir = tempfile::tempdir()?;
+        let access = Access::new(&p, dir.path());
         let ip = "192.168.3.1".parse()?;
         let mut h = HeaderMap::new();
         assert!(access.grant(ip, &h).is_err());
-        let c = access.login(ip, p.generated.unwrap()).await.unwrap();
+        let c = access
+            .login(ip, p.generated.clone().unwrap(), false)
+            .await
+            .unwrap();
         assert!(c.contains("Secure; HttpOnly; SameSite=Strict"));
         h.insert(header::COOKIE, c.split(';').next().unwrap().parse()?);
         let g = access.grant(ip, &h).unwrap();
         assert!(access.grant("192.168.3.2".parse()?, &h).is_err());
-        access.replace("changed".into());
+        p.password(None)?;
+        access.replace(&p);
         assert!(g.cancel.is_cancelled());
         assert!(access.grant(ip, &h).is_err());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn only_opted_in_browsers_survive_a_restart() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let network = super::super::Network {
+            ip: "192.168.4.1".parse()?,
+            prefix: 24,
+        };
+        let mut profile = Profile::default();
+        profile.prepare(network)?;
+        profile.enabled = true;
+        profile.save(dir.path())?;
+        let secret = profile.generated.clone().unwrap();
+        let ip = "192.168.4.3".parse()?;
+        let headers = |cookie: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(
+                header::COOKIE,
+                cookie.split(';').next().unwrap().parse().unwrap(),
+            );
+            h
+        };
+        let access = Access::new(&profile, dir.path());
+        let c = access.login(ip, secret.clone(), true).await.unwrap();
+        let ephemeral = access.login(ip, secret.clone(), false).await.unwrap();
+        assert!(c.contains("Secure; HttpOnly; SameSite=Strict; Max-Age=2592000"));
+        assert!(!ephemeral.contains("Max-Age"));
+        let remembered = headers(&c);
+        let raw = c.split(';').next().unwrap().split_once('=').unwrap().1;
+        let path = dir.path().join(FILE);
+        let encrypted = std::fs::read(&path)?;
+        for value in [
+            secret.as_bytes(),
+            raw.as_bytes(),
+            profile.remember_scope.as_bytes(),
+        ] {
+            assert!(!encrypted.windows(value.len()).any(|w| w == value));
+        }
+        let mut list = identity::read_private::<Remembered>(&path)?.unwrap();
+        assert_eq!(list.entries.len(), 1);
+        assert!(list.entries[0].id == digest(raw));
+        drop(access);
+
+        let mut restored = Profile::load(dir.path())?;
+        restored.prepare(network)?;
+        let access = Access::new(&restored, dir.path());
+        assert_eq!(access.count(), 1);
+        assert!(access.grant(ip, &headers(&ephemeral)).is_err());
+        assert!(access.grant("192.168.4.4".parse()?, &remembered).is_err());
+        let grant = access.grant(ip, &remembered).unwrap();
+        assert!(
+            access
+                .logout(ip, &remembered)
+                .unwrap()
+                .contains("Max-Age=0")
+        );
+        assert!(grant.cancel.is_cancelled());
+        assert_eq!(Access::new(&restored, dir.path()).count(), 0);
+        std::fs::write(&path, &encrypted)?;
+        let access = Access::new(&restored, dir.path());
+        let grant = access.grant(ip, &remembered).unwrap();
+        access.revoke_all()?;
+        assert!(grant.cancel.is_cancelled());
+        assert_eq!(Access::new(&restored, dir.path()).count(), 0);
+
+        std::fs::write(&path, &encrypted)?;
+        let mut disabled = restored.clone();
+        disabled.enabled = false;
+        disabled.prepare(network)?;
+        assert_eq!(Access::new(&disabled, dir.path()).count(), 0);
+        let mut rotated = restored.clone();
+        rotated.password(None)?;
+        assert_eq!(Access::new(&rotated, dir.path()).count(), 0);
+        let mut moved = restored.clone();
+        moved.prepare(super::super::Network {
+            ip: "192.168.4.7".parse()?,
+            ..network
+        })?;
+        assert_eq!(Access::new(&moved, dir.path()).count(), 0);
+        list.entries[0].until = OffsetDateTime::now_utc().unix_timestamp() - 1;
+        identity::write_private(&path, &list)?;
+        assert_eq!(Access::new(&restored, dir.path()).count(), 0);
+        std::fs::write(&path, b"corrupt")?;
+        assert_eq!(Access::new(&restored, dir.path()).count(), 0);
         Ok(())
     }
 }

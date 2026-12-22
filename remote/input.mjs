@@ -111,7 +111,7 @@ function bindKeyboard(canvas, { ready, live, send, fallback, compose }) {
 export function bindPhoneInput(canvas, options) {
   const { ready, live, send, fallback } = options
   const keyboard = bindKeyboard(canvas, options)
-  let gesture, wheelTimer, moveFrame, pending
+  let gesture, wheelTimer, moveFrame, pending, settleTimer
   let lastWheel = -Infinity,
     lastPrepare = -Infinity
   function prepare(e) {
@@ -133,9 +133,10 @@ export function bindPhoneInput(canvas, options) {
       y: coord((e.clientY - rect.top) / rect.height, canvas.height),
     }
   }
-  function start(from, pointer, time, rect) {
+  function start(from, pointer, time, rect, mouse = false) {
     gesture = {
       pointer,
+      mouse,
       from,
       last: from,
       time,
@@ -150,7 +151,8 @@ export function bindPhoneInput(canvas, options) {
   function contact(action, p, time) {
     const { width, height } = gesture
     gesture.last = p
-    send({ action, ...p, width, height, elapsed_ms: Math.max(0, Math.round(time - gesture.time)) })
+    gesture.elapsed = Math.max(gesture.elapsed ?? 0, Math.round(time - gesture.time))
+    send({ action, ...p, width, height, elapsed_ms: gesture.elapsed })
   }
   function flush() {
     cancelAnimationFrame(moveFrame)
@@ -164,10 +166,13 @@ export function bindPhoneInput(canvas, options) {
     const g = gesture
     if (!g) return
     clearInterval(wheelTimer)
+    clearTimeout(settleTimer)
     if (cancel) pending = undefined
     flush()
-    if (g.live) contact(cancel ? 'cancel' : 'up', cancel ? g.last : p, time)
-    else if (!cancel) {
+    if (g.live) {
+      if (!cancel && g.swipe?.paced) release(g.last, p, time)
+      contact(cancel ? 'cancel' : 'up', cancel ? g.last : p, time)
+    } else if (!cancel) {
       const duration = clamp(Math.round(time - g.time), 60, 5000)
       const { x, y } = g.from
       if (duration < 450 && g.travel < 4) fallback({ op: 'tap', x, y })
@@ -179,19 +184,88 @@ export function bindPhoneInput(canvas, options) {
   function cancel() {
     finish(true, null, performance.now())
   }
+  // Suppress small mouse recoil before rAF coalescing. Once the pointer
+  // reverses deliberately, leave the rest of this drag completely unfiltered.
+  function mousePoint(g, p, time, up) {
+    const dx = p.x - g.from.x,
+      dy = p.y - g.from.y
+    const elapsed = time - g.time
+    if (!g.swipe && elapsed < 280 && Math.abs(dx) >= g.width * 0.1 && Math.abs(dx) >= Math.abs(dy) * 3) {
+      g.swipe = {
+        direction: Math.sign(dx),
+        peak: p,
+        at: time,
+        recoil: Math.min(g.width * 0.02, (7 * g.width) / g.rect.width),
+        tail: Math.round(Math.min(g.width * 0.03, (10 * g.width) / g.rect.width)),
+      }
+      return p
+    }
+    const s = g.swipe
+    if (!s) return p
+    const step = s.direction * (p.x - s.peak.x)
+    if (
+      elapsed > 600 ||
+      time - s.at > 110 ||
+      step < -s.recoil ||
+      Math.abs(dx) < 3 * Math.abs(dy) ||
+      (step <= 0 && Math.abs(p.y - s.peak.y) > s.recoil)
+    ) {
+      g.mouse = false
+      g.swipe = undefined
+      return p
+    }
+    if (step > 0) {
+      s.peak = p
+      s.at = time
+    }
+    if (up || !g.live) return s.peak
+    if (step <= 0) return pending?.p || g.last
+
+    // Coalesce the last few pixels of a decelerating horizontal swipe.
+    // A held drag reaches its exact destination without acquiring a fling.
+    if (!s.paced && step > s.tail) return p
+    s.paced = true
+    clearTimeout(settleTimer)
+    settleTimer = setTimeout(() => {
+      if (gesture !== g || g.swipe !== s) return
+      flush()
+      g.swipe = undefined
+      g.mouse = false
+      if (g.last.x !== s.peak.x || g.last.y !== s.peak.y) contact('move', s.peak, performance.now())
+    }, 100)
+    const previous = pending?.p || g.last
+    if (s.direction * (p.x - previous.x) <= s.tail) return previous
+    return { x: p.x - s.direction * s.tail, y: p.y }
+  }
+  function release(from, to, time) {
+    const distance = Math.abs(to.x - from.x)
+    if (distance < gesture.width * 0.008 || distance > gesture.width * 0.08) return
+    // Only interpolate inside the measured path. The Rust control writer
+    // spaces move events on the device, even if they arrive in one burst.
+    for (let i = 1; i <= 3; i++)
+      contact(
+        'move',
+        {
+          x: Math.round(from.x + ((to.x - from.x) * i) / 3),
+          y: Math.round(from.y + ((to.y - from.y) * i) / 3),
+        },
+        time,
+      )
+  }
   function track(e, up) {
     const g = gesture
     if (!g || e.pointerId !== g.pointer) return
     const r = canvas.getBoundingClientRect()
     if (!ready() || ['left', 'top', 'width', 'height'].some((k) => Math.abs(g.rect[k] - r[k]) > 1))
       return cancel()
-    const p = point(e, r)
+    const raw = point(e, r)
+    const p = g.mouse ? mousePoint(g, raw, e.timeStamp, up) : raw
     g.travel = Math.max(
       g.travel,
       Math.hypot(((g.from.x - p.x) * r.width) / g.width, ((g.from.y - p.y) * r.height) / g.height),
     )
     if (up) finish(false, p, e.timeStamp)
-    else if (g.live) {
+    else if (g.live && p !== pending?.p && p !== g.last) {
       // Keep the latest sample per paint, including the last move before Up.
       pending = { p, time: e.timeStamp }
       moveFrame ??= requestAnimationFrame(flush)
@@ -205,7 +279,7 @@ export function bindPhoneInput(canvas, options) {
     if (!rect.width || !rect.height) return
     canvas.setPointerCapture(e.pointerId)
     keyboard.focus(e.pointerType)
-    start(point(e, rect), e.pointerId, e.timeStamp, rect)
+    start(point(e, rect), e.pointerId, e.timeStamp, rect, e.pointerType === 'mouse')
   }
   canvas.onpointermove = (e) => (gesture ? track(e, false) : prepare(e))
   canvas.onpointerup = (e) => track(e, true)

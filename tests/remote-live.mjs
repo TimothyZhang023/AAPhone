@@ -160,6 +160,8 @@ async function browserTest(engine, mobile) {
       hasTouch: mobile,
       locale: 'zh-CN',
     })
+    const player = !mobile && process.env.AAPHONE_WEB_PLAYER === '1'
+    if (player) await page.addInitScript(() => delete globalThis.VideoDecoder)
     const issues = []
     let streams = 0,
       liveFrames = 0
@@ -194,7 +196,19 @@ async function browserTest(engine, mobile) {
     await page.locator('#error').waitFor()
     assert((await page.locator('#error').textContent()).includes('密码不正确'))
     await page.fill('#password', password)
+    if (!mobile) await page.check('#remember')
     await page.click('#connect')
+    await page.locator('#remote').waitFor()
+    const direct = await page.evaluate(
+      () => !!(globalThis.VideoDecoder || globalThis.MediaSource || globalThis.ManagedMediaSource),
+    )
+    if (!direct) {
+      await page.locator('#recovery').waitFor()
+      assert.equal(streams, 0, 'Client should not request JPEG automatically')
+      await page.click('#open-settings')
+      assert.equal(await page.locator('#stream-mode').inputValue(), 'direct')
+      await page.selectOption('#stream-mode', 'jpeg')
+    }
     await page.locator('#display').waitFor()
     const mode = await page.locator('#state').getAttribute('data-mode')
     console.log(
@@ -208,10 +222,18 @@ async function browserTest(engine, mobile) {
     else assert(['live', 'jpeg'].includes(mode), 'WebKit has no live stream')
     assert.equal(await page.locator('#quality').inputValue(), '0')
     await assertPicture(page)
+    if (player) assert(!(await page.locator('#native-video').evaluate((v) => v.hidden)))
     const visible = await page.locator('#display').evaluate((c) => {
-      const { data } = c
-        .getContext('2d')
-        .getImageData(Math.floor(c.width / 2), Math.floor(c.height / 2), 8, 8)
+      const v = globalThis.document.querySelector('#native-video')
+      const ctx = (v.hidden ? c : globalThis.document.createElement('canvas')).getContext('2d')
+      if (!v.hidden)
+        ctx.drawImage(v, Math.floor(c.width / 2), Math.floor(c.height / 2), 8, 8, 0, 0, 8, 8)
+      const { data } = ctx.getImageData(
+        v.hidden ? Math.floor(c.width / 2) : 0,
+        v.hidden ? Math.floor(c.height / 2) : 0,
+        8,
+        8,
+      )
       return data.some((v, i) => i % 4 !== 3 && v > 32)
     })
     assert(visible, 'Decoded frame is blank')
@@ -219,6 +241,14 @@ async function browserTest(engine, mobile) {
     assert(
       auth.some((c) => c.name === '__Host-aaphone' && c.secure && c.httpOnly && c.sameSite === 'Strict'),
     )
+    const session = auth.find((c) => c.name === '__Host-aaphone')
+    if (!mobile)
+      assert(Math.abs(session.expires - Date.now() / 1000 - 2592000) < 60, 'Missing persistent cookie')
+    else assert.equal(session.expires, -1)
+    await page.click('#more')
+    await page.locator('#rotation:enabled').waitFor()
+    assert.equal(await page.locator('#fps-limit').inputValue(), '60')
+    await page.click('#tools [data-close]')
     await page.click('#fullscreen')
     await page.locator('#leave').waitFor()
     await delay(550)
@@ -254,7 +284,7 @@ async function browserTest(engine, mobile) {
       }
     }
     await page.click('#more')
-    await page.click('#compat')
+    await page.selectOption('#stream-mode', 'still')
     await page.locator('#state[data-mode="still"]').waitFor({ state: 'attached' })
     const cursor = (await client.call('notifications_status')).structuredContent.next_cursor
     await press(page, '发送测试通知', mobile)
@@ -275,7 +305,7 @@ async function browserTest(engine, mobile) {
     console.log(
       engine.name(),
       mobile ? 'touch + landscape' : 'mouse',
-      'login, live pixels, focus, two phone controls, fallback notification ACK, logout PASS',
+      'login, live pixels, focus, two phone controls, manual screenshot notification ACK, logout PASS',
     )
   } finally {
     await browser.close()
@@ -294,6 +324,7 @@ try {
   assert.equal(await probe('/'), 200)
   assert.equal(await probe('/api/status'), 401)
   assert.equal(await probe('/api/frame'), 401)
+  assert.equal(await probe('/api/rotation', 'POST', {}), 401)
   assert.equal(await probe('/api/input', 'POST', { op: 'companion' }), 401)
   assert.equal(
     await probe('/api/login', 'POST', { password: 'wrong-local-test' }, 'https://other.invalid'),

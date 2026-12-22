@@ -6,6 +6,8 @@ const assets = new Map([
   ['/', 'remote/index.html'],
   ['/remote.mjs', 'remote/remote.mjs'],
   ['/input.mjs', 'remote/input.mjs'],
+  ['/display.mjs', 'remote/display.mjs'],
+  ['/mse.mjs', 'remote/mse.mjs'],
   ['/remote.css', 'remote/remote.css'],
   ['/app.webmanifest', 'remote/app.webmanifest'],
   ['/icon.png', 'src-tauri/icons/icon.png'],
@@ -16,6 +18,7 @@ async function fixture(page, { live = false } = {}) {
   const actions = []
   const events = []
   const streams = []
+  const requests = { screenshots: 0, streams: [], credentials: [], rotations: [] }
   let active
   const video = async (width, height) => {
     const bytes = await page.evaluate(
@@ -53,13 +56,23 @@ async function fixture(page, { live = false } = {}) {
     if (asset) return route.fulfill({ path: fileURLToPath(new URL('../' + asset, import.meta.url)) })
     if (req.headers()['x-aaphone'] !== '1') return route.fulfill({ status: 403 })
     if (path === '/api/login') {
+      requests.credentials.push(req.postDataJSON().remember)
       loggedIn = req.postDataJSON().password === 'test-fixture'
       return route.fulfill({ status: loggedIn ? 204 : 401 })
     }
     if (!loggedIn) return route.fulfill({ status: 401 })
     if (path === '/api/status') return route.fulfill({ json: { model: 'Android 本地测试设备', online } })
-    if (path === '/api/frame')
+    if (path === '/api/frame') {
+      requests.screenshots++
       return route.fulfill({ contentType: 'image/png', body: Buffer.from(frame, 'base64') })
+    }
+    if (path === '/api/rotation') {
+      const change = req.postDataJSON()
+      requests.rotations.push(change)
+      return route.fulfill({
+        json: { mode: change.mode || 'portrait', actual: 'portrait', forced: change.force ?? false },
+      })
+    }
     if (path === '/api/input') {
       actions.push(req.postDataJSON())
       return route.fulfill({ status: 204 })
@@ -69,7 +82,8 @@ async function fixture(page, { live = false } = {}) {
   })
   await page.routeWebSocket('wss://remote.invalid:8843/api/stream**', async (ws) => {
     const params = new URL(ws.url()).searchParams
-    if (!live || !params.has('jpeg')) return ws.send('fallback')
+    requests.streams.push(Object.fromEntries(params))
+    if (!live || params.get('jpeg') !== '1') return ws.send('unavailable')
     const size = Number(params.get('size'))
     streams.push(params.get('size'))
     active = ws
@@ -89,12 +103,18 @@ async function fixture(page, { live = false } = {}) {
   })
   await page.goto(origin)
   await expect(page.locator('#login')).toBeVisible()
-  const login = async () => {
+  const login = async (select = true) => {
     await page.fill('#password', 'test-fixture')
     await page.click('#connect')
     await expect(page.locator('#remote')).toBeVisible()
+    if (select) {
+      await page.click('#more')
+      await expect(page.locator('#stream-mode')).toHaveValue('direct')
+      await page.selectOption('#stream-mode', live ? 'jpeg' : 'still')
+    }
   }
   return {
+    requests,
     actions,
     events,
     streams,
@@ -108,6 +128,64 @@ async function fixture(page, { live = false } = {}) {
     },
   }
 }
+
+test('direct mode never selects a conversion or screenshot after a failure or retry', async ({
+  page,
+}) => {
+  const { login, requests } = await fixture(page, { live: true })
+  await expect(page.locator('#remember')).not.toBeChecked()
+  await page.check('#remember')
+  await login(false)
+  await expect(page.locator('#recovery')).toBeVisible()
+  await expect(page.locator('#display')).toBeHidden()
+  await page.click('#try-again')
+  await expect(page.locator('#recovery')).toBeVisible()
+  expect(requests.credentials).toEqual([true])
+  expect(requests.screenshots).toBe(0)
+  expect(requests.streams).toEqual(Array(2).fill({ size: '0', fps: '60' }))
+  await page.click('#open-settings')
+  await expect(page.locator('#stream-mode')).toHaveValue('direct')
+  await expect(page.locator('#rotation')).toHaveValue('portrait')
+  await page.selectOption('#rotation', 'landscape')
+  await page.check('#force-rotation')
+  await page.click('#apply-rotation')
+  await expect(page.locator('#rotation-status')).toContainText('已锁定横屏')
+  await page.selectOption('#rotation', 'auto')
+  await expect(page.locator('#force-rotation')).toBeDisabled()
+  await page.click('#apply-rotation')
+  await expect(page.locator('#rotation-status')).toContainText('自动旋转')
+  expect(requests.rotations).toEqual([
+    {},
+    { mode: 'landscape', force: true },
+    { mode: 'auto', force: false },
+  ])
+  await page.selectOption('#fps-limit', '30')
+  await expect(page.locator('#recovery')).toBeVisible()
+  expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '30' })
+  await page.click('#more')
+  await page.selectOption('#stream-mode', 'jpeg')
+  await expect(page.locator('#display')).toBeVisible()
+  await expect(page.locator('#fps')).toHaveText(/^[0-9]+ FPS$/)
+  expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '30', jpeg: '1' })
+  await page.reload()
+  await expect(page.locator('#recovery')).toBeVisible()
+  expect(requests.streams.at(-1).jpeg).toBeUndefined()
+  expect(requests.screenshots).toBe(0)
+})
+
+test('without H.264 support login does not open a socket or request frames', async ({ page }) => {
+  await page.addInitScript(() => {
+    delete window.VideoDecoder
+    delete window.MediaSource
+    delete window.ManagedMediaSource
+  })
+  const { login, requests } = await fixture(page)
+  await login(false)
+  await expect(page.locator('#hint')).toContainText('不支持 H.264')
+  expect(requests.credentials).toEqual([false])
+  expect(requests.streams).toEqual([])
+  expect(requests.screenshots).toBe(0)
+})
 
 test('mobile remote handles unavailable WebCodecs/WSS, full window, rotation and revocation', async ({
   page,
@@ -377,4 +455,103 @@ test('screenshot mode keeps taps, keyboard input, long presses and swipes ordere
   expect(actions[4].x1).toBe(actions[4].x2)
   expect(actions[4].duration_ms).toBeGreaterThanOrEqual(450)
   expect(actions[5].x2).toBeGreaterThan(actions[5].x1)
+})
+
+test('mouse release ignores small recoil, respects corrections, and never overshoots', async ({
+  page,
+}) => {
+  const { login, events } = await fixture(page, { live: true })
+  await login()
+  await page.locator('#display').waitFor()
+  const drag = async (samples, pointerType = 'mouse', wait = false) => {
+    events.length = 0
+    await page.locator('#display').evaluate(
+      async (canvas, { samples, pointerType, wait }) => {
+        // Feed the browser exact fractional positions and timestamps. The real
+        // mouse/capture path is exercised separately with page.mouse.
+        const rect = canvas.getBoundingClientRect()
+        const time = performance.now()
+        const send = (action, [x, y, t]) => {
+          const event = new PointerEvent('pointer' + action, {
+            isPrimary: true,
+            pointerId: 101,
+            pointerType,
+            clientX: rect.x + x * rect.width,
+            clientY: rect.y + y * rect.height,
+            button: 0,
+            buttons: action === 'up' ? 0 : 1,
+          })
+          Object.defineProperty(event, 'timeStamp', { value: time + t })
+          canvas.dispatchEvent(event)
+        }
+        canvas.setPointerCapture = () => {}
+        try {
+          send('down', samples[0])
+          for (const at of samples.slice(1, -1)) {
+            send('move', at)
+            await new Promise((resolve) => requestAnimationFrame(resolve))
+          }
+          if (wait) await new Promise((resolve) => setTimeout(resolve, 150))
+          send('up', samples.at(-1))
+        } finally {
+          delete canvas.setPointerCapture
+        }
+      },
+      { samples, pointerType, wait },
+    )
+    await expect.poll(() => events.at(-1)?.action).toBe('up')
+    return events.map((e) => e.x)
+  }
+  for (const left of [true, false]) {
+    const dir = left ? -1 : 1
+    const samples = [
+      [0.7, 0],
+      [0.55, 50],
+      [0.47, 78],
+      [0.445, 95],
+      [0.44, 112],
+      [0.455, 138],
+      [0.455, 145],
+    ].map(([x, t]) => [left ? x : 1 - x, 0.5, t])
+    const positions = await drag(samples)
+    expect(positions.slice(1).every((x, i) => dir * (x - positions[i]) >= 0)).toBe(true)
+    expect(Math.abs(positions.at(-1) - 1080 * (left ? 0.44 : 0.56))).toBeLessThan(2)
+    expect(positions.at(-2)).toBe(positions.at(-1))
+    expect(events.slice(1).every((e, i) => e.elapsed_ms >= events[i].elapsed_ms)).toBe(true)
+    expect(positions.slice(-4, -1).every((x, i, a) => !i || dir * (x - a[i - 1]) > 0)).toBe(true)
+  }
+  const stroke = [
+    [0.7, 0.5, 0],
+    [0.55, 0.5, 60],
+    [0.45, 0.5, 90],
+  ]
+  for (const [end, kind] of [
+    [0.66, 'mouse'],
+    [0.462, 'touch'],
+    [0.462, 'pen'],
+  ]) {
+    const xs = await drag([...stroke, [end, 0.5, 115], [end, 0.5, 126]], kind)
+    expect(Math.abs(xs.at(-1) - end * 1080)).toBeLessThan(2)
+    expect(xs.at(-1)).toBeGreaterThan(Math.min(...xs))
+  }
+  const held = await drag([...stroke, [0.43, 0.5, 117], [0.43, 0.5, 410]], 'mouse', true)
+  expect(held.at(-1)).toBe(held.at(-2))
+  expect(Math.abs(held.at(-1) - 0.43 * 1080)).toBeLessThan(2)
+  const precision = await drag([
+    [0.7, 0.5, 0],
+    [0.57, 0.5, 700],
+    [0.4, 0.5, 820],
+    [0.41, 0.5, 835],
+    [0.41, 0.5, 840],
+  ])
+  expect(Math.abs(precision.at(-1) - 0.41 * 1080)).toBeLessThan(2)
+  const vertical = await drag([
+    [0.5, 0.3, 0],
+    [0.5, 0.44, 70],
+    [0.5, 0.6, 100],
+    [0.5, 0.59, 115],
+    [0.5, 0.59, 125],
+  ])
+  expect(new Set(vertical).size).toBe(1)
+  expect(Math.abs(events.at(-1).y - 0.59 * 2400)).toBeLessThan(2)
 })

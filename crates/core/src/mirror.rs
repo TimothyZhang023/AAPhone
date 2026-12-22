@@ -130,15 +130,21 @@ pub fn valid_size(size: u16) -> bool {
     matches!(size, 0 | 720 | 1080 | 1600 | 1920)
 }
 
+pub fn valid_fps(fps: u16) -> bool {
+    matches!(fps, 15 | 30 | 60)
+}
+
 impl Session {
     async fn open(
         adb: &Adb,
         serial: &str,
         video: bool,
         max_size: u16,
+        max_fps: u16,
         compatible: bool,
     ) -> Result<Self> {
         ensure!(valid_size(max_size), "不支持的预览尺寸");
+        ensure!(valid_fps(max_fps), "不支持的帧率");
         let scid = format!("{:08x}", Uuid::new_v4().as_fields().0 & 0x7fff_ffff);
         let remote = format!("/data/local/tmp/aaphone-{scid}.jar");
         let socket_name = format!("scrcpy_{scid}");
@@ -151,11 +157,15 @@ impl Session {
         adb.push_server(serial, jar.path(), &remote).await?;
         drop(jar);
         // All shell arguments here are generated constants, including the unique hex filename.
-        // The software path needs baseline AVC without reordered B frames.
-        let (fps, codec_options) = if compatible {
-            (12, " video_codec_options=profile=1,max-bframes=0")
+        // Android encodes on the phone. Avoid a reorder buffer for interactive
+        // streams, including browsers using a native low-latency MP4 player.
+        let fps = if compatible { max_fps.min(20) } else { max_fps };
+        let codec_options = if compatible {
+            " video_codec_options=profile=1,max-bframes=0,latency=0"
+        } else if video {
+            " video_codec_options=max-bframes=0,latency=0"
         } else {
-            (30, "")
+            ""
         };
         let bitrate = match max_size {
             0 => 16_000_000,
@@ -164,6 +174,7 @@ impl Session {
             1080 => 6_000_000,
             _ => 3_000_000,
         };
+        let bitrate = if fps == 60 { bitrate * 3 / 2 } else { bitrate };
         let shell = format!(
             "trap 'rm -f {remote}' EXIT; CLASSPATH={remote} app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid} log_level=warn tunnel_forward=true audio=false video={video} video_codec=h264 max_size={max_size} max_fps={fps} video_bit_rate={bitrate} control=true send_device_meta=false power_on=false clipboard_autosync=false cleanup=false{codec_options}"
         );
@@ -216,22 +227,33 @@ impl Session {
 }
 
 impl Video {
-    pub async fn open(adb: &Adb, serial: &str, max_size: u16) -> Result<(Self, Control)> {
-        Self::open_stream(adb, serial, max_size, false).await
+    pub async fn open(
+        adb: &Adb,
+        serial: &str,
+        max_size: u16,
+        max_fps: u16,
+    ) -> Result<(Self, Control)> {
+        Self::open_stream(adb, serial, max_size, max_fps, false).await
     }
 
     /// Bound bandwidth and encoding work when the desktop must supply JPEG frames.
-    pub async fn compatible(adb: &Adb, serial: &str, max_size: u16) -> Result<(Self, Control)> {
-        Self::open_stream(adb, serial, max_size, true).await
+    pub async fn compatible(
+        adb: &Adb,
+        serial: &str,
+        max_size: u16,
+        max_fps: u16,
+    ) -> Result<(Self, Control)> {
+        Self::open_stream(adb, serial, max_size, max_fps, true).await
     }
 
     async fn open_stream(
         adb: &Adb,
         serial: &str,
         max_size: u16,
+        max_fps: u16,
         compatible: bool,
     ) -> Result<(Self, Control)> {
-        let mut session = Session::open(adb, serial, true, max_size, compatible).await?;
+        let mut session = Session::open(adb, serial, true, max_size, max_fps, compatible).await?;
         session.control.warmup();
         Ok((
             Self {
@@ -393,6 +415,25 @@ impl Control {
         Ok(())
     }
 
+    /// scrcpy 5.0.1 TYPE_RESET_VIDEO. A late subscriber needs fresh codec headers.
+    pub async fn reset_video(&mut self) -> Result<()> {
+        self.write(&[17]).await
+    }
+
+    pub async fn cancel_touch(&mut self) -> Result<()> {
+        if let Some(f) = self.finger.take() {
+            self.write(
+                &Touch {
+                    action: TouchAction::Cancel,
+                    ..f.last
+                }
+                .packet()?,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub async fn input(&mut self, input: StreamInput) -> Result<()> {
         match input {
             StreamInput::Touch(event) => self.touch(event).await,
@@ -422,17 +463,15 @@ impl Control {
             self.last_touch = Some(now);
             return Ok(());
         }
-        let Some(finger) = self.finger.take() else {
+        // Retain the active contact across awaits. If a viewer disconnects
+        // during interpolation, the shared controller still has to send Cancel.
+        let Some(finger) = self.finger else {
             return Ok(());
         };
         if matches!(touch.action, TouchAction::Cancel)
             || (touch.width, touch.height) != (finger.last.width, finger.last.height)
         {
-            let cancel = Touch {
-                action: TouchAction::Cancel,
-                ..finger.last
-            };
-            return self.write(&cancel.packet()?).await;
+            return self.cancel_touch().await;
         }
         let path = finger.motion(touch, Instant::now());
         for index in 1..=path.steps {
@@ -453,6 +492,7 @@ impl Control {
                 }
             }
             self.write(&packet).await?;
+            self.finger = None;
         } else {
             self.finger = Some(Finger {
                 last: touch,
@@ -491,7 +531,7 @@ impl Control {
 
 /// The single-shot MCP path also works while the desktop is closed.
 pub async fn paste(adb: &Adb, serial: &str, value: &str) -> Result<()> {
-    let mut session = Session::open(adb, serial, false, 720, false).await?;
+    let mut session = Session::open(adb, serial, false, 720, 30, false).await?;
     session.control.paste(value).await
 }
 
@@ -500,6 +540,12 @@ mod tests {
     use super::*;
     #[test]
     fn native_video_and_sizes_are_bounded() {
+        for fps in [15, 30, 60] {
+            assert!(valid_fps(fps));
+        }
+        for fps in [0, 1, 59, 120, u16::MAX] {
+            assert!(!valid_fps(fps));
+        }
         for size in [0, 720, 1080, 1600, 1920] {
             assert!(valid_size(size));
         }
