@@ -165,7 +165,7 @@ export function bindPhoneInput(canvas, options) {
   }
   function contact(action, p, time) {
     const { width, height } = gesture
-    if (action === 'move') lastMove = gesture.touch ? time : performance.now()
+    if (action === 'move') lastMove = time
     gesture.last = p
     gesture.elapsed = Math.max(gesture.elapsed ?? 0, Math.round(time - gesture.time))
     send({ action, ...p, width, height, elapsed_ms: gesture.elapsed })
@@ -306,8 +306,15 @@ export function bindPhoneInput(canvas, options) {
     )
     if (up) finish(false, p, e.timeStamp)
     else if (g.live && p !== pending?.p && p !== g.last) {
+      // A reversal can begin and end within one paint. Keep the turning
+      // point before replacing a pending sample. Mouse recoil is already
+      // filtered above, so only an intentional correction gets through.
+      if (pending) {
+        const turn = pending.p
+        if ((turn.x - g.last.x) * (p.x - turn.x) + (turn.y - g.last.y) * (p.y - turn.y) < 0) flush()
+      }
       pending = { p, time: e.timeStamp }
-      const wait = 8 - ((g.touch ? e.timeStamp : performance.now()) - lastMove)
+      const wait = 8 - Math.max(0, e.timeStamp - lastMove)
       if (wait <= 0) flush()
       else moveTimer ??= setTimeout(flush, wait)
     }

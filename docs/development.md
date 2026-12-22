@@ -138,7 +138,7 @@ Android 的 `PhoneListener` 只接受来自 ADB shell 或调试系统 root UID �
 
 桌面和网页共用 `remote/input.mjs`。用画布可见矩形和解码帧的实际宽高换算触点，不把边框、状态栏、安全区或底部导航栏加入坐标。输入和视频会话绑定，旋转、手动切换画质、失焦和取消指针时结束原手势。同方向的自动降分辨率会沿用按下时的坐标系。截图模式按手机截图坐标提交单次操作。
 
-- 触屏实时操作时，浏览器支持 [pointerrawupdate](https://www.w3.org/TR/pointerevents3/#the-pointerrawupdate-event) 就在按下到松手之间提前取点，同一手指的普通移动事件按时间去重。始终保留 `pointermove`。浏览器提供 [getCoalescedEvents](https://developer.mozilla.org/en-US/docs/Web/API/PointerEvent/getCoalescedEvents) 时最多取最近 12 个历史点。按采样时间控制约 8 毫秒的发送间隔，首点立即发送。松手前送出末点，取消时清空待发点。抬起后最多额外预读三次亮屏状态，只做被动查询。
+- 触屏实时操作时，浏览器支持 [pointerrawupdate](https://www.w3.org/TR/pointerevents3/#the-pointerrawupdate-event) 就在按下到松手之间提前取点，同一手指的普通移动事件按时间去重。始终保留 `pointermove`。浏览器提供 [getCoalescedEvents](https://developer.mozilla.org/en-US/docs/Web/API/PointerEvent/getCoalescedEvents) 时最多取最近 12 个历史点。触屏、鼠标和触控笔统一按采样时间控制约 8 毫秒的发送间隔，首点立即发送。合并期间方向反转时，会先发出转折点。松手前送出末点，取消时清空待发点。抬起后最多额外预读三次亮屏状态，只做被动查询。
 - 鼠标快速横拖时过滤松手前的微小反向抖动，减速时将末段在实际范围内分点送达。明显反向、长按、触屏及触控笔保留原始坐标。触屏实时控制会发送真实的抬起坐标。最后一个移动点和抬起位置只相差不到短边的 1% 时，不再额外合成移动事件。
 - 远程实时触控走有序的 WSS。Rust 每次发点前重新检查队列，只压缩方向不变的旧移动点。保留最后 100 毫秒的速度变化和转向。明确在终点停住时，可跳过更早的同向移动。不同操作、尺寸、相同时间戳的松手插值不会合并。
 - scrcpy 在 Android 收到控制包时打时间戳。Rust 以浏览器相邻触点的时间差安排移动，避免网络卡顿后把所有积压点同时注入。密集快划不会按位移大小逐段加时。短时断流后若手指一直在移动，可从上一实际触点恢复一个完整采样间隔。对稀疏轨迹在已知点之间补点，Windows 使用阻塞线程池等待短定时，避免阻塞异步工作线程。按照 [Android VelocityTracker 的停顿判断](https://android.googlesource.com/platform/frameworks/native/+/master/libs/input/VelocityTracker.cpp)，若最后移动后静止超过 40 毫秒才抬起，移动与抬起一起到达时也要留出停顿。

@@ -1389,10 +1389,10 @@ test('mouse release ignores small recoil, respects corrections, and never oversh
   const { login, events } = await fixture(page, { live: true })
   await login()
   await page.locator('#display').waitFor()
-  const drag = async (samples, pointerType = 'mouse', wait = false) => {
+  const drag = async (samples, pointerType = 'mouse', wait = false, batch = false) => {
     events.length = 0
     await page.locator('#display').evaluate(
-      async (canvas, { samples, pointerType, wait }) => {
+      async (canvas, { samples, pointerType, wait, batch }) => {
         // Feed the browser exact fractional positions and timestamps. The real
         // mouse/capture path is exercised separately with page.mouse.
         const rect = canvas.getBoundingClientRect()
@@ -1415,7 +1415,7 @@ test('mouse release ignores small recoil, respects corrections, and never oversh
           send('down', samples[0])
           for (const at of samples.slice(1, -1)) {
             send('move', at)
-            await new Promise((resolve) => requestAnimationFrame(resolve))
+            if (!batch) await new Promise((resolve) => requestAnimationFrame(resolve))
           }
           if (wait) await new Promise((resolve) => setTimeout(resolve, 150))
           send('up', samples.at(-1))
@@ -1423,7 +1423,7 @@ test('mouse release ignores small recoil, respects corrections, and never oversh
           delete canvas.setPointerCapture
         }
       },
-      { samples, pointerType, wait },
+      { samples, pointerType, wait, batch },
     )
     await expect.poll(() => events.at(-1)?.action).toBe('up')
     return events.map((e) => e.x)
@@ -1459,6 +1459,23 @@ test('mouse release ignores small recoil, respects corrections, and never oversh
     const xs = await drag([...stroke, [end, 0.5, 115], [end, 0.5, 126]], kind)
     expect(Math.abs(xs.at(-1) - end * 1080)).toBeLessThan(2)
     expect(xs.at(-1)).toBeGreaterThan(Math.min(...xs))
+    // Deliver an entire turn in a single task, including a reversal inside
+    // the 8 ms merge interval. Display refresh timing must not hide the peak.
+    const burst = await drag(
+      [
+        [0.7, 0.5, 0],
+        [0.58, 0.5, 16],
+        [0.44, 0.5, 20],
+        [0.55, 0.5, 22],
+        [0.55, 0.5, 25],
+      ],
+      kind,
+      false,
+      true,
+    )
+    expect(Math.abs(Math.min(...burst) / 1080 - 0.44)).toBeLessThan(0.002)
+    expect(Math.abs(burst.at(-1) / 1080 - 0.55)).toBeLessThan(0.002)
+    expect(events.map((e) => e.elapsed_ms)).toEqual([0, 16, 20, 22, 25])
   }
   const held = await drag([...stroke, [0.43, 0.5, 117], [0.43, 0.5, 410]], 'mouse', true)
   expect(held.at(-1)).toBe(held.at(-2))
