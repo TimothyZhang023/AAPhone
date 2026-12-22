@@ -87,9 +87,33 @@ struct Finger {
     last: Touch,
     down: Instant,
     sent: Instant,
+    due: Instant,
 }
 
 impl Touch {
+    fn distance(self, previous: Self) -> u32 {
+        self.x
+            .abs_diff(previous.x)
+            .max(self.y.abs_diff(previous.y))
+            .into()
+    }
+
+    // Lift can move the reported fingertip slightly. Preserve the real Up
+    // coordinate, but don't feed a tiny correction to the velocity tracker
+    // as a new, very fast Move.
+    fn resting_lift(self, previous: Self) -> bool {
+        matches!(self.action, TouchAction::Up)
+            && self.distance(previous) * 100 < u32::from(self.width.min(self.height))
+    }
+
+    /// A pause at the endpoint should stop Android's inertial scrolling.
+    pub fn stopped_after(self, previous: Self) -> bool {
+        matches!(previous.action, TouchAction::Move)
+            && (self.width, self.height) == (previous.width, previous.height)
+            && self.resting_lift(previous)
+            && self.elapsed_ms.saturating_sub(previous.elapsed_ms) > 40
+    }
+
     fn packet(&self) -> Result<[u8; 32]> {
         ensure!(
             self.x < self.width
@@ -518,36 +542,84 @@ fn payload_size(header: &[u8; 12]) -> Result<usize> {
 struct Motion {
     from: Touch,
     to: Touch,
+    resume: bool,
     steps: u32,
     start: Instant,
     duration: Duration,
 }
 
 impl Finger {
-    fn motion(self, to: Touch, now: Instant) -> Motion {
-        let dx = i32::from(to.x) - i32::from(self.last.x);
-        let dy = i32::from(to.y) - i32::from(self.last.y);
-        let distance = dx.unsigned_abs().max(dy.unsigned_abs());
-        let short_edge = u32::from(to.width.min(to.height)).max(1);
-        let mut steps = (distance * 10).div_ceil(short_edge).min(6);
-        // Some mouse drivers report just Down and Up. Android pagers need a
-        // Move to cross touch slop and further Moves to scroll before release.
-        if matches!(self.last.action, TouchAction::Down) && distance * 20 >= short_edge {
-            steps = steps.max(3);
+    fn lift_deadline(self, up: Touch, now: Instant) -> Instant {
+        let mut deadline = now;
+        if up.stopped_after(self.last) {
+            // A queued Up can arrive alongside the final Move. Leave a
+            // short margin over the platform's stopped-pointer threshold.
+            deadline = deadline.max(self.sent + Duration::from_millis(50));
         }
-        let source = self.down + Duration::from_millis(u64::from(to.elapsed_ms));
-        // A sparse movement may arrive after all of its intended send times.
-        // Start interpolation now so Android sees distinct samples. A normal
-        // one-point event can be dispatched immediately if already overdue.
-        let start = if steps > 1 { now } else { self.sent };
-        let desired = source
-            .saturating_duration_since(start)
-            .min(Duration::from_millis(48));
+        if up.elapsed_ms >= 450 {
+            // Keep a long press from becoming a click after delayed Down,
+            // without letting a client block the writer indefinitely.
+            let source = self.down + Duration::from_millis(u64::from(up.elapsed_ms));
+            deadline = deadline.max(source.min(now + Duration::from_millis(250)));
+        }
+        deadline
+    }
+
+    fn motion(self, to: Touch, now: Instant) -> Motion {
+        let distance = to.distance(self.last);
+        let short_edge = u32::from(to.width.min(to.height)).max(1);
+        let interval = to.elapsed_ms.saturating_sub(self.last.elapsed_ms);
+        let first = matches!(self.last.action, TouchAction::Down);
+        let up = matches!(to.action, TouchAction::Up);
+        let gap = now.saturating_duration_since(self.sent);
+        let sparse = (first && (up || distance * 8 >= short_edge)) || interval > 40;
+        let steps = if distance == 0 || to.resting_lift(self.last) {
+            0
+        } else if sparse {
+            let min = if first && distance * 20 >= short_edge {
+                3
+            } else {
+                1
+            };
+            (distance * 10).div_ceil(short_edge).clamp(min, 6)
+        } else if !first && distance >= 2 && interval >= 26 {
+            // Bridge sparse sampling without stretching the whole interval.
+            2
+        } else {
+            1
+        };
+        // If packets stopped but the finger did not, Android may have
+        // reset its velocity estimate. Start again at the last real point
+        // and use a full sample interval, not a pair of bunched half steps.
+        let resume = !first
+            && steps == 1
+            && (12..26).contains(&interval)
+            && gap >= Duration::from_millis(36);
         let floor = Duration::from_millis(6 * u64::from(steps));
-        let duration = desired.max(floor);
+        // Keep recent points on their source cadence, even if a burst
+        // reaches us in a single read. Do not replay a long gap in a
+        // compacted prefix when that part of the gesture is already late.
+        let (start, duration) = if sparse {
+            let start = if steps > 1 { now } else { self.sent };
+            let source = self.down + Duration::from_millis(u64::from(to.elapsed_ms));
+            let duration = source
+                .saturating_duration_since(start)
+                .min(Duration::from_millis(48))
+                .max(floor);
+            (start, duration)
+        } else {
+            let duration = Duration::from_millis(u64::from(interval)).max(floor);
+            let start = if resume {
+                now.max(self.sent + Duration::from_millis(46))
+            } else {
+                self.due.max(now - duration / steps.max(1))
+            };
+            (start, duration)
+        };
         Motion {
             from: self.last,
             to,
+            resume,
             steps,
             start,
             duration,
@@ -556,6 +628,11 @@ impl Finger {
 }
 
 impl Motion {
+    fn samples(&self) -> impl Iterator<Item = (Instant, Touch)> + '_ {
+        let first = if self.resume { 0 } else { 1 };
+        (first..=self.steps).map(|i| self.point(i))
+    }
+
     fn point(&self, index: u32) -> (Instant, Touch) {
         let blend = |a: u16, b: u16| {
             let sum = u32::from(a) * (self.steps - index) + u32::from(b) * index;
@@ -572,6 +649,25 @@ impl Motion {
             },
         )
     }
+}
+
+// The regular Windows async timer can round a sub-frame wait up to
+// a full display interval. Sleep off the runtime workers with the
+// standard library's high-resolution wait and an absolute deadline.
+async fn wait_for_sample(at: Instant) {
+    if at <= Instant::now() {
+        return;
+    }
+    #[cfg(windows)]
+    let _ = tokio::task::spawn_blocking(move || {
+        let remaining = at.saturating_duration_since(Instant::now());
+        if !remaining.is_zero() {
+            std::thread::sleep(remaining);
+        }
+    })
+    .await;
+    #[cfg(not(windows))]
+    tokio::time::sleep_until(at.into()).await;
 }
 
 fn text_packet(text: &str) -> Result<Vec<u8>> {
@@ -676,6 +772,7 @@ impl Control {
                 last: touch,
                 down: now,
                 sent: now,
+                due: now,
             });
             self.last_touch = Some(now);
             return Ok(());
@@ -691,29 +788,23 @@ impl Control {
             return self.cancel_touch().await;
         }
         let path = finger.motion(touch, Instant::now());
-        for index in 1..=path.steps {
-            let (at, point) = path.point(index);
-            if at > Instant::now() {
-                tokio::time::sleep_until(at.into()).await;
-            }
+        for (at, point) in path.samples() {
+            wait_for_sample(at).await;
             self.write(&point.packet()?).await?;
         }
         if matches!(touch.action, TouchAction::Up) {
-            // Do not turn a stationary hold into a click when Down was delayed.
-            // Never let client timestamps block the control channel indefinitely.
-            if path.steps == 0 && touch.elapsed_ms >= 450 {
-                let held = Duration::from_millis(u64::from(touch.elapsed_ms));
-                let remaining = held.saturating_sub(finger.down.elapsed());
-                if !remaining.is_zero() {
-                    sleep(remaining.min(Duration::from_millis(250))).await;
-                }
+            if path.steps == 0 {
+                wait_for_sample(finger.lift_deadline(touch, Instant::now())).await;
             }
             self.write(&packet).await?;
             self.finger = None;
         } else {
+            let sent = Instant::now();
+            let due = (path.start + path.duration).clamp(sent - Duration::from_millis(1), sent);
             self.finger = Some(Finger {
                 last: touch,
-                sent: Instant::now(),
+                sent,
+                due,
                 ..finger
             });
         }
@@ -1022,6 +1113,7 @@ mod tests {
             },
             down: now,
             sent: now,
+            due: now,
         }
     }
 
@@ -1082,6 +1174,113 @@ mod tests {
             f.motion(extreme, f.sent).duration,
             Duration::from_millis(48)
         );
+    }
+
+    #[test]
+    fn fast_motion_uses_source_spacing_even_after_a_delayed_sample() {
+        let mut f = finger();
+        let mut event = Touch {
+            action: TouchAction::Move,
+            y: 1150,
+            elapsed_ms: 16,
+            ..f.last
+        };
+        let delayed = f.sent + Duration::from_millis(95);
+        let path = f.motion(event, delayed);
+        assert_eq!(path.steps, 1);
+        assert_eq!(path.point(1).0, delayed);
+        f.last = event;
+        f.sent = delayed + Duration::from_micros(450);
+        f.due = delayed;
+        for (interval, distance) in [(8, 120), (16, 230), (17, 300)] {
+            event.elapsed_ms += interval;
+            event.y -= distance;
+            let path = f.motion(event, f.sent);
+            assert_eq!(path.steps, 1);
+            let (due, point) = path.point(1);
+            assert_eq!(due - f.due, Duration::from_millis(interval.into()));
+            assert_eq!(point.y, event.y);
+            f.due = due;
+            f.sent = due + Duration::from_micros(500);
+            f.last = event;
+        }
+    }
+
+    #[test]
+    fn a_stalled_flick_restarts_at_the_measured_position_without_extra_travel() {
+        let mut f = finger();
+        f.last.action = TouchAction::Move;
+        f.last.elapsed_ms = 32;
+        let to = Touch {
+            elapsed_ms: 48,
+            y: 1060,
+            ..f.last
+        };
+        let now = f.sent + Duration::from_millis(40);
+        let path = f.motion(to, now);
+        let mut samples = path.samples();
+        let (at, first) = samples.next().unwrap();
+        let (end, last) = samples.next().unwrap();
+        assert!(samples.next().is_none());
+        assert!(at >= now);
+        assert_eq!(end - at, Duration::from_millis(16));
+        assert_eq!((first.x, first.y), (f.last.x, f.last.y));
+        assert_eq!((last.x, last.y), (to.x, to.y));
+        assert_eq!(f.motion(to, f.sent).samples().count(), 1);
+        assert_eq!(f.motion(f.last, now).samples().count(), 0);
+    }
+
+    #[test]
+    fn sparse_moves_are_bounded_and_lift_jitter_does_not_create_a_move() {
+        let mut f = finger();
+        f.last.action = TouchAction::Move;
+        f.last.elapsed_ms = 32;
+        let now = f.sent + Duration::from_millis(50);
+        let sample = Touch {
+            y: 980,
+            elapsed_ms: 65,
+            ..f.last
+        };
+        let path = f.motion(sample, now);
+        assert_eq!(path.steps, 2);
+        let (first, p) = path.point(1);
+        assert_eq!((first, p.y), (now, 1090));
+        let (last, p) = path.point(2);
+        assert_eq!(p.y, sample.y);
+        assert_eq!(last - first, Duration::from_micros(16_500));
+        let up = Touch {
+            action: TouchAction::Up,
+            y: 1203,
+            elapsed_ms: 37,
+            ..f.last
+        };
+        assert_eq!(f.motion(up, now).steps, 0);
+    }
+
+    #[test]
+    fn queued_lift_distinguishes_flick_stop_and_long_press() {
+        let mut f = finger();
+        let now = f.sent;
+        let mut up = Touch {
+            action: TouchAction::Up,
+            elapsed_ms: 100,
+            ..f.last
+        };
+        // No motion on a tap, no artificial delay.
+        assert_eq!(f.lift_deadline(up, now), now);
+        f.last.action = TouchAction::Move;
+        f.last.elapsed_ms = 94;
+        assert_eq!(f.lift_deadline(up, now), now);
+        up.elapsed_ms = 232;
+        up.y += 2;
+        assert_eq!(f.lift_deadline(up, now), now + Duration::from_millis(50));
+        let later = now + Duration::from_millis(90);
+        assert_eq!(f.lift_deadline(up, later), later);
+        up.elapsed_ms = 500;
+        let late = now + Duration::from_millis(380);
+        assert_eq!(f.lift_deadline(up, late), now + Duration::from_millis(500));
+        up.elapsed_ms = u32::MAX;
+        assert_eq!(f.lift_deadline(up, now), now + Duration::from_millis(250));
     }
 
     #[test]

@@ -152,6 +152,8 @@ export function bindPhoneInput(canvas, options) {
       from,
       last: from,
       time,
+      sampleTime: time,
+      rawTime: -Infinity,
       rect,
       live: live(),
       width: canvas.width,
@@ -163,7 +165,7 @@ export function bindPhoneInput(canvas, options) {
   }
   function contact(action, p, time) {
     const { width, height } = gesture
-    if (action === 'move') lastMove = performance.now()
+    if (action === 'move') lastMove = gesture.touch ? time : performance.now()
     gesture.last = p
     gesture.elapsed = Math.max(gesture.elapsed ?? 0, Math.round(time - gesture.time))
     send({ action, ...p, width, height, elapsed_ms: gesture.elapsed })
@@ -181,6 +183,7 @@ export function bindPhoneInput(canvas, options) {
     if (!g) return
     clearInterval(wheelTimer)
     clearTimeout(settleTimer)
+    if (g.touch) canvas.removeEventListener('pointerrawupdate', rawMove)
     if (cancel) pending = undefined
     flush()
     if (g.live) {
@@ -270,24 +273,52 @@ export function bindPhoneInput(canvas, options) {
   function track(e, up) {
     const g = gesture
     if (!g || e.pointerId !== g.pointer) return
+    if (!up && g.touch && e.type === 'pointermove' && e.timeStamp <= g.rawTime) return
     const r = canvas.getBoundingClientRect()
     if (!ready() || ['left', 'top', 'width', 'height'].some((k) => Math.abs(g.rect[k] - r[k]) > 1))
       return cancel()
+    // A single paint may contain several genuine touch samples. Use their
+    // source times rather than treating a whole batch as a single move.
+    if (g.touch && !up && g.live) {
+      if (e.timeStamp < g.sampleTime) return
+      const samples = e.getCoalescedEvents?.()
+      const count = samples?.length ?? 0
+      // Only retain a short history after a stalled paint.
+      for (let i = Math.max(0, count - 12); i < count; i++) {
+        const sample = samples[i]
+        if (
+          sample.pointerId === g.pointer &&
+          sample.timeStamp > g.sampleTime &&
+          sample.timeStamp < e.timeStamp
+        )
+          samplePoint(g, sample, r, false)
+      }
+    }
+    samplePoint(g, e, r, up)
+  }
+  function samplePoint(g, e, r, up) {
     const raw = point(e, r, g)
     const p = g.mouse ? mousePoint(g, raw, e.timeStamp, up) : raw
+    g.sampleTime = e.timeStamp
     g.travel = Math.max(
       g.travel,
       Math.hypot(((g.from.x - p.x) * r.width) / g.width, ((g.from.y - p.y) * r.height) / g.height),
     )
     if (up) finish(false, p, e.timeStamp)
     else if (g.live && p !== pending?.p && p !== g.last) {
-      // Touch events are often aligned with paint already. Send the first
-      // one immediately. Coalesce only faster-than-120 Hz bursts.
       pending = { p, time: e.timeStamp }
-      const wait = 8 - (performance.now() - lastMove)
+      const wait = 8 - ((g.touch ? e.timeStamp : performance.now()) - lastMove)
       if (wait <= 0) flush()
       else moveTimer ??= setTimeout(flush, wait)
     }
+  }
+  // Some browsers deliver touches before the next paint. Listen only
+  // for the active finger and ignore its matching pointermove replay.
+  function rawMove(e) {
+    const g = gesture
+    if (!g?.touch || g.pointer !== e.pointerId) return
+    track(e, false)
+    g.rawTime = g.sampleTime
   }
   canvas.onpointerenter = prepare
   canvas.onpointerdown = (e) => {
@@ -299,6 +330,8 @@ export function bindPhoneInput(canvas, options) {
     keyboard.focus(e.pointerType)
     start(point(e, rect), e.pointerId, e.timeStamp, rect, e.pointerType === 'mouse')
     gesture.touch = e.pointerType === 'touch'
+    if (gesture.touch && gesture.live && 'onpointerrawupdate' in canvas)
+      canvas.addEventListener('pointerrawupdate', rawMove, { passive: true })
   }
   canvas.onpointermove = (e) => (gesture ? track(e, false) : prepare(e))
   canvas.onpointerup = (e) => track(e, true)

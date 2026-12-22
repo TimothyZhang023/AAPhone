@@ -1279,6 +1279,110 @@ test('screenshot mode keeps taps, keyboard input, long presses and swipes ordere
   expect(actions[5].x2).toBeGreaterThan(actions[5].x1)
 })
 
+test('touch preserves the timed flick tail across browser batches and flushes before lift', async ({
+  page,
+}) => {
+  const { login, events } = await fixture(page, { live: true })
+  await login()
+  const canvas = page.locator('#display')
+  await canvas.waitFor()
+  await canvas.evaluate((el) => {
+    const r = el.getBoundingClientRect()
+    const down = performance.now()
+    function sample(type, ms, pos, id = 71) {
+      const p = new PointerEvent('pointer' + type, {
+        isPrimary: true,
+        pointerId: id,
+        pointerType: 'touch',
+        clientX: r.x + r.width / 2,
+        clientY: r.y + pos * r.height,
+        button: 0,
+        buttons: type === 'up' ? 0 : 1,
+      })
+      Object.defineProperty(p, 'timeStamp', { value: down + ms })
+      return p
+    }
+    el.setPointerCapture = () => {}
+    try {
+      el.dispatchEvent(sample('down', 0, 0.8))
+      // A delayed Safari/Chromium paint or several callbacks in one task.
+      // Repeated samples, a different pointer and a future point must not leak in.
+      const last = sample('move', 48, 0.47)
+      Object.defineProperty(last, 'getCoalescedEvents', {
+        value: () => [
+          sample('move', 16, 0.76),
+          sample('move', 24, 0.9, 72),
+          sample('move', 32, 0.65),
+          sample('move', 30, 0.9),
+          sample('move', 60, 0.91),
+          last,
+        ],
+      })
+      el.dispatchEvent(last)
+      // The next browser event has no historical API. A tiny reversal is
+      // a real finger correction and must be forwarded on release.
+      const next = sample('move', 64, 0.31)
+      Object.defineProperty(next, 'getCoalescedEvents', { value: undefined })
+      el.dispatchEvent(next)
+      el.dispatchEvent(sample('move', 68, 0.32))
+      el.dispatchEvent(sample('up', 72, 0.32))
+    } finally {
+      delete el.setPointerCapture
+    }
+  })
+  await expect.poll(() => events.at(-1)?.action).toBe('up')
+  expect(events.map((e) => e.action)).toEqual(['down', 'move', 'move', 'move', 'move', 'move', 'up'])
+  expect(events.map((e) => e.elapsed_ms)).toEqual([0, 16, 32, 48, 64, 68, 72])
+  const positions = [0.8, 0.76, 0.65, 0.47, 0.31, 0.32, 0.32]
+  for (const [i, e] of events.entries()) {
+    expect(Math.abs(e.y / e.height - positions[i])).toBeLessThan(0.002)
+  }
+})
+
+test('early touch samples are sent once and pending moves cannot escape a cancel', async ({ page }) => {
+  const { login, events } = await fixture(page, { live: true })
+  await login()
+  const canvas = page.locator('#display')
+  await canvas.waitFor()
+  await canvas.evaluate((el) => {
+    const rect = el.getBoundingClientRect()
+    const start = performance.now()
+    function emit(type, ms, y) {
+      const p = new PointerEvent('pointer' + type, {
+        pointerId: 27,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + rect.height * y,
+        button: 0,
+      })
+      Object.defineProperty(p, 'timeStamp', { value: start + ms })
+      el.dispatchEvent(p)
+    }
+    el.setPointerCapture = () => {}
+    Object.defineProperty(el, 'onpointerrawupdate', { configurable: true, value: null })
+    try {
+      emit('down', 0, 0.8)
+      emit('rawupdate', 16, 0.7)
+      emit('rawupdate', 32, 0.5)
+      emit('move', 16, 0.69)
+      emit('move', 32, 0.49)
+      emit('move', 48, 0.3)
+      emit('rawupdate', 51, 0.2)
+      emit('cancel', 52, 0.2)
+      emit('rawupdate', 61, 0.1)
+    } finally {
+      delete el.onpointerrawupdate
+      delete el.setPointerCapture
+    }
+  })
+  await expect.poll(() => events.at(-1)?.action).toBe('cancel')
+  expect(events.map((e) => e.action)).toEqual(['down', 'move', 'move', 'move', 'cancel'])
+  expect(events.slice(0, -1).map((e) => e.elapsed_ms)).toEqual([0, 16, 32, 48])
+  expect(events.at(-1).y).toBe(events.at(-2).y)
+  expect(Math.abs(events.at(-1).y / events.at(-1).height - 0.3)).toBeLessThan(0.002)
+})
+
 test('mouse release ignores small recoil, respects corrections, and never overshoots', async ({
   page,
 }) => {

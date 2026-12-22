@@ -9,7 +9,7 @@ use aaphone_core::mirror::{MIN_AUTO_BITRATE, StreamInput, Touch, TouchAction, Vi
 use anyhow::Result;
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt, future::BoxFuture};
-use std::{sync::Arc, time::Duration};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 use tokio::{
     sync::{Mutex, mpsc},
     time::{Instant, MissedTickBehavior, interval, sleep, timeout, timeout_at},
@@ -151,31 +151,52 @@ impl Probe {
     }
 }
 
-// A short TCP stall may release many pointer samples together. Retain
-// release interpolation (same timestamp), reversals and event boundaries.
-fn compact_moves(batch: &mut Vec<StreamInput>) {
-    let mut kept = 0;
-    for i in 0..batch.len() {
-        if kept >= 2
-            && let (StreamInput::Touch(a), StreamInput::Touch(b), StreamInput::Touch(c)) =
-                (&batch[kept - 2], &batch[kept - 1], &batch[i])
-            && [a, b, c].iter().all(|p| {
-                matches!(p.action, TouchAction::Move)
-                    && (p.width, p.height) == (a.width, a.height)
-                    && p.x < p.width
-                    && p.y < p.height
-            })
-            && a.elapsed_ms < b.elapsed_ms
-            && b.elapsed_ms < c.elapsed_ms
+// Recheck the queue before each dispatch. A TCP burst can span several
+// reads while the previous point is being timed. Keep the last 100 ms of
+// the trajectory intact for Android's velocity tracker. Never compress
+// across a reversal, a different extent or a same-time release sequence.
+fn next_input(
+    queue: &mut VecDeque<StreamInput>,
+    previous: &mut Option<Touch>,
+) -> Option<StreamInput> {
+    let sample = |e: &StreamInput| match e {
+        StreamInput::Touch(p)
+            if matches!(p.action, TouchAction::Move) && p.x < p.width && p.y < p.height =>
+        {
+            Some(*p)
+        }
+        _ => None,
+    };
+    if let Some(a) = *previous {
+        let mut end = a;
+        let mut count = 0;
+        for event in queue.iter() {
+            let Some(point) = sample(event) else { break };
+            if (point.width, point.height) != (a.width, a.height)
+                || point.elapsed_ms <= end.elapsed_ms
+            {
+                break;
+            }
+            end = point;
+            count += 1;
+        }
+        // A pause before lift explicitly terminates inertia. Keep the
+        // endpoint and any turns, but old straight segments can drain now.
+        let stopped =
+            matches!(queue.get(count), Some(StreamInput::Touch(up)) if up.stopped_after(end));
+        while count >= 2
+            && let (Some(b), Some(c)) = (sample(&queue[0]), sample(&queue[1]))
+            && (stopped || end.elapsed_ms - b.elapsed_ms > 100)
             && (a.x.min(c.x)..=a.x.max(c.x)).contains(&b.x)
             && (a.y.min(c.y)..=a.y.max(c.y)).contains(&b.y)
         {
-            kept -= 1;
+            queue.pop_front();
+            count -= 1;
         }
-        batch.swap(kept, i);
-        kept += 1;
     }
-    batch.truncate(kept);
+    let event = queue.pop_front()?;
+    *previous = sample(&event);
+    Some(event)
 }
 
 // Starting Android's encoder can take several hundred milliseconds. Open it
@@ -512,10 +533,19 @@ pub(super) async fn session(
         }
     };
     let gestures = async {
-        let mut batch = Vec::with_capacity(16);
-        while events.recv_many(&mut batch, 16).await > 0 {
-            compact_moves(&mut batch);
-            for event in batch.drain(..) {
+        let mut queue = VecDeque::with_capacity(16);
+        let mut previous = None;
+        while let Some(first) = events.recv().await {
+            queue.push_back(first);
+            loop {
+                while queue.len() < 16
+                    && let Ok(event) = events.try_recv()
+                {
+                    queue.push_back(event);
+                }
+                let Some(event) = next_input(&mut queue, &mut previous) else {
+                    break;
+                };
                 if event.requires_selection() {
                     let Ok(selection) = app.host.db.settings() else {
                         return;
@@ -571,7 +601,7 @@ mod tests {
                 elapsed_ms,
             })
         };
-        let mut batch = vec![
+        let mut batch = VecDeque::from([
             event(Down, 30, 0),
             event(Move, 40, 5),
             event(Move, 50, 10),
@@ -584,16 +614,67 @@ mod tests {
             event(Up, 47, 30),
             event(Down, 80, 0),
             event(Cancel, 80, 0),
-        ];
-        compact_moves(&mut batch);
-        let xs: Vec<_> = batch
-            .into_iter()
+        ]);
+        let mut previous = None;
+        let xs: Vec<_> = std::iter::from_fn(|| next_input(&mut batch, &mut previous))
             .map(|e| match e {
                 StreamInput::Touch(t) => t.x,
                 _ => unreachable!(),
             })
             .collect();
-        assert_eq!(xs, [30, 40, 70, 50, 49, 48, 47, 80, 80]);
+        assert_eq!(xs, [30, 40, 50, 60, 70, 65, 50, 49, 48, 47, 80, 80]);
+    }
+
+    #[test]
+    fn only_old_straight_motion_is_compacted_across_reads() {
+        use TouchAction::*;
+        let at = |action, x, elapsed_ms| {
+            StreamInput::Touch(Touch {
+                action,
+                x,
+                y: 200,
+                width: 500,
+                height: 900,
+                elapsed_ms,
+            })
+        };
+        let mut queue = VecDeque::from([at(Move, 10, 0)]);
+        let mut previous = None;
+        next_input(&mut queue, &mut previous).unwrap();
+        // More points arrive while waiting for the previous Move.
+        queue.extend([
+            at(Move, 20, 10),
+            at(Move, 30, 30),
+            at(Move, 40, 40),
+            at(Move, 35, 50),
+            at(Move, 25, 60),
+            at(Move, 20, 80),
+            at(Move, 18, 100),
+            at(Move, 16, 130),
+            at(Move, 15, 160),
+            at(Up, 15, 166),
+        ]);
+        let mut xs = Vec::new();
+        while let Some(StreamInput::Touch(point)) = next_input(&mut queue, &mut previous) {
+            xs.push(point.x);
+        }
+        assert_eq!(xs, [40, 25, 20, 18, 16, 15, 15]);
+        assert!(previous.is_none());
+        // A real pause makes the final velocity zero. Even then, retain
+        // the user's turn, the final position and the release time.
+        queue.extend([
+            at(Move, 10, 5),
+            at(Move, 20, 20),
+            at(Move, 40, 40),
+            at(Move, 30, 55),
+            at(Move, 15, 70),
+            at(Up, 15, 160),
+        ]);
+        let mut points = Vec::new();
+        while let Some(StreamInput::Touch(point)) = next_input(&mut queue, &mut previous) {
+            points.push((point.x, point.elapsed_ms));
+        }
+        assert_eq!(points, [(10, 5), (40, 40), (15, 70), (15, 160)]);
     }
 
     #[test]
