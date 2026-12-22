@@ -9,17 +9,18 @@ const assets = new Map([
   ['/input.mjs', 'remote/input.mjs'],
   ['/display.mjs', 'remote/display.mjs'],
   ['/mse.mjs', 'remote/mse.mjs'],
+  ['/rtc.mjs', 'remote/rtc.mjs'],
   ['/remote.css', 'remote/remote.css'],
   ['/app.webmanifest', 'remote/app.webmanifest'],
   ['/icon.png', 'src-tauri/icons/icon.png'],
 ])
 
 // Static page, mocked network boundary. Never connect to an ADB server, real LAN or phone here.
-async function fixture(page, { live = false, hevc = false } = {}) {
+async function fixture(page, { live = false, hevc = false, rtc = false } = {}) {
   const actions = []
   const events = []
   const streams = []
-  const requests = { screenshots: 0, streams: [], credentials: [], rotations: [], sync: 0 }
+  const requests = { screenshots: 0, streams: [], credentials: [], rotations: [], sync: 0, loss: [] }
   let active
   let hevcSocket
   const sendFormat = async (width, height, beforeKey) => {
@@ -105,6 +106,14 @@ async function fixture(page, { live = false, hevc = false } = {}) {
     requests.streams.push(Object.fromEntries(params))
     ws.onMessage((raw) => {
       if (raw === 'keepalive') return
+      if (rtc && params.has('rtc') && raw.startsWith('rtc-loss:')) {
+        requests.loss.push(Number(raw.slice(9)))
+        return
+      }
+      if (rtc && params.has('rtc') && raw.startsWith('v=0')) {
+        ws.send('v=0\r\na=sendonly\r\n')
+        return
+      }
       if (raw === 'sync') {
         requests.sync++
         return
@@ -112,6 +121,7 @@ async function fixture(page, { live = false, hevc = false } = {}) {
       const event = JSON.parse(raw)
       if (event.op !== 'prepare') events.push(event)
     })
+    if (rtc && params.has('rtc')) return
     const size = Number(params.get('size'))
     if (hevc && params.get('codec') === 'h265') {
       hevcSocket = ws
@@ -490,6 +500,161 @@ test('a slow decoder waits for a new keyframe on the same connection and reports
   await expect(page.locator('#network-info')).not.toContainText('弱网')
   await expect(page.locator('#bitrate option:checked')).toHaveText('自动 · 24 Mbps')
   expect(requests.streams).toHaveLength(n)
+  expect(requests.screenshots).toBe(0)
+})
+
+test('WebRTC renders a receive-only video, preserves touch mapping and releases the player', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    // No real network or media devices. The browser presents a synthetic
+    // canvas track through the same native video element as a remote peer.
+    delete window.VideoDecoder
+    delete window.MediaSource
+    delete window.ManagedMediaSource
+    window.peers = []
+    window.RTCRtpReceiver = class {
+      static getCapabilities() {
+        return { codecs: [{ mimeType: 'video/H265' }] }
+      }
+    }
+    window.RTCPeerConnection = class {
+      constructor(options) {
+        this.options = options
+        this.tracks = []
+        window.peers.push(this)
+      }
+      addTransceiver(kind, options) {
+        this.tracks.push([kind, options.direction])
+      }
+      async createOffer() {
+        return { type: 'offer', sdp: 'v=0\r\na=rtpmap:108 H264/90000\r\na=rtpmap:112 H265/90000\r\n' }
+      }
+      async setLocalDescription() {}
+      async setRemoteDescription(answer) {
+        this.answer = answer.type
+        const source = document.createElement('canvas')
+        source.width = 480
+        source.height = 1080
+        const ctx = source.getContext('2d')
+        this.track = source.captureStream(30).getVideoTracks()[0]
+        let n = 0
+        this.ontrack({
+          track: this.track,
+          receiver: {
+            jitterBufferTarget: null,
+            async getStats() {
+              const sample = {
+                type: 'inbound-rtp',
+                kind: 'video',
+                ssrc: 123,
+                timestamp: n * 160,
+                bytesReceived: n * 66000,
+                packetsReceived: n * 60,
+                packetsLost: n * 25,
+              }
+              n++
+              return [sample]
+            },
+          },
+        })
+        ctx.fillRect(0, 0, source.width, source.height)
+      }
+      close() {
+        this.closed = true
+      }
+    }
+  })
+  const { login, requests, events } = await fixture(page, { rtc: true })
+  await login(false)
+  await page.click('#more')
+  await page.selectOption('#resolution', '1080')
+  await page.selectOption('#bitrate', '8')
+  await page.selectOption('#stream-mode', 'rtc')
+  await expect(page.locator('#stream-details')).toHaveText('WebRTC · H.264 · 480 × 1080 · 目标 8 Mbps')
+  await page.click('#tools [data-close]')
+  expect(requests.streams).toEqual([{ size: '1080', fps: '60', mbps: '8', rtc: '1' }])
+  expect(
+    await page.evaluate(() => {
+      const peer = window.peers[0]
+      return [peer.options.iceServers, peer.tracks, peer.answer]
+    }),
+  ).toEqual([[], [['video', 'recvonly']], 'answer'])
+  await page.click('#fullscreen')
+  const { rect, dims } = await assertLayout(page)
+  expect(dims).toEqual([480, 1080])
+  expect(await page.locator('#native-video').boundingBox()).toEqual(rect)
+  await page.mouse.click(rect.x + rect.width * 0.25, rect.y + rect.height * 0.5)
+  await expect.poll(() => events.some((e) => e.action === 'up')).toBeTruthy()
+  const down = events.find((e) => e.action === 'down')
+  expect(down).toMatchObject({ width: 480, height: 1080 })
+  expect(Math.abs(down.x - 120)).toBeLessThan(3)
+  expect(Math.abs(down.y - 540)).toBeLessThan(3)
+  await page.evaluate(() => {
+    const peer = window.peers[0]
+    peer.iceConnectionState = 'failed'
+    peer.oniceconnectionstatechange()
+  })
+  await expect(page.locator('#state')).toHaveText('等待重连')
+  await expect(page.locator('#display')).toBeVisible({ timeout: 6000 })
+  expect(requests.streams).toEqual(Array(2).fill({ size: '1080', fps: '60', mbps: '8', rtc: '1' }))
+  expect(requests.loss).toEqual([])
+  await page.click('#more')
+  await page.selectOption('#stream-mode', 'rtc-hevc')
+  await expect(page.locator('#stream-details')).toContainText('WebRTC · H.265')
+  expect(requests.streams.at(-1)).toEqual({
+    size: '1080',
+    fps: '60',
+    mbps: '8',
+    rtc: '1',
+    codec: 'h265',
+  })
+  await page.selectOption('#bitrate', '0')
+  await expect.poll(() => requests.loss).toEqual([3300])
+  await page.selectOption('#stream-mode', 'direct')
+  await expect(page.locator('#recovery')).toBeVisible()
+  expect(
+    await page.evaluate(() => window.peers.every((p) => p.closed && p.track.readyState === 'ended')),
+  ).toBeTruthy()
+  expect(
+    await page.locator('#native-video').evaluate((v) => v.hidden && v.srcObject === null),
+  ).toBeTruthy()
+  expect(requests.screenshots).toBe(0)
+})
+
+test('WebRTC support and negotiation failures offer explicit direct recovery without JPEG', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    delete window.RTCPeerConnection
+    delete window.RTCRtpReceiver
+  })
+  const { login, requests } = await fixture(page, { rtc: true })
+  await login(false)
+  await expect(page.locator('#recovery')).toBeVisible()
+  await page.click('#more')
+  await page.selectOption('#stream-mode', 'rtc')
+  await expect(page.locator('#hint')).toContainText('不支持 WebRTC')
+  await expect(page.locator('#stream-mode option[value="rtc-hevc"]')).toBeDisabled()
+  await page.click('#tools [data-close]')
+  await expect(page.locator('#use-avc')).toHaveText('切回 H.264 直传')
+  expect(requests.streams).toHaveLength(1)
+  await page.evaluate(() => {
+    window.RTCPeerConnection = class {
+      addTransceiver() {}
+      async createOffer() {
+        return { type: 'offer', sdp: 'v=0\r\na=rtpmap:96 VP8/90000\r\n' }
+      }
+      close() {}
+    }
+  })
+  await page.click('#try-again')
+  await expect(page.locator('#hint')).toContainText('未提供 WebRTC H.264')
+  await page.click('#use-avc')
+  await expect(page.locator('#recovery')).toBeVisible()
+  await expect(page.locator('#stream-mode')).toHaveValue('direct')
+  expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '60' })
+  expect(requests.streams.some((s) => s.jpeg)).toBeFalsy()
   expect(requests.screenshots).toBe(0)
 })
 

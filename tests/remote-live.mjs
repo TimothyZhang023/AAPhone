@@ -160,6 +160,8 @@ async function browserTest(engine, mobile) {
       hasTouch: mobile,
       locale: 'zh-CN',
     })
+    const rtcHevc = !mobile && process.env.AAPHONE_WEB_RTC_HEVC === '1'
+    const rtc = rtcHevc || (!mobile && process.env.AAPHONE_WEB_RTC === '1')
     const hevc = !mobile && process.env.AAPHONE_WEB_HEVC === '1'
     const player = !mobile && process.env.AAPHONE_WEB_PLAYER === '1'
     if (mobile)
@@ -225,6 +227,67 @@ async function browserTest(engine, mobile) {
       await page.click('#tools [data-close]')
     }
     await page.locator('#display').waitFor()
+    if (rtc) {
+      assert(direct, 'Need a browser with direct H.264 and WebRTC support')
+      await page.click('#more')
+      const transport = rtcHevc ? { rtc: '1', codec: 'h265' } : { rtc: '1' }
+      await page.selectOption('#stream-mode', rtcHevc ? 'rtc-hevc' : 'rtc')
+      await assertPicture(page)
+      assert.deepEqual(lastQuery, { size: '0', fps: '60', ...transport })
+      const active = () =>
+        page
+          .locator('#native-video')
+          .evaluate(
+            (v) =>
+              !v.hidden &&
+              v.srcObject?.getVideoTracks().length === 1 &&
+              v.srcObject.getVideoTracks()[0].readyState === 'live' &&
+              !v.srcObject.getAudioTracks().length,
+          )
+      assert(await active(), 'Missing WebRTC video')
+      assert.equal(wireSize, undefined, 'Video was sent over the signalling socket')
+      assert.match(
+        await page.locator('#state').getAttribute('title'),
+        rtcHevc ? /WebRTC · H\.265/ : /WebRTC · H\.264/,
+      )
+      await page.selectOption('#resolution', '1080')
+      await assertPicture(page, 1080)
+      await page.selectOption('#bitrate', '4')
+      await assertPicture(page, 1080)
+      assert.deepEqual(lastQuery, { size: '1080', fps: '60', ...transport, mbps: '4' })
+      await page.click('#tools [data-close]')
+      await page.click('#fullscreen')
+      await page.locator('#leave').waitFor()
+      await delay(450)
+      assert(await active())
+      assert.deepEqual(
+        await page.locator('#native-video').boundingBox(),
+        await page.locator('#display').boundingBox(),
+      )
+      const stream = streams
+      await press(page, '后台运行设置', false)
+      await target('返回主页')
+      await press(page, '返回主页', false)
+      await target('发送测试通知')
+      assert.equal(streams, stream, 'WebRTC restarted during control')
+      await page.click('#leave')
+      await page.selectOption('#quality', '0')
+      await assertPicture(page)
+      assert.deepEqual(lastQuery, { size: '0', fps: '60', ...transport, mbps: '4' })
+      await page.click('#more')
+      await page.selectOption('#bitrate', '0')
+      await assertPicture(page)
+      await page.selectOption('#stream-mode', 'direct')
+      await assertPicture(page)
+      assert.deepEqual(lastQuery, { size: '0', fps: '60' })
+      assert.equal(await page.locator('#native-video').evaluate((v) => v.srcObject === null), true)
+      await page.click('#tools [data-close]')
+      console.log(
+        'WebRTC',
+        rtcHevc ? 'H.265' : 'H.264',
+        'native, 1080, 4 Mbps, fullscreen controls, direct recovery PASS',
+      )
+    }
     if (hevc) {
       assert(direct, 'Need a browser with HEVC support')
       assert.equal(await page.locator('#stream-mode').inputValue(), 'direct')
@@ -253,7 +316,7 @@ async function browserTest(engine, mobile) {
       console.log('H.265 dialog 1080 auto to 8 Mbps, toolbar native at 8 Mbps PASS', wireSize)
     }
     const connected = streams
-    if (!hevc) assert.equal(connected, 1)
+    if (!hevc && !rtc) assert.equal(connected, 1)
     const mode = await page.locator('#state').getAttribute('data-mode')
     console.log(
       engine.name(),

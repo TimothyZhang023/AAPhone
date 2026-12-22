@@ -118,6 +118,7 @@ pub(super) struct AutoRate {
     ceiling: u32,
     current: u32,
     pressure: Option<Congestion>,
+    rtcp_pressure: Option<Instant>,
     last_slow: Instant,
     floor: u32,
     cooldown: Instant,
@@ -133,6 +134,7 @@ impl AutoRate {
             current: ceiling,
             floor,
             pressure: None,
+            rtcp_pressure: None,
             last_slow: now,
             cooldown: now,
             good_frames: 0,
@@ -143,6 +145,82 @@ impl AutoRate {
 
     pub fn current(&self) -> u32 {
         self.current
+    }
+
+    // The receiver can observe a sudden bandwidth collapse before a
+    // transport report makes the round trip. Treat this as a downshift
+    // hint only, allowing for retransmits and bursty Android encoders.
+    pub fn receiver_loss(&mut self, kbps: u32, now: Instant) -> Option<u32> {
+        if self.floor == self.ceiling || !(1..=100_000).contains(&kbps) {
+            return None;
+        }
+        // During a switch, feedback from the previous encoder is stale.
+        // One second later a large shortfall warrants an earlier second cut.
+        let delivered = kbps * 1000;
+        if delivered >= self.current
+            || (now < self.cooldown
+                && (now.duration_since(self.last_slow) < Duration::from_secs(1)
+                    || delivered > self.current * 3 / 4))
+        {
+            return None;
+        }
+        self.back_off(kbps * 500, now)
+    }
+
+    fn back_off(&mut self, budget: u32, now: Instant) -> Option<u32> {
+        self.last_slow = now;
+        self.good_frames = 0;
+        self.fast_frames = 0;
+        let next = (budget / 500_000 * 500_000).max(self.floor);
+        (next < self.current).then_some(next)
+    }
+
+    // Prefer transport feedback. A high RTT alone can be the link's normal
+    // propagation time. Never probe solely because an idle screen is quiet.
+    pub fn observe_rtcp(&mut self, rtt: Option<Duration>, loss: f32, now: Instant) -> Option<u32> {
+        if self.floor == self.ceiling || now < self.cooldown {
+            return None;
+        }
+        let loss = loss.clamp(0.0, 1.0);
+        let high_delay = rtt.is_some_and(|d| d >= Duration::from_millis(110));
+        if loss > 0.06 || (high_delay && loss > 0.02) {
+            // The first RTCP window can still contain good packets sent
+            // before the bottleneck. Give the receiver a reporting interval
+            // to supply a measured delivery rate before estimating from loss.
+            let confirmed = self
+                .rtcp_pressure
+                .replace(now)
+                .is_some_and(|t| now.duration_since(t) <= Duration::from_secs(2));
+            if !confirmed && loss < 0.85 && self.current > 3_500_000 {
+                return None;
+            }
+            let budget = (self.current as f32 * (1.0 - loss) * 0.75) as u32;
+            return self.back_off(budget, now);
+        }
+        self.rtcp_pressure = None;
+        if self.current >= self.ceiling {
+            return None;
+        }
+        if loss >= 0.01 || high_delay {
+            self.good_frames = 0;
+            self.fast_frames = 0;
+            return None;
+        }
+        self.good_frames = self.good_frames.saturating_add(1);
+        self.fast_frames = if rtt.is_some_and(|d| d <= Duration::from_millis(40)) {
+            self.fast_frames.saturating_add(1)
+        } else {
+            self.fast_frames.saturating_sub(1)
+        };
+        let stable = now.duration_since(self.last_slow);
+        if self.good_frames >= 6 && self.fast_frames >= 4 && stable >= Duration::from_secs(5) {
+            return Some((self.current * 4).min(self.ceiling));
+        }
+        if self.good_frames >= 16 && stable >= Duration::from_secs(20) {
+            let step = (self.current / 2_000_000).max(1) * 500_000;
+            return Some((self.current + step).min(self.ceiling));
+        }
+        None
     }
 
     // A full window alone is normal on a high-RTT link. React only to
@@ -231,6 +309,7 @@ impl AutoRate {
 
     pub fn switched(&mut self, rate: u32, now: Instant) {
         self.current = rate;
+        self.rtcp_pressure = None;
         self.burst_limit = None;
         self.pressure = None;
         self.good_frames = 0;
@@ -245,6 +324,77 @@ mod tests {
     use super::*;
 
     const RATE: u32 = 24_000_000;
+
+    #[test]
+    fn rtcp_reacts_to_loss_and_only_recovers_on_healthy_feedback() {
+        let start = Instant::now();
+        let mut rate = AutoRate::new(RATE, 1_000_000, start);
+        let quick = Some(Duration::from_millis(12));
+        let queued = Some(Duration::from_millis(175));
+        let manual = &mut AutoRate::new(RATE, RATE, start);
+        assert_eq!(manual.observe_rtcp(queued, 0.94, start), None);
+        assert_eq!(manual.receiver_loss(3300, start), None);
+        assert_eq!(rate.receiver_loss(3300, start), Some(1_500_000));
+        for invalid in [0, 25000, u32::MAX] {
+            assert_eq!(rate.receiver_loss(invalid, start), None);
+        }
+        assert_eq!(rate.observe_rtcp(queued, 0.0, start), None);
+        assert_eq!(rate.observe_rtcp(quick, 0.01, start), None);
+        assert_eq!(rate.observe_rtcp(queued, 0.91, start), Some(1_500_000));
+        rate.switched(1_500_000, start);
+        assert_eq!(
+            rate.observe_rtcp(queued, 0.8, start + Duration::from_secs(2)),
+            None
+        );
+        let stable = start + Duration::from_secs(6);
+        for _ in 0..15 {
+            assert_eq!(rate.observe_rtcp(queued, 0.0, stable), None);
+        }
+        assert_eq!(rate.observe_rtcp(queued, 0.08, stable), Some(1_000_000));
+        for _ in 0..5 {
+            assert_eq!(
+                rate.observe_rtcp(quick, 0.0, stable + Duration::from_secs(6)),
+                None
+            );
+        }
+        assert_eq!(
+            rate.observe_rtcp(quick, 0.0, stable + Duration::from_secs(6)),
+            Some(6_000_000)
+        );
+        let mut adaptive = AutoRate::new(RATE, 500_000, start);
+        assert_eq!(adaptive.observe_rtcp(None, 1.0, start), Some(500_000));
+    }
+
+    #[test]
+    fn partial_rtcp_windows_and_stale_hints_do_not_pin_the_wrong_rate() {
+        let start = Instant::now();
+        let mut rate = AutoRate::new(RATE, 500_000, start);
+        let queued = Some(Duration::from_millis(200));
+        assert_eq!(rate.observe_rtcp(queued, 0.65, start), None);
+        assert_eq!(
+            rate.receiver_loss(3350, start + Duration::from_millis(90)),
+            Some(1_500_000)
+        );
+        rate.switched(6_000_000, start);
+        assert_eq!(
+            rate.receiver_loss(3300, start + Duration::from_millis(800)),
+            None
+        );
+        assert_eq!(
+            rate.receiver_loss(5500, start + Duration::from_millis(1400)),
+            None
+        );
+        assert_eq!(
+            rate.receiver_loss(3300, start + Duration::from_millis(1400)),
+            Some(1_500_000)
+        );
+        let t = start + Duration::from_secs(4);
+        assert_eq!(rate.observe_rtcp(queued, 0.4, t), None);
+        assert_eq!(
+            rate.observe_rtcp(queued, 0.4, t + Duration::from_millis(200)),
+            Some(2_500_000)
+        );
+    }
 
     #[test]
     fn network_credit_is_cumulative_bounded_and_independent() {

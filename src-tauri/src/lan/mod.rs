@@ -6,6 +6,7 @@ use crate::capture::Pool;
 mod flow;
 mod http;
 mod identity;
+mod rtc;
 mod stream;
 use self::{access::Access, identity::Profile};
 use aaphone_core::Host;

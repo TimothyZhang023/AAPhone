@@ -178,6 +178,7 @@ pub struct VideoConfig {
     fps: u16,
     bitrate: u32,
     jpeg: bool,
+    baseline: bool,
 }
 
 impl VideoOptions {
@@ -217,10 +218,17 @@ impl VideoOptions {
             fps,
             bitrate,
             jpeg,
+            baseline: false,
         })
     }
 }
 impl VideoConfig {
+    /// Limit Android to Baseline for H.264 receivers without High profile.
+    pub fn h264_baseline(mut self) -> Self {
+        self.baseline = self.codec == VideoCodec::H264 && !self.jpeg;
+        self
+    }
+
     pub fn jpeg(self) -> bool {
         self.jpeg
     }
@@ -264,6 +272,8 @@ impl VideoConfig {
         // The JPEG converter always decodes the full chain locally.
         let profile = if self.jpeg {
             "profile=1,"
+        } else if self.baseline {
+            "profile=1,i-frame-interval=1,"
         } else if self.bitrate <= 8_000_000 {
             "i-frame-interval=1,"
         } else {
@@ -778,6 +788,22 @@ mod tests {
                 );
             }
         }
+        let baseline = VideoOptions::avc(0, 60)
+            .resolve(false)
+            .unwrap()
+            .h264_baseline();
+        assert!(
+            baseline
+                .arguments()
+                .contains("profile=1,i-frame-interval=1,")
+        );
+        assert!(
+            baseline
+                .for_bandwidth(1_500_000, true)
+                .arguments()
+                .contains("profile=1,")
+        );
+        assert_ne!(baseline, VideoOptions::avc(0, 60).resolve(false).unwrap());
         let jpeg = auto.resolve(true).unwrap();
         assert_eq!(base.for_bandwidth(u32::MAX, false), base);
         assert_eq!(base.for_bandwidth(0, false).bitrate(), 1_000_000);

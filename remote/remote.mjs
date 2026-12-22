@@ -1,3 +1,4 @@
+import { receiveRtc, offersHevc } from './rtc.mjs'
 import { bitrateMenu, frameRate, rotationPanel, streamSummary, targetMbps } from './display.mjs'
 import { configuration, mediaSource, playVideo } from './mse.mjs'
 import { bindPhoneInput } from './input.mjs'
@@ -130,7 +131,10 @@ function describeLive(w, h, player) {
     Number(fpsLimit.value),
     Number(bitrate.value) || effectiveMbps,
   )
-  $('state').title = details.textContent + ' · ' + (player ? '原生播放器' : 'WebCodecs')
+  if (isRtc()) {
+    details.textContent = 'WebRTC · ' + details.textContent
+    $('state').title = details.textContent
+  } else $('state').title = details.textContent + ' · ' + (player ? '原生播放器' : 'WebCodecs')
 }
 function present(w, h, mode, player = false) {
   clearTimeout(streamTimer)
@@ -310,7 +314,8 @@ function unavailable(reason) {
   reset(reason)
   state('投屏暂停', 'error')
   $('loader').hidden = true
-  $('use-avc').hidden = mode.value !== 'h265'
+  $('use-avc').hidden = mode.value !== 'h265' && !isRtc()
+  $('use-avc').textContent = isRtc() ? '切回 H.264 直传' : '切回 H.264'
   $('recovery').hidden = false
 }
 
@@ -318,7 +323,11 @@ const mode = $('stream-mode')
 const fpsLimit = $('fps-limit')
 const bitrate = $('bitrate')
 const adaptiveSize = $('adaptive-size')
-const codec = () => (mode.value === 'h265' ? 'h265' : 'h264')
+const isRtc = () => mode.value === 'rtc' || mode.value === 'rtc-hevc'
+const hevcRtcOption = mode.querySelector('option[value="rtc-hevc"]')
+if (offersHevc()) hevcRtcOption.disabled = false
+else hevcRtcOption.textContent = 'WebRTC · H.265（不可用）'
+const codec = () => (mode.value === 'h265' || mode.value === 'rtc-hevc' ? 'h265' : 'h264')
 const codecName = () => (codec() === 'h265' ? 'H.265' : 'H.264')
 // Start every visit in direct mode, even if the browser restored form fields.
 mode.value = 'direct'
@@ -340,9 +349,10 @@ function describeMode() {
   $('mode-info').textContent = {
     direct: '自动码率会随网络状况调整，最高值取决于分辨率和帧率。手动选择后保持固定。',
     h265: '自动码率会随网络状况调整，手动选择后保持固定。编码器可能会略微缩小画面尺寸。',
+    rtc: '视频走局域网 UDP 8844–8847，控制继续走加密连接。弱网建议使用自动码率，连接失败可切回 H.264 直传。',
     jpeg: '可调整分辨率。电脑逐帧转为 JPEG，不使用视频码率，最多 20 FPS。',
     still: '定时获取原始尺寸的手机截图。切换到直传模式可调整分辨率、码率和帧率。',
-  }[mode.value]
+  }[isRtc() ? 'rtc' : mode.value]
 }
 describeMode()
 async function start(usePlayer = false) {
@@ -357,8 +367,11 @@ async function start(usePlayer = false) {
     if (!data.online) return reconnect('等待电脑重新连接已分享的手机…')
     if (mode.value === 'still') return snapshot(id)
     const jpeg = mode.value === 'jpeg'
-    const player = usePlayer || typeof VideoDecoder !== 'function'
-    if (!jpeg && player && !mediaSource())
+    const rtc = isRtc()
+    if (rtc && typeof RTCPeerConnection !== 'function')
+      return unavailable('此浏览器不支持 WebRTC。请切回 H.264 直传。')
+    const player = rtc || usePlayer || typeof VideoDecoder !== 'function'
+    if (!rtc && !jpeg && player && !mediaSource())
       return unavailable('此浏览器不支持 ' + codecName() + ' 直传。请手动选择其他传输模式。')
     live(id, jpeg, player)
   } catch (e) {
@@ -369,6 +382,7 @@ async function start(usePlayer = false) {
 }
 
 function live(id, jpeg, player) {
+  const rtc = isRtc()
   const format = codec()
   const hevc = format === 'h265'
   const name = codecName()
@@ -409,6 +423,11 @@ function live(id, jpeg, player) {
     if (ws?.readyState === WebSocket.OPEN) ws.send('sync')
     clearTimeout(streamTimer)
     streamTimer = setTimeout(() => fail('等待关键帧超时'), 10000)
+  }
+  function rtcError(message) {
+    if (id !== generation) return
+    if (canvas.hidden) fail(message)
+    else reconnect('WebRTC 连接中断，正在重新连接…')
   }
   function fail(message) {
     if (generation === id) unavailable(message + '。请重试或在设置里更改传输模式。')
@@ -554,24 +573,46 @@ function live(id, jpeg, player) {
   try {
     const params = new URLSearchParams({ size: quality.value, fps: fpsLimit.value })
     if (jpeg) params.set('jpeg', '1')
+    if (rtc) params.set('rtc', '1')
     if (adaptiveSize.checked && !adaptiveSize.disabled) params.set('adaptive', '1')
     if (hevc) params.set('codec', format)
     if (!jpeg && bitrate.value !== '0') params.set('mbps', bitrate.value)
     const socket = new WebSocket('wss://' + location.host + '/api/stream?' + params)
     ws = socket
+    if (rtc) {
+      decoder = receiveRtc(native, socket, {
+        hevc,
+        automatic: bitrate.value === '0',
+        present: (w, h) => {
+          if (id === generation) present(w, h, 'live', true)
+        },
+        fail: rtcError,
+      })
+    }
     socket.binaryType = 'arraybuffer'
     heartbeat = setInterval(() => {
       if (socket.readyState === 1) socket.send('keepalive')
     }, 18000)
-    streamTimer = setTimeout(() => fail('等待投屏超时'), 10000)
+    streamTimer = setTimeout(
+      () => fail(rtc ? 'WebRTC 未收到视频，请检查局域网 UDP 连接' : '等待投屏超时'),
+      rtc ? 13000 : 10000,
+    )
     socket.onclose = () => {
       if (id !== generation) return
+      if (rtc) return rtcError('WebRTC 已断开，请检查局域网 UDP 连接')
       if (canvas.hidden) fail(hevc ? '手机未能启动 H.265 投屏' : '投屏连接失败')
       else reconnect('正在重新连接投屏…')
     }
     socket.onmessage = ({ data }) => {
       if (id !== generation) return
-      if (data === 'unavailable') return fail('手机未能启动 ' + name + ' 编码')
+      if (data === 'unavailable')
+        return fail(
+          rtc
+            ? 'WebRTC 连接失败，请检查浏览器 ' + name + ' 支持和局域网 UDP 连接'
+            : '手机未能启动 ' + name + ' 编码',
+        )
+      if (rtc && typeof data === 'string' && data.startsWith('v=0')) return decoder.answer(data)
+      if (rtc && typeof data !== 'string') return fail('WebRTC 信令异常')
       if (typeof data === 'string') {
         try {
           report(data)

@@ -2,6 +2,7 @@ use super::{
     Service,
     access::Grant,
     flow::{AutoRate, Window},
+    rtc,
 };
 use crate::capture::{Controller, Feed, Frame};
 use aaphone_core::mirror::{StreamInput, Touch, VideoConfig};
@@ -63,7 +64,9 @@ struct Active {
     viewport: Viewport,
 }
 
-enum Feedback {
+pub(super) enum Feedback {
+    Report { rtt: Option<Duration>, loss: f32 },
+    ReceiverLoss(u32),
     Delivered(u64, Instant),
     Resync,
 }
@@ -88,7 +91,29 @@ pub(super) async fn session(
     grant: Grant,
     config: VideoConfig,
     adaptation: Adaptation,
+    endpoint: Option<rtc::Endpoint>,
 ) {
+    let link = if let Some(peer) = endpoint {
+        let result = tokio::select! {
+            _ = app.shutdown.cancelled() => return,
+            _ = grant.ended() => return,
+            result = timeout(Duration::from_secs(8), rtc::Link::open(&mut socket, peer)) => result,
+        };
+        match result {
+            Ok(Ok(link)) if app.target().await.is_ok() => Some(link),
+            _ => {
+                let _ = socket.send(Message::Text("unavailable".into())).await;
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    let config = if link.as_ref().is_some_and(rtc::Link::requires_baseline) {
+        config.h264_baseline()
+    } else {
+        config
+    };
     let session = app.pool.subscribe(&app.host.adb, &app.serial, config).await;
     let Ok((mut video, control)) = session else {
         let _ = socket.send(Message::Text("unavailable".into())).await;
@@ -100,6 +125,15 @@ pub(super) async fn session(
         viewport: Viewport::default(),
     });
     let (notify, mut feedback) = mpsc::channel(16);
+    let rtc = link.is_some();
+    let (media, packets) = mpsc::channel(1);
+    let relay = async {
+        if let Some(link) = link {
+            let _ = link.run(packets, notify.clone()).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
     let frames = async {
         let mut window = Window::new(config.jpeg());
         let scaled = adaptation == Adaptation::BitrateAndSize;
@@ -123,19 +157,20 @@ pub(super) async fn session(
             let frame = tokio::select! {
                 biased;
                 event = feedback.recv() => {
-                    match event {
-                        Some(Feedback::Resync) => video.resync(),
-                        Some(Feedback::Delivered(sequence, at)) => {
-                            if let Some(sample) = window.acknowledge(sequence, at, bitrate.current())
-                                && switching.is_none()
-                                && let Some(rate) = bitrate.observe(sample, at)
-                                && !control.read().await.controller.busy()
-                            {
-                                let task = prepare(&app, config.for_bandwidth(rate, scaled));
-                                switching = Some((rate, Box::pin(task)));
-                            }
-                        }
+                    let target = match event {
+                        Some(Feedback::Resync) => { video.resync(); None },
+                        Some(Feedback::Delivered(sequence, at)) => window.acknowledge(sequence, at, bitrate.current())
+                            .filter(|_| switching.is_none()).and_then(|sample| bitrate.observe(sample, at)),
+                        Some(Feedback::Report { rtt, loss }) if switching.is_none() =>
+                            bitrate.observe_rtcp(rtt, loss, Instant::now()),
+                        Some(Feedback::ReceiverLoss(kbps)) if switching.is_none() =>
+                            bitrate.receiver_loss(kbps, Instant::now()),
+                        Some(Feedback::Report {..} | Feedback::ReceiverLoss(_)) => None,
                         None => break,
+                    };
+                    if let Some(rate) = target && !control.read().await.controller.busy() {
+                        let task = prepare(&app, config.for_bandwidth(rate, scaled));
+                        switching = Some((rate, Box::pin(task)));
                     }
                     continue;
                 }
@@ -179,10 +214,17 @@ pub(super) async fn session(
                 {
                     let status = serde_json::json!({"bitrate":stats.0,"skipped":stats.1});
                     output
-                        .feed(Message::Text(status.to_string().into()))
+                        .send(Message::Text(status.to_string().into()))
                         .await?;
                     last_report = Some(now);
                     reported = stats;
+                }
+                if rtc {
+                    media
+                        .send((frame, bitrate.current()))
+                        .await
+                        .map_err(|_| anyhow::anyhow!("media closed"))?;
+                    return Ok::<(), anyhow::Error>(());
                 }
                 let mut bytes = 0;
                 for packet in frame.packets() {
@@ -194,7 +236,8 @@ pub(super) async fn session(
                 let sequence = window.push(bytes, now);
                 output
                     .send(Message::Ping(sequence.to_be_bytes().to_vec().into()))
-                    .await
+                    .await?;
+                Ok(())
             };
             if !matches!(timeout(Duration::from_secs(5), send).await, Ok(Ok(()))) {
                 break;
@@ -211,13 +254,18 @@ pub(super) async fn session(
                 Message::Text(data) if data.as_str() == "sync" && !config.jpeg() => {
                     let _ = notify.try_send(Feedback::Resync);
                 }
-                Message::Pong(bytes) => {
+                Message::Text(data) if rtc && data.len() <= 16 && data.starts_with("rtc-loss:") => {
+                    if let Ok(kbps) = data[9..].parse() {
+                        let _ = notify.try_send(Feedback::ReceiverLoss(kbps));
+                    }
+                }
+                Message::Pong(bytes) if !rtc => {
                     if let Ok(id) = bytes.as_ref().try_into() {
                         let _ = notify
                             .try_send(Feedback::Delivered(u64::from_be_bytes(id), Instant::now()));
                     }
                 }
-                Message::Text(data) => {
+                Message::Text(data) if data.len() <= 2048 => {
                     let Ok(event) = serde_json::from_str::<StreamInput>(data.as_str()) else {
                         break;
                     };
@@ -225,7 +273,7 @@ pub(super) async fn session(
                         break;
                     }
                 }
-                Message::Ping(_) => continue,
+                Message::Ping(_) | Message::Pong(_) => continue,
                 _ => break,
             }
         }
@@ -266,6 +314,7 @@ pub(super) async fn session(
         _=app.shutdown.cancelled()=>{},
         _=grant.ended()=>{},
         _=watch_target=>{},
+        _=relay=>{},
         _=frames=>{},
         _=gestures=>{},
         _=incoming=>{},

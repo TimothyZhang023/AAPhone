@@ -1,4 +1,4 @@
-use super::{Service, access::Grant, stream};
+use super::{Service, access::Grant, rtc, stream};
 use aaphone_core::{
     android::Action,
     mirror::{VideoCodec, VideoConfig, VideoOptions},
@@ -131,6 +131,15 @@ fn routes(app: App) -> Router {
                 static_file(
                     "text/javascript; charset=utf-8",
                     include_str!("../../../remote/display.mjs"),
+                )
+            }),
+        )
+        .route(
+            "/rtc.mjs",
+            get(|| async {
+                static_file(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../../../remote/rtc.mjs"),
                 )
             }),
         )
@@ -336,10 +345,13 @@ struct StreamOptions {
     codec: VideoCodec,
     mbps: u16,
     adaptive: Option<String>,
+    rtc: Option<String>,
 }
 impl StreamOptions {
     fn resolve(self) -> Result<VideoConfig, Code> {
         if !matches!(self.jpeg.as_deref(), None | Some("1"))
+            || !matches!(self.rtc.as_deref(), None | Some("1"))
+            || self.rtc.is_some() && self.jpeg.is_some()
             || !matches!(self.adaptive.as_deref(), None | Some("1"))
             || (self.adaptive.is_some() && (self.jpeg.is_some() || self.mbps != 0))
         {
@@ -359,6 +371,7 @@ impl StreamOptions {
 async fn websocket(
     State(app): State<App>,
     Extension(grant): Extension<Grant>,
+    Extension(peer): Extension<Peer>,
     Query(options): Query<StreamOptions>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Code> {
@@ -369,6 +382,12 @@ async fn websocket(
     } else {
         stream::Adaptation::Bitrate
     };
+    let endpoint = options.rtc.as_ref().map(|_| rtc::Endpoint {
+        local: peer.local,
+        peer: peer.ip,
+        codec: options.codec,
+    });
+    let limit = if endpoint.is_some() { 32 * 1024 } else { 2048 };
     let config = options.resolve()?;
     // Two browsers may be watching while one replaces its socket to select
     // another quality. Let the closing connection release its slot first.
@@ -381,11 +400,11 @@ async fn websocket(
     .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     app.target().await.map_err(|_| Code::CONFLICT)?;
     Ok(upgrade
-        .max_message_size(2048)
-        .max_frame_size(2048)
+        .max_message_size(limit)
+        .max_frame_size(limit)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            stream::session(socket, app, grant, config, adaptation).await;
+            stream::session(socket, app, grant, config, adaptation, endpoint).await;
         }))
 }
 
@@ -406,7 +425,13 @@ mod tests {
         assert_ne!(parse("codec=h265"), parse("codec=h264"));
         assert!(parse("size=1080&jpeg=1").unwrap().jpeg());
         assert_eq!(parse("codec=h265&adaptive=1"), parse("codec=h265"));
+        assert_eq!(parse("rtc=1"), parse(""));
+        assert_eq!(parse("rtc=1&codec=h265"), parse("codec=h265"));
+        assert!(parse("rtc=1&mbps=6&size=1080&fps=30").is_ok());
         for bad in [
+            "rtc=0",
+            "rtc=1&jpeg=1",
+            "rtc=1&codec=h265&jpeg=1",
             "adaptive=0",
             "adaptive=1&mbps=8",
             "jpeg=1&adaptive=1",

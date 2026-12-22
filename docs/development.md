@@ -86,6 +86,8 @@ cargo test --locked -p aaphone browser_phone_round_trip -- --ignored --nocapture
 
 测试使用独立临时配置和一次性密码，通过管道把凭据交给浏览器测试进程。Rust 监听选定的局域网，测试结束即关闭。脚本核对证书、未登录拒绝、跨源拒绝、密码、临时及持久 Cookie、方向查询和视频像素，分别通过桌面鼠标和移动触摸控制真实手机。校验原画尺寸和底部三键位置，全屏进入后台设置，返回主页，切换 720 和原画，再用截图模式发一条 AAPhone 测试通知。键盘测试会在 AAPhone 的临时输入框中输入、退格、移动光标和删除，然后取消，复查范围未变。仅在内存中检查像素。可在执行前指定 `$env:AAPHONE_WEB_SHARE="1"` 并发订阅桌面原画流，验证浏览器加入和切换画质。使用 `$env:AAPHONE_WEB_PLAYER="1"` 可在 Edge 禁用 WebCodecs 以单独验证分片 MP4 路径。增加 `$env:AAPHONE_WEB_HEVC="1"` 在桌面浏览器测试 H.265，核对手机发送和浏览器解码的尺寸，在同一个设置面板里调整分辨率和码率，核对全屏工具栏与面板的同步、五档分辨率、帧率变化，以及切回 H.264 后保留固定 8 Mbps 和恢复自动码率。仅测桌面时设置 `$env:AAPHONE_WEB_ENGINE="chromium"`。WebKit 缺少 H.264 支持时，测试会先确认未自动转换，再手动选择 JPEG。WebKit 测试覆盖移动布局和触摸，真实 iOS/macOS 的证书提示和原生全屏行为仍需实机核对。
 
+使用 `$env:AAPHONE_WEB_RTC="1"` 在桌面浏览器增加 WebRTC 验收。检查只收视频的媒体轨、WSS 无二进制投屏会话头、分辨率和固定码率切换、全屏触控及切回直传时的视频轨释放。设置 `$env:AAPHONE_WEB_RTC_HEVC="1"` 可单独验证 WebRTC H.265，需选择提供该编码的浏览器，例如 `$env:AAPHONE_BROWSER="chrome"`。两种测试都可与 `AAPHONE_WEB_SHARE` 和 `AAPHONE_WEB_HEVC` 组合。跨设备验收请在同网段的独立浏览器复查 UDP 连通性。Playwright 的 WebKit 构建可能缺少 WebRTC 接口，不能据此推断 iOS Safari 的支持情况。
+
 ## 通道与一致性
 
 Android 的 `PhoneListener` 只接受来自 ADB shell 或调试系统 root UID 的本地套接字连接。电脑通过[本机 ADB 服务](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/dev/services.md)选择已授权的设备，再打开 `localabstract:aaphone_notifications_v1` 数据流。进程退出时连接随之关闭，无需临时转发端口。两边通过 UTF-8 换行分帧。手机首先发送 `{"kind":"hello","v":1}`，电脑答 `READY 1`。空闲时以 `ping` 和 `PONG` 保活。`hello` 和 `ping` 还可以携带 `background` 对象，旧版不发此字段。常驻服务只管理监听器的恢复和用户可见状态，不创建第二个套接字。每条 `posted` 携带事件 UUID。写入 SQLite 事务提交后才答 `ACK <UUID>`。连接在确认前中断时手机保留原 UUID 重试。电脑以 UUID 唯一索引去重，避免重放引发第二次订阅更新。
@@ -94,18 +96,26 @@ Android 的 `PhoneListener` 只接受来自 ADB shell 或调试系统 root UID �
 
 投屏与通知各有独立的 ADB 通道。Rust 启动固定版本的 scrcpy 服务，转发 H.264 或 H.265 数据和触摸事件。Tauri 只向本地窗口发送二进制数据，WebCodecs 在前端解码。`crates/core/assets/scrcpy-server` 是上游发布的未修改依赖。更换版本时同步 Rust 启动参数、会话帧头、控制协议、第三方声明和 `tests/project.test.mjs` 的哈希，再做实体手机验收。
 
-局域网服务独立嵌入 `remote/` 的静态资源。浏览器通过同源 HTTPS 登录，WSS 在同一个连接中传输视频、触摸、按键和直接输入的 ASCII。默认原画使用 scrcpy 的 `max_size=0`，帧率上限默认 60，可选 30 或 15。自动码率时，原画、1920、1600、1080、720 在 60 FPS 下的目标码率上限依次为 24、18、13.5、9、4.5 Mbps，在 30 和 15 FPS 下为 16、12、9、6、3 Mbps。直传支持手动指定目标码率，WSS 查询参数 `codec` 只接受 `h264`（默认）或 `h265`，`mbps` 只接受 0（自动）或 1 到 48 的整数。JPEG 兼容请求不能同时指定 HEVC 或手动码率。实际帧率按最终画面更新计数。相同设备、分辨率上限、实际帧率上限、编码、目标码率和传输模式的连接共享一条采集通道，新订阅者从新配置和关键帧开始。每个连接独立记录消费进度，触控按来源区分。
+局域网服务独立嵌入 `remote/` 的静态资源。浏览器通过同源 HTTPS 登录。直传和 JPEG 模式在同一条 WSS 连接上传输视频和控制事件。WebRTC 使用独立的 UDP 视频通道，触摸、按键和直接输入的 ASCII 仍走 WSS。默认原画使用 scrcpy 的 `max_size=0`，帧率上限默认 60，可选 30 或 15。自动码率时，原画、1920、1600、1080、720 在 60 FPS 下的目标码率上限依次为 24、18、13.5、9、4.5 Mbps，在 30 和 15 FPS 下为 16、12、9、6、3 Mbps。直传和 WebRTC 支持手动指定目标码率。WSS 查询参数 `codec` 只接受 `h264`（默认）或 `h265`，`mbps` 只接受 0（自动）或 1 到 48 的整数。JPEG 兼容请求不能同时指定 HEVC 或手动码率。实际帧率按最终画面更新计数。相同设备、分辨率上限、实际帧率上限、编码及 profile、目标码率和 JPEG 标记的连接共享一条采集通道，新订阅者从新配置和关键帧开始。每个连接独立记录消费进度，触控按来源区分。
 
-网页使用 WebCodecs 解码 Annex B 格式的 H.264 和 [H.265](https://www.w3.org/TR/webcodecs-hevc-codec-registration/)。HEVC 关键帧携带 VPS、SPS 和 PPS。原生播放器路径在浏览器中把同一批 NAL 单元改为长度前缀，封装为分片 MP4 后交给 MediaSource 或 ManagedMediaSource。HEVC 的 `hvc1` 样本项使用 `hvcC` 保存完整参数集。触摸坐标按实际画面尺寸换算，[scrcpy 会读取编码器的尺寸对齐要求](https://github.com/Genymobile/scrcpy/blob/v5.0.1/server/src/main/java/com/genymobile/scrcpy/video/SurfaceEncoder.java#L70-L85)。编码器关闭 B 帧。直传失败只重试直传或显示设置入口。用户手动选择 JPEG 时，电脑用 OpenH264 解码 Baseline AVC 并转为 JPEG，最多 20 FPS。手动截图模式只使用按需截图和受限 HTTP 操作。
+直传模式下，网页使用 WebCodecs 解码 Annex B 格式的 H.264 和 [H.265](https://www.w3.org/TR/webcodecs-hevc-codec-registration/)。HEVC 关键帧携带 VPS、SPS 和 PPS。原生播放器路径在浏览器中把同一批 NAL 单元改为长度前缀，封装为分片 MP4 后交给 MediaSource 或 ManagedMediaSource。HEVC 的 `hvc1` 样本项使用 `hvcC` 保存完整参数集。触摸坐标按实际画面尺寸换算，[scrcpy 会读取编码器的尺寸对齐要求](https://github.com/Genymobile/scrcpy/blob/v5.0.1/server/src/main/java/com/genymobile/scrcpy/video/SurfaceEncoder.java#L70-L85)。编码器关闭 B 帧。直传失败只重试直传或显示设置入口。用户手动选择 JPEG 时，电脑用 OpenH264 解码 Baseline AVC 并转为 JPEG，最多 20 FPS。手动截图模式只使用按需截图和受限 HTTP 操作。
 
 每个已授权的投屏连接固定同一目标。网页资源禁止引用 Tauri IPC 或直接把剪贴板、通知内容和配置带入页面。改动访问限制时需运行网络、认证、吊销和真机测试。不要将手机标识、真实截图、证书私钥、密码、会话 Cookie 或本机配置提交到仓库。
 
+### WebRTC 视频通道
+
+- 在鉴权成功的 `/api/stream` 上设置 `rtc=1`，默认 H.264。指定 `codec=h265` 仅协商 HEVC Main。两者都拒绝 `jpeg=1`。浏览器在 WSS 中提交单条只收视频的 SDP Offer，服务端回复 Answer。协商消息上限为 32 KiB，输入事件仍限制为 2 KiB。浏览器不采集摄像头或麦克风。请勿记录原始 SDP、ICE 凭据或媒体内容。
+- 服务端使用 [str0m](https://docs.rs/str0m/0.26.0/str0m/) 的 ICE Lite 模式，移除客户端提供的候选地址，只在 HTTPS 所用网卡监听 UDP 8844 至 8847 中的可用端口，测试环境对应 18844 至 18847。仅对同一客户端 IP 的连接检查作出响应。通过 DTLS-SRTP 发送视频。关闭 WSS、吊销授权、停止分享或切换目标时释放媒体通道。触摸与键盘输入沿用有序的 WSS，不创建数据通道。
+- 浏览器接受 H.264 High 时，可以复用相同配置的桌面采集源。只有 Baseline 可用时，请求独立的 Baseline 编码。每次 H.264 编码配置变动时，从 SPS 读取 profile 选择已协商的 RTP 负载类型。H.265 只在浏览器报告接收能力且 Offer 包含 HEVC 时使用。发送关键帧时补齐当次编码参数。RTP 时间使用 Android 的微秒时间戳，在切换编码器和旋转时重新对齐。
+- 浏览器使用原生视频轨，触控层跟随实际视频尺寸。尽量减少播放缓冲，具体时长由浏览器决定。局域网路径不需要外部信令服务、TURN 中继、桌面视频解码或 MP4 封装。
+
 ### 弱网投屏
 
+- WebRTC 使用有界队列和分批发送。优先参考传输层反馈，缺失时使用 RTCP 接收报告。自动码率时，浏览器发现突发丢包会通过同一 WSS 提前报告收包速度，格式为 `rtc-loss:<kbps>`，每秒最多一次。报告只能提示降档，仍受服务端码率范围和切换冷却时间约束。更换编码器时清空重传缓存。丢包触发自动降码率，连续健康反馈才尝试恢复。固定码率保持原值。浏览器可以请求重传或发出关键帧请求。WebRTC 视频不走下述 WSS 的 Ping / Pong 窗口。
 - 采集端只为每个格式保存会话头和编码参数。广播队列保留最多 16 个直传视频帧或 2 个 JPEG。JPEG 只取最新一帧。直传帧在队列里超过 210 毫秒且已有更新时可跳过。丢失参考帧后要等下一个关键帧，保留仍完整的静止画面。桌面和浏览器各自恢复。屏幕静止时可以通过 [scrcpy 的视频重置指令](https://github.com/Genymobile/scrcpy/blob/v5.0.1/server/src/main/java/com/genymobile/scrcpy/control/ControlMessage.java) 请求新画面，按采集源限制频率。
 - WSS 每发完一个视频帧就发送带序号的 Ping。浏览器原生 Pong 累计确认已接收的字节，无法证明已经显示。服务端按在途帧数和字节数限制发送。通常允许 6 个在途帧，低码率允许 8 至 12 个，JPEG 允许 2 个。稳定的高往返延迟可按带宽适当扩大窗口，直传最多 16 个。已进入 TCP 的字节无法撤回。
 - 自动码率由每个网页连接独立调节。持续排队或严重拥堵触发降档，默认下限为 1 Mbps。允许临时缩小画面时可降到 0.5 Mbps。连续收到及时确认后再尝试升档，大帧的传输速度可以限制单次升档幅度。新编码器提供首个关键帧后才切换，沿用原来的 WebSocket。切换避开拖动操作，并换算切换期间仍按旧画面发来的触摸点。编码器资源不足时保留原流。
-- 只有自动码率的 H.264 和 H.265 直传允许查询参数 `adaptive=1`，表示同时允许临时降低最长边上限。缺省时只调码率。手动码率和 JPEG 都不参与自动调节。服务器按需发出文本状态，例如 `{"bitrate":1500000,"skipped":37}`。单位为 bit/s，跳帧数仅统计此连接在服务端转发时跳过的帧。
+- 只有自动码率的 H.264、H.265 直传和 WebRTC 允许查询参数 `adaptive=1`，表示同时允许临时降低最长边上限。缺省时只调码率。手动码率和 JPEG 都不参与自动调节。服务器按需发出文本状态，例如 `{"bitrate":1500000,"skipped":37}`。单位为 bit/s，跳帧数仅统计此连接在服务端转发时跳过的帧。
 - 网页的 WebCodecs 解码积压时释放旧解码器，分片 MP4 路径会清理尚未提交的片段并追赶播放进度。两种路径都可通过 `sync` 请求从下一关键帧继续。直传保持用户选择的编码，兼容模式仍需手动开启。
 - 验收时分别模拟下行限速和固定传播延迟，观察设置中的当前目标、实际尺寸和恢复情况。使用带独立序号的触摸标记测量从浏览器按下到标记出现在解码画面的时间，同时记录成功匹配数。网络收帧数、显示帧率、操作反馈延迟应分别统计。只保留汇总值，不保存屏幕或凭据。
 
