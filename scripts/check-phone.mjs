@@ -84,11 +84,17 @@ async function verifyBackground(bin, client, serial, updates) {
     updated = false
   const call = async (name, args = {}) =>
     (await client.call(name, { serial, ...args })).structuredContent
+  const selector = '退到后台并测试'
   const panel = async () => {
     await call('android_panel', { panel: 'background_settings' })
-    await delay(850)
-    check((await call('android_info')).foreground === pkg, '未打开后台运行设置')
-    return (await call('android_ui')).nodes.filter((n) => n.package === pkg)
+    for (const wait of [850, 400]) {
+      await delay(wait)
+      check((await call('android_info')).foreground === pkg, '未打开后台运行设置或前台已切换')
+      const items = (await call('android_ui')).nodes.filter((n) => n.package === pkg)
+      check((await call('android_info')).foreground === pkg, '读取后台运行设置时前台已切换，已停止操作')
+      if (items.some((n) => n.text === selector)) return items
+    }
+    throw new Error('未找到后台测试按钮，请确认后台运行设置页面可见')
   }
   try {
     modern.onNotification = (msg) => {
@@ -113,15 +119,21 @@ async function verifyBackground(bin, client, serial, updates) {
     })
     await until(() => acknowledged, '新版 MCP 未确认订阅')
     const items = await panel()
-    const selector = '退到后台并测试'
+    const { next_cursor: after_id, receiver: initial } = (await client.call('notifications_status'))
+      .structuredContent
+    check(initial.serial === serial && initial.state === 'live', '当前手机的通知通道未就绪')
     check(
-      items.some((n) => n.text === selector && n.enabled) &&
-        items.some((n) => n.text === '停止常驻服务'),
-      '请先在手机端开启常驻服务',
+      initial.background?.running && items.some((n) => n.text === '停止常驻服务'),
+      initial.background?.running === false && items.some((n) => n.text === '开启常驻服务')
+        ? '请先在手机端开启常驻服务'
+        : '手机与电脑的常驻服务状态尚未同步，请稍后再试',
+    )
+    check(
+      items.some((n) => n.text === selector && n.enabled),
+      '后台测试按钮暂不可用，请等待上一次测试结束',
     )
     const before = updates()
     updated = false
-    const { next_cursor: after_id } = (await client.call('notifications_status')).structuredContent
     check((await call('android_info')).foreground === pkg, '前台已切换')
     await call('android_tap_node', { selector })
     await delay(1600)
