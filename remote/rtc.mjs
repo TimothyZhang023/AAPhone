@@ -1,3 +1,5 @@
+import { presentedFrames } from './display.mjs'
+
 // Only the selected ICE pair describes the media route. A browser may
 // also expose succeeded pairs it is not currently using.
 export function selectedRtt(reports, transportId) {
@@ -128,17 +130,18 @@ export function receiveRtc(
   const error = (reason) => {
     if (!closed) fail(reason)
   }
-  function shown() {
+  const countFrames = presentedFrames(video)
+  function shown(metadata) {
     if (!closed && video.videoWidth && video.videoHeight) {
       clearTimeout(checking)
       clearTimeout(firstFrame)
       video.onloadeddata = null
-      present(video.videoWidth, video.videoHeight)
+      present(video.videoWidth, video.videoHeight, countFrames(metadata))
     }
   }
-  function frame() {
+  function frame(_, metadata) {
     if (closed) return
-    shown()
+    shown(metadata)
     callback = video.requestVideoFrameCallback(frame)
   }
   pc.ontrack = ({ track, receiver }) => {

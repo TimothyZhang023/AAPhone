@@ -10,6 +10,14 @@ export function streamSummary(
 ): string
 export function bitrateMenu(select: HTMLSelectElement, size: number, fps: number, mbps: number): void
 export function formatBandwidth(bytes: number, elapsedMs: number): string
+export function presentedFrames(
+  video: HTMLVideoElement,
+): (metadata?: VideoFrameCallbackMetadata) => number
+export function displayedFrames(
+  previous: VideoPlaybackQuality | undefined,
+  current: VideoPlaybackQuality | undefined,
+  submitted: number,
+): number
 export function frameRate(
   label: HTMLElement,
   bandwidth: HTMLElement,
@@ -17,7 +25,7 @@ export function frameRate(
 ): {
   reset(): void
   received(size?: number): void
-  tick(): void
+  tick(frames?: number, video?: HTMLVideoElement): void
 }
 export type RotationMode =
   'auto' | 'lock' | 'portrait' | 'landscape' | 'reverse_landscape' | 'reverse_portrait'

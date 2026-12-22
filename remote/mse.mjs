@@ -1,3 +1,5 @@
+import { presentedFrames } from './display.mjs'
+
 // Minimal ISO BMFF writer for the single AVC or HEVC track emitted by scrcpy.
 // The phone encoder is configured with no B-frames. Samples arrive in decode
 // order and DTS equals PTS. Never decode pixels or run another encoder here.
@@ -321,23 +323,18 @@ export function playVideo(video, config, width, height, fps, present, fail) {
   video.disableRemotePlayback = true
   video.onerror = error
   video.src = url
+  const countFrames = presentedFrames(video)
   if (video.requestVideoFrameCallback) {
-    const onFrame = () => {
+    const onFrame = (_, metadata) => {
       if (closed) return
-      present(video.videoWidth, video.videoHeight)
+      present(video.videoWidth, video.videoHeight, countFrames(metadata))
       callback = video.requestVideoFrameCallback(onFrame)
     }
     callback = video.requestVideoFrameCallback(onFrame)
   } else {
-    let shown = 0
     video.ontimeupdate = video.onloadeddata = () => {
       if (closed || !video.videoWidth) return
-      const stats = video.getVideoPlaybackQuality?.()
-      const count = stats ? stats.totalVideoFrames - stats.droppedVideoFrames : shown + 1
-      while (shown < count) {
-        present(video.videoWidth, video.videoHeight)
-        shown++
-      }
+      present(video.videoWidth, video.videoHeight, countFrames())
     }
   }
   video.play().catch(error)

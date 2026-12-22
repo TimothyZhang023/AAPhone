@@ -27,11 +27,47 @@ export function formatBandwidth(bytes, elapsedMs) {
   return (kbps > 0 && kbps < 1 ? '<1' : Math.round(kbps)) + ' kbps'
 }
 
+// A busy main thread can miss callbacks even when the compositor got
+// every frame. Count only submissions, never the configured or decoded FPS.
+export function presentedFrames(video) {
+  let last, fallback
+  return (metadata) => {
+    const count = metadata?.presentedFrames
+    if (Number.isSafeInteger(count) && count >= 0) {
+      const delta = last == null || count < last ? Math.min(count, 1) : count - last
+      last = count
+      // loadeddata can expose a still first frame before the first callback.
+      if (fallback !== undefined) {
+        fallback = undefined
+        return 0
+      }
+      return delta
+    }
+    const stats = video.getVideoPlaybackQuality?.()
+    const shown = stats?.totalVideoFrames - stats?.droppedVideoFrames
+    if (!Number.isSafeInteger(shown) || shown < 0) {
+      fallback = 0
+      return 1
+    }
+    const delta = shown - (fallback ?? 0)
+    fallback = shown
+    return delta < 0 ? Math.min(shown, 1) : delta
+  }
+}
+
+// A compositor submission may still be dropped. Some native players
+// do not publish quality counters for live streams, or reset on resize.
+export function displayedFrames(previous, current, submitted) {
+  const total = current?.totalVideoFrames - previous?.totalVideoFrames
+  const dropped = current?.droppedVideoFrames - previous?.droppedVideoFrames
+  return total > 0 && dropped >= 0 && dropped <= total ? total - dropped : submitted
+}
+
 export function frameRate(label, bandwidth, report = () => {}) {
-  let timer, count, start, bytes, measured
+  let timer, count, start, bytes, measured, native, previous
   function reset() {
     clearInterval(timer)
-    timer = undefined
+    timer = native = previous = undefined
     count = bytes = 0
     measured = false
     label.textContent = '— FPS'
@@ -43,7 +79,10 @@ export function frameRate(label, bandwidth, report = () => {}) {
     timer = setInterval(() => {
       const now = performance.now()
       const elapsed = now - start
-      label.textContent = Math.round((count * 1000) / elapsed) + ' FPS'
+      const quality = native?.getVideoPlaybackQuality?.()
+      const shown = displayedFrames(previous, quality, count)
+      previous = quality
+      label.textContent = Math.round((shown * 1000) / elapsed) + ' FPS'
       if (measured) bandwidth.textContent = formatBandwidth(bytes, elapsed)
       report(now)
       count = bytes = 0
@@ -65,9 +104,13 @@ export function frameRate(label, bandwidth, report = () => {}) {
       measured = true
       bytes += size
     },
-    tick() {
+    tick(frames = 1, video) {
+      if (video !== native) {
+        native = video
+        previous = undefined
+      }
       begin()
-      count++
+      count += frames
     },
   }
 }

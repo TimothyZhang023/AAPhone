@@ -448,6 +448,57 @@ test('temporary downscaling requires explicit consent and cannot override fixed 
   expect(requests.streams.at(-1).adaptive).toBeUndefined()
 })
 
+test('a one-frame decode delay keeps full cadence and only coalesces bursts', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.paints = []
+    window.VideoDecoder = class {
+      constructor({ output }) {
+        const canvas = document.createElement('canvas')
+        canvas.width = 64
+        canvas.height = 128
+        window.frameAt = (timestamp, now) => {
+          const original = performance.now
+          performance.now = () => now
+          try {
+            output(new VideoFrame(canvas, { timestamp }))
+          } finally {
+            performance.now = original
+          }
+        }
+      }
+      configure() {}
+      decode(chunk) {
+        window.newest = chunk.timestamp
+      }
+      close() {}
+    }
+    const draw = CanvasRenderingContext2D.prototype.drawImage
+    CanvasRenderingContext2D.prototype.drawImage = function (frame, ...args) {
+      if (this.canvas.id === 'display') window.paints.push(frame.timestamp)
+      return draw.call(this, frame, ...args)
+    }
+  })
+  const { login, sendVideo } = await fixture(page, { hevc: true })
+  await login(false)
+  await expect(page.locator('#recovery')).toBeVisible()
+  await page.click('#more')
+  await page.selectOption('#stream-mode', 'h265')
+  await expect.poll(() => page.evaluate(() => window.newest)).toBe(0)
+  const delta = Buffer.alloc(13)
+  delta.writeUInt32BE(1, 8)
+  for (const pts of [16667, 33334, 50001, 66668]) {
+    delta.writeUInt32BE(pts, 4)
+    sendVideo(delta)
+    await expect.poll(() => page.evaluate(() => window.newest)).toBe(pts)
+    await page.evaluate((pts) => window.frameAt(pts - 16667, pts / 1000), pts)
+  }
+  await page.evaluate(() => {
+    window.frameAt(55000, 67)
+    window.frameAt(66668, 68)
+  })
+  expect(await page.evaluate(() => window.paints)).toEqual([0, 16667, 33334, 50001, 66668])
+})
+
 test('a slow decoder waits for a new keyframe on the same connection and reports adaptive rate', async ({
   page,
 }) => {

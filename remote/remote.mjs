@@ -156,11 +156,14 @@ function describeLive(w, h, player) {
     $('state').title = details.textContent + (routeInfo.hidden ? '' : ' · ' + routeInfo.textContent)
   } else $('state').title = details.textContent + ' · ' + (player ? '原生播放器' : 'WebCodecs')
 }
-function present(w, h, mode, player = false) {
-  clearTimeout(streamTimer)
-  rate.tick()
+function present(w, h, mode, player = false, frames = 1) {
+  if (streamTimer !== undefined) {
+    clearTimeout(streamTimer)
+    streamTimer = undefined
+  }
+  rate.tick(frames, player ? native : undefined)
   resizing = false
-  native.hidden = !player
+  if (native.hidden === player) native.hidden = !player
   if (!w || !h || w > 8192 || h > 8192) throw Error('画面尺寸异常')
   if (canvas.width !== w || canvas.height !== h || canvas.hidden) {
     const adapt =
@@ -447,7 +450,12 @@ function live(id, jpeg, player) {
     needKey = true
   let rendering = false,
     queued
-  const maxPending = Math.max(3, Math.ceil(Number(fpsLimit.value) * 0.08))
+  const fps = Number(fpsLimit.value)
+  const maxPending = Math.max(3, Math.ceil(fps * 0.08))
+  // A decoder with a single frame in flight can output a steady 60 FPS
+  // while always trailing the newest packet. Suppress only bursts closer
+  // than half the requested frame interval. Always draw the final frame.
+  const burstInterval = 500 / fps
   let newestTimestamp = 0
   let lastDraw = -Infinity
   let changingSize = false
@@ -566,8 +574,8 @@ function live(id, jpeg, player) {
         width,
         height,
         Number(fpsLimit.value),
-        (w, h) => {
-          if (id === generation) present(w, h, 'live', true)
+        (w, h, frames) => {
+          if (id === generation) present(w, h, 'live', true, frames)
         },
         fail,
       )
@@ -577,10 +585,8 @@ function live(id, jpeg, player) {
       output(frame) {
         try {
           if (id !== generation || decoder !== current) return
-          // Decode references, but avoid painting every stale output in
-          // a burst. Always paint the newest frame, even on a static phone.
           const now = performance.now()
-          if (frame.timestamp < newestTimestamp && now - lastDraw < 40) return
+          if (frame.timestamp < newestTimestamp && now - lastDraw < burstInterval) return
           draw(frame, frame.displayWidth, frame.displayHeight, 'live')
           lastDraw = now
         } finally {
@@ -671,8 +677,8 @@ function live(id, jpeg, player) {
         automatic: bitrate.value === '0',
         received: rate.received,
         stats: link.receiver,
-        present: (w, h) => {
-          if (id === generation) present(w, h, 'live', true)
+        present: (w, h, frames) => {
+          if (id === generation) present(w, h, 'live', true, frames)
         },
         fail: rtcError,
         unreachable,

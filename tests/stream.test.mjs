@@ -1,7 +1,15 @@
 import test from 'node:test'
 import { hevcFixture } from './hevc-fixture.mjs'
 import { selectedRtt } from '../remote/rtc.mjs'
-import { formatBandwidth, targetMbps, streamSummary, linkStats, packetLoss } from '../remote/display.mjs'
+import {
+  presentedFrames,
+  displayedFrames,
+  formatBandwidth,
+  targetMbps,
+  streamSummary,
+  linkStats,
+  packetLoss,
+} from '../remote/display.mjs'
 import assert from 'node:assert/strict'
 import { configuration, initialization, fragment, playVideo } from '../remote/mse.mjs'
 
@@ -12,6 +20,34 @@ test('the video meter uses received bytes and elapsed time, including idle inter
   assert.equal(formatBandwidth(125000, 1000), '1.0 Mbps')
   assert.equal(formatBandwidth(3000000, 1000), '24.0 Mbps')
   assert.equal(formatBandwidth(3000000, 1600), '15.0 Mbps')
+})
+
+test('native FPS accounts for skipped callbacks without counting decoder drops or old sessions', () => {
+  const count = presentedFrames({})
+  const fps = (...values) => values.map((presentedFrames) => count({ presentedFrames }))
+  assert.deepEqual(fps(780, 781, 785, 785, 786, 1, 3), [1, 1, 4, 0, 1, 1, 2])
+  const quality = { totalVideoFrames: 12, droppedVideoFrames: 2 }
+  const legacy = presentedFrames({ getVideoPlaybackQuality: () => quality })
+  assert.equal(legacy(), 10)
+  quality.totalVideoFrames += 15
+  quality.droppedVideoFrames += 3
+  assert.equal(legacy(), 12)
+  assert.equal(legacy(), 0)
+  const first = presentedFrames({})
+  assert.equal(first(), 1)
+  assert.equal(first({ presentedFrames: 1 }), 0)
+  assert.equal(first({ presentedFrames: 4 }), 3)
+})
+
+test('playback quality excludes actual drops and falls back if live counters are absent', () => {
+  const quality = (totalVideoFrames, droppedVideoFrames) => ({ totalVideoFrames, droppedVideoFrames })
+  const previous = quality(125, 4)
+  assert.equal(displayedFrames(previous, quality(185, 7), 60), 57)
+  assert.equal(displayedFrames(previous, quality(135, 14), 10), 0)
+  assert.equal(displayedFrames(previous, quality(3, 0), 2), 2)
+  assert.equal(displayedFrames(previous, previous, 30), 30)
+  assert.equal(displayedFrames(undefined, previous, 5), 5)
+  assert.equal(displayedFrames(previous, undefined, 0), 0)
 })
 
 test('video loss uses recent RTP deltas and ignores idle, unavailable and restarted counters', () => {
