@@ -898,7 +898,8 @@ dialog > button {
   }
 }
 @media (pointer: coarse) and (hover: none) and (min-width: 370px) and (max-width: 429px) {
-  #remote:not(.aside) header {
+  #remote:not(.aside) header,
+  .focus #remote:not(.aside) header {
     padding-inline: 6px 4px;
     gap: 2px;
   }

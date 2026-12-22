@@ -1032,6 +1032,40 @@ test('fullscreen blends the backdrop across rotations and clears both samples on
   expect(await colors()).toEqual(Array(2).fill([0, 0, 0, 0]))
 })
 
+test('narrow mobile headers fit audio, metrics and the fullscreen controls', async ({ browser }) => {
+  const page = await browser.newPage({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 375, height: 812 },
+  })
+  try {
+    const { login } = await fixture(page, { live: true })
+    await login()
+    await expect(page.locator('#display')).toBeVisible()
+    for (const full of [false, true]) {
+      if (full) await page.locator('#fullscreen').tap()
+      for (const width of [370, 375, 390, 414, 430]) {
+        await page.setViewportSize({ width, height: Math.round(width * 2.165) })
+        let boundary = 0
+        for (const id of [
+          'metrics',
+          'quality',
+          'sound',
+          ...(full ? ['more', 'leave'] : ['fullscreen', 'more']),
+        ]) {
+          const control = page.locator('#' + id)
+          await expect(control).toBeInViewport({ ratio: 1 })
+          const rect = await control.boundingBox()
+          expect(rect.x).toBeGreaterThanOrEqual(boundary - 0.5)
+          boundary = rect.x + rect.width
+        }
+      }
+    }
+  } finally {
+    await page.close()
+  }
+})
+
 test('Home Screen fullscreen uses reachable height and keeps controls off the picture', async ({
   browser,
 }) => {
