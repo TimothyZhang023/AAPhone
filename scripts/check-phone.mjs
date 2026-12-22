@@ -75,7 +75,92 @@ async function verifyInput(call, foreground) {
   console.log('包名逐字输入、取消编辑和同步范围核对通过')
 }
 
-async function verify(requested, input) {
+// Exercise both MCP wire revisions against the same Android notification. The current
+// protocol uses inline client capabilities on a dedicated long-lived listen request.
+async function verifyBackground(bin, client, serial, updates) {
+  const modern = new LocalClient(bin)
+  const id = 'background-check'
+  let acknowledged = false,
+    updated = false
+  const call = async (name, args = {}) =>
+    (await client.call(name, { serial, ...args })).structuredContent
+  const panel = async () => {
+    await call('android_panel', { panel: 'background_settings' })
+    await delay(850)
+    check((await call('android_info')).foreground === pkg, '未打开后台运行设置')
+    return (await call('android_ui')).nodes.filter((n) => n.package === pkg)
+  }
+  try {
+    modern.onNotification = (msg) => {
+      if (msg.params?._meta?.['io.modelcontextprotocol/subscriptionId'] !== id) return
+      if (
+        msg.method === 'notifications/subscriptions/acknowledged' &&
+        msg.params.notifications?.resourceSubscriptions?.includes(uri)
+      )
+        acknowledged = true
+      if (msg.method === 'notifications/resources/updated' && msg.params.uri === uri) updated = true
+    }
+    modern.send({
+      method: 'subscriptions/listen',
+      id,
+      params: {
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+          'io.modelcontextprotocol/clientCapabilities': {},
+        },
+        notifications: { resourceSubscriptions: [uri] },
+      },
+    })
+    await until(() => acknowledged, '新版 MCP 未确认订阅')
+    const items = await panel()
+    const selector = '退到后台并测试'
+    check(
+      items.some((n) => n.text === selector && n.enabled) &&
+        items.some((n) => n.text === '停止常驻服务'),
+      '请先在手机端开启常驻服务',
+    )
+    const before = updates()
+    updated = false
+    const { next_cursor: after_id } = (await client.call('notifications_status')).structuredContent
+    check((await call('android_info')).foreground === pkg, '前台已切换')
+    await call('android_tap_node', { selector })
+    await delay(1600)
+    check((await call('android_info')).foreground !== pkg, '手机端未进入后台')
+    const keyword = 'AAPhone 后台测试'
+    const result = await call('notifications_wait', {
+      package: pkg,
+      keyword,
+      after_id,
+      timeout_ms: 32000,
+    })
+    check(
+      !result.timed_out && result.items.length === 1 && result.items[0].title === keyword,
+      '未收到唯一的后台测试通知',
+    )
+    await until(() => updated && updates() > before, '未同时收到两种 MCP 订阅更新')
+    const { receiver } = (await client.call('notifications_status')).structuredContent
+    check(
+      receiver.state === 'live' && receiver.serial === serial && receiver.background?.running,
+      '电脑未确认常驻服务状态',
+    )
+    check((await call('android_info')).foreground !== pkg, '测试结束前手机端返回了前台')
+    const final = await panel()
+    check(
+      final.some((n) => n.text.startsWith('上次后台测试已送达电脑')),
+      '手机端未确认电脑回执',
+    )
+    console.log('后台接收、回执、resources/subscribe 和 subscriptions/listen 两种订阅通过')
+  } finally {
+    if (acknowledged)
+      modern.send({
+        method: 'notifications/cancelled',
+        params: { requestId: id, reason: 'Check complete' },
+      })
+    await close(modern)
+  }
+}
+
+async function verify(requested, input, background) {
   const bin = process.env.AAPHONE_MCP_BIN || binary
   const first = new LocalClient(bin)
   let second
@@ -94,7 +179,7 @@ async function verify(requested, input) {
       check(info.foreground === pkg, '当前前台不是 AAPhone，已停止操作。请解锁手机并打开 AAPhone')
       return info
     }
-    await call(first, 'android_launch', { serial, package: pkg })
+    await call(first, 'android_panel', { serial, panel: 'companion' })
     await delay(500)
     const info = await foreground(first)
     console.log(
@@ -167,7 +252,6 @@ async function verify(requested, input) {
       limit: 1,
     })
     check(older.items[0]?.id === firstId, '通知分页错误或重复投递')
-    await second.request('resources/unsubscribe', { uri })
     console.log('首个客户端退出后继续接收、历史查询、去重与翻页通过')
     if (input) {
       await verifyInput(
@@ -175,6 +259,8 @@ async function verify(requested, input) {
         () => foreground(second),
       )
     }
+    if (background) await verifyBackground(bin, second, serial, () => changes)
+    await second.request('resources/unsubscribe', { uri })
   } finally {
     await Promise.all([close(first), close(second)])
   }
@@ -182,14 +268,19 @@ async function verify(requested, input) {
 
 try {
   const { values } = parseArgs({
-    options: { serial: { type: 'string' }, input: { type: 'boolean' }, help: { type: 'boolean' } },
+    options: {
+      serial: { type: 'string' },
+      input: { type: 'boolean' },
+      background: { type: 'boolean' },
+      help: { type: 'boolean' },
+    },
   })
   if (values.help) {
     console.log(
-      'node scripts/check-phone.mjs [--serial SERIAL] [--input]  打开选中的手机端并发送两条 AAPhone 测试通知。--input 额外测试包名输入并取消编辑。',
+      'node scripts/check-phone.mjs [--serial SERIAL] [--input] [--background]  发送两条 AAPhone 测试通知。--input 检查包名输入并取消编辑。--background 将手机端移入后台，再发一条测试通知并核对两种 MCP 订阅。',
     )
   } else {
-    await verify(values.serial ?? process.env.AAPHONE_PHONE_SERIAL, values.input)
+    await verify(values.serial ?? process.env.AAPHONE_PHONE_SERIAL, values.input, values.background)
   }
 } catch (error) {
   console.error('真机验收失败', error.message)

@@ -10,6 +10,7 @@ pub enum PanelName {
     Notifications,
     Collapse,
     Companion,
+    BackgroundSettings,
     AccessSettings,
 }
 

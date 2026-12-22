@@ -13,7 +13,13 @@ export type Status = {
   adb: string
   version: string
   error: string | null
-  receiver: { serial: string | null; state: string; detail: string | null; updated_at: number }
+  receiver: {
+    serial: string | null
+    state: string
+    detail: string | null
+    updated_at: number
+    background?: { running: boolean; battery_exempt: boolean; restricted: boolean }
+  }
 }
 export type Info = {
   model: string
@@ -71,7 +77,8 @@ export const receiverLabels: Record<string, string> = {
   offline: '等待连接',
   missing: '安装手机端以同步',
   permission: '等待通知授权',
-  paused: '同步已暂停',
+  paused: '同步未就绪',
+  unresponsive: '手机端响应超时',
   select: '请先选择设备',
   error: '接收服务异常',
   connecting: '连接中',

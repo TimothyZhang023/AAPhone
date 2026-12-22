@@ -57,6 +57,16 @@ test('Android listener uses the platform binding, no network or backup permissio
   assert.match(manifest, /android:allowBackup="false"/)
   assert.match(manifest, /android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"/)
   assert.match(manifest, /android:name="\.PhoneListener"[^>]*android:exported="false"/s)
+  assert.doesNotMatch(manifest, /android\.permission\.(WAKE_LOCK|REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)/)
+  assert.match(
+    manifest,
+    /android:name="\.SyncService"[^>]*android:exported="false"[^>]*android:foregroundServiceType="specialUse"/s,
+  )
+  assert.match(manifest, /android:name="\.SyncReceiver"[^>]*android:exported="false"/s)
+  assert.match(manifest, /android:name="\.BackgroundActivity"[^>]*android:exported="false"/s)
+  for (const action of ['BOOT_COMPLETED', 'MY_PACKAGE_REPLACED']) {
+    assert.ok(manifest.includes('android.intent.action.' + action))
+  }
 })
 
 test('vendored scrcpy server and Gradle bootstrap match the pinned files', () => {

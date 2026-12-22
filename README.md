@@ -1,6 +1,6 @@
 # AAPhone
 
-AAPhone 把已授权的 Android 手机接到本机 Windows 桌面、Codex 和 Dot。桌面端可以实时投屏、点击、滑动、输入文字，查看手机通知。Codex 提供相同的设备操作、通知搜索和条件等待能力。
+AAPhone 把已授权的 Android 手机接到本机 Windows 桌面、Codex 和 Dot。桌面端可以实时投屏、点击、滑动、输入文字，查看手机通知。同一局域网的 iPhone、iPad 和 Mac 可以用浏览器控制已分享的手机。Codex 提供相同的设备操作、通知搜索和条件等待能力。
 
 ## 第一次连接
 
@@ -15,11 +15,30 @@ AAPhone 启动 ADB 服务时默认使用 `ADB_LIBUSB=1`，只影响其子进程�
 
 ### 连接通知
 
-在桌面左下角打开「手机端应用 → 安装手机端」，在手机上及时确认 USB 安装，再在 AAPhone 中开启系统通知访问。手机程序支持 Android 8.0 及以上。部分系统会限制侧载应用的通知访问，请按系统提示处理。可只同步标题、按包名限定来源或暂停同步。「发送测试通知」需要系统允许 AAPhone 发通知，此权限只用于测试。
+在桌面左下角打开「手机端应用 → 安装手机端」，在手机上及时确认 USB 安装，再在 AAPhone 中开启系统通知访问。手机程序支持 Android 8.0 及以上。部分系统会限制侧载应用的通知访问，请按系统提示处理。可只同步标题、按包名限定来源或暂停同步。允许 AAPhone 显示通知后，可发送测试通知并开启带有停止按钮的常驻服务。
 
 电脑右侧显示「实时同步中」后，发送一条测试通知检查整条链路。通过闪电按钮测试匹配条件，或复制筛选条件给 Dot。桌面端和 MCP 至少有一个运行时电脑才会接收通知。离线期间手机在本地暂存，恢复连接后继续传输。
 
 可在便携包根目录运行 `node scripts/check-phone.mjs` 做真机验收。该命令会打开手机端并发送两条 AAPhone 测试通知，详见[验收步骤](docs/development.md#实体手机验收)。
+
+### 退到后台后保持通知同步
+
+1. 在电脑「手机端应用 → 后台运行设置」或手机 AAPhone 主页打开引导。开启「常驻服务」后，手机通知栏会显示连接状态。Android 仍负责绑定通知监听器，常驻服务在授权有效时尝试恢复断开的监听。
+2. 如果回到桌面后提示「手机端响应超时」，从引导打开「电池优化设置」，仅将 AAPhone 设为「不优化」或「无限制」。小米、Redmi 和 POCO 还可点「检查自启动」，在应用信息中确认自启动。不同厂商的菜单名称可能不同。放宽限制可能增加耗电。
+3. 点「退到后台并测试」。手机会回到桌面，约 12 秒后发一条 AAPhone 后台测试通知。再打开引导查看电脑的入库回执。超过 1 分钟未收到时，检查电脑是否运行、ADB 是否在线、通知权限和手机的同步范围。
+4. 点常驻通知中的「停止常驻」可以结束服务，普通通知同步仍可继续。关闭手机主页的同步开关可暂停转发并清空待发队列。已启用常驻且权限仍有效时，系统开机解锁或应用升级后会尝试恢复。强行停止后需重新打开应用。
+
+### 用 iPhone、iPad 或 Mac 控制手机
+
+1. 让浏览器设备和 Windows 电脑连接同一可信局域网。电脑保持运行 AAPhone 并连接目标 Android 手机。手机通过 USB 连接电脑时，手机自身无需接入这个 Wi-Fi。
+2. 在电脑顶部点「局域网访问」，确认目标手机和网卡，再点「开启局域网访问」。首次启用会生成随机密码。用 iPhone 扫描弹窗中的二维码，或在 Mac 打开显示的网址，例如 `https://192.168.1.20:8843`。二维码只包含网址。请使用电脑显示的实际 IP。
+3. HTTPS 证书由本机签发。首次连接可能出现浏览器警告，展开电脑端「首次连接与证书指纹」，核对 SHA-256 后再继续。如无法确认来源或指纹不符，请勿输入密码。用「查看密码」或「复制密码」取得密码。可在「更改访问密码」设置至少 12 个字符的自定义密码或重新生成。
+4. 在手机画面上点按、长按或滑动。Mac 可用鼠标拖动、滚轮、右键返回和方向键。点键盘图标发送文字，中文和多行文本会替换 Android 剪贴板。「更多」提供唤醒屏幕、音量、截图模式、退出登录等操作。受系统保护的画面可能变黑。
+5. 点右上角的全屏图标，点浮动的退出按钮还原。浏览器不支持网页全屏时会隐藏工具栏。iPhone 也可从 Safari「分享 → 添加到主屏幕」以独立窗口打开。网页支持横竖屏切换。优先使用 H.264 实时投屏，解码不可用时依次尝试兼容投屏和定时截图。
+
+局域网功能默认关闭。开启后，Rust 桌面程序监听 `0.0.0.0:8843`，仅接受所选 IPv4 私有网段访问对应地址以及本机回环访问。桌面重启会恢复分享，浏览器需重新登录。更换网卡或电脑 IP 变更时需重新选择。无法访问时检查访客网络隔离、Windows 专用网络防火墙规则和电脑是否休眠。不要关闭系统防火墙或把端口转发到公网。
+
+**登录即获得当前分享手机的屏幕和操作权限**，可能看到屏幕中的通知。网页没有 MCP、数据库、通用 shell、ADB 端口或 Tauri 管理接口。分享固定到启用时的手机，切换设备会中断访问。退出浏览器前可在「更多」中退出登录。电脑端可断开所有会话、改密或关闭分享。会话与来源 IP 绑定，有效期最长 8 小时。改密会使已有会话失效。自定义密码只保存 Argon2id 哈希，随机密码、证书及配置使用当前 Windows 用户的 DPAPI 保护，存于本机数据目录的 `lan.dpapi`。
 
 ## 在 Codex 和 Dots 中使用
 
@@ -53,7 +72,7 @@ node ./scripts/check-codex.mjs
 
 ## 从源码构建
 
-Windows x64 需要 PowerShell 7、Node.js 24、Rust 1.92 或更新的稳定版（MSVC、rustfmt、Clippy）、Visual Studio C++ 构建工具、WebView2、JDK 17 或 21 和 Android SDK。配置 `JAVA_HOME` 和 `ANDROID_HOME`，安装 SDK Platform 36、Build Tools 36.0.0、Platform Tools。首次构建需要联网下载依赖。测试默认使用本机 Edge。
+Windows x64 需要 PowerShell 7、Node.js 24、Rust 1.92 或更新的稳定版（MSVC、rustfmt、Clippy）、Visual Studio C++ 构建工具、CMake、WebView2、JDK 17 或 21 和 Android SDK。配置 `JAVA_HOME` 和 `ANDROID_HOME`，安装 SDK Platform 36、Build Tools 36.0.0、Platform Tools。首次构建需要联网下载依赖。测试默认使用本机 Edge。
 
 ```powershell
 # 从锁文件安装依赖、检查、构建和打包
@@ -74,14 +93,15 @@ npm run tauri -- dev
 
 默认构建输出在 `out/`，包括便携包 `AAPhone-windows-x64.zip`、独立 EXE 和 APK、两份插件 ZIP、第三方声明及 SHA-256 校验文件。`-Installer` 额外构建当前用户的 NSIS 安装包。Android 的 `local` 变体使用本地开发签名并关闭调试，Windows 产物没有商业代码签名。升级已安装的 Android 应用需要使用相同签名。请独立保管签名文件。
 
-| 目录                    | 用途                                            |
-| ----------------------- | ----------------------------------------------- |
-| `android/`              | Android 监听服务、过滤策略、离线队列和设置界面  |
-| `crates/core/`          | Rust 设备控制、投屏协议、通知接收与 SQLite 存储 |
-| `crates/mcp/`           | 通过 stdio 提供 17 个工具及通知资源             |
-| `src-tauri/`、`src/`    | Tauri 命令及 TypeScript 桌面界面                |
-| `plugins/aaphone/`      | 本地 Codex 插件、Android Skill 和命令行适配器   |
-| `plugins/aaphone-dots/` | 账号侧任务委派技能，不包含本地程序或连接凭据    |
-| `scripts/`、`tests/`    | 构建、安装、插件检查及集成测试                  |
+| 目录                            | 用途                                            |
+| ------------------------------- | ----------------------------------------------- |
+| `android/`                      | Android 监听服务、过滤策略、离线队列和设置界面  |
+| `crates/core/`                  | Rust 设备控制、投屏协议、通知接收与 SQLite 存储 |
+| `crates/mcp/`                   | 通过 stdio 提供 17 个工具及通知资源             |
+| `src-tauri/`、`src/`            | Tauri 命令及 TypeScript 桌面界面                |
+| `remote/`、`src-tauri/src/lan/` | 浏览器控制页面和 Rust HTTPS 服务                |
+| `plugins/aaphone/`              | 本地 Codex 插件、Android Skill 和命令行适配器   |
+| `plugins/aaphone-dots/`         | 账号侧任务委派技能，不包含本地程序或连接凭据    |
+| `scripts/`、`tests/`            | 构建、安装、插件检查及集成测试                  |
 
 开发与联调见 [开发说明](docs/development.md)，工具参数与通知示例见 [MCP 接口](docs/mcp.md)。仓库中的 scrcpy 服务端固定为 [5.0.1](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1)，对应 [Apache 2.0 许可](crates/core/assets/scrcpy-LICENSE.txt)。投屏使用 [Tango](https://tango-adb.github.io/) 的 scrcpy WebCodecs 解码器，ADB 连接和控制通道由本机 Rust 管理。

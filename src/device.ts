@@ -498,15 +498,25 @@ export class Devices {
   }
 
   companion() {
-    const active = show('手机端应用')
+    const active = show('手机端应用', true)
     const serial = this.current
     const link = this.receiver
     const state = link?.serial === serial ? link?.state : 'offline'
     body.append(line('通知通道', receiverLabels[state ?? 'offline'] ?? '连接中'))
+    const background = this.live ? link?.background : undefined
+    if (background) {
+      body.append(
+        line('手机常驻服务', background.running ? '运行中' : '未开启'),
+        line(
+          '系统电池优化',
+          background.restricted ? '后台受限' : background.battery_exempt ? '已解除' : '仍在优化',
+        ),
+      )
+    }
     if (serial && link?.detail && link.serial === serial) body.append(note(link.detail, 'callout'))
     body.append(
       note(
-        '安装 AAPhone 后，在手机端点「开启通知访问」并允许系统通知监听。可以按应用筛选、只同步标题或随时暂停。',
+        '在手机端开启通知访问。若切回桌面后连接中断，请打开「后台运行设置」，开启常驻服务，将 AAPhone 的省电策略设为无限制并检查自启动。',
       ),
       note(
         '通知经授权的 ADB 连接传到电脑。手机端没有联网权限。电脑上的本地插件可读取已同步的记录，查询结果可进入你使用的模型会话。',
@@ -536,6 +546,14 @@ export class Devices {
     foot.append(install)
     if (state !== 'missing')
       foot.append(
+        button(
+          '后台运行设置',
+          async () => {
+            await this.operate({ op: 'background_settings' }, serial)
+            if (active()) close()
+          },
+          'btn',
+        ),
         button(
           '打开手机端',
           async () => {

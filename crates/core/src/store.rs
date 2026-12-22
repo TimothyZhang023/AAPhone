@@ -115,12 +115,21 @@ pub struct Settings {
     pub wireless: Option<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize, PartialEq, Clone, Copy)]
+pub struct Background {
+    pub running: bool,
+    pub battery_exempt: bool,
+    pub restricted: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Link {
     pub serial: Option<String>,
     pub state: String,
     pub updated_at: i64,
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Background>,
 }
 
 #[derive(Clone)]
@@ -210,6 +219,7 @@ impl Store {
         if now().abs_diff(link.updated_at) > 16000 {
             link.state = "offline".to_owned();
             link.detail = None;
+            link.background = None;
         }
         Ok(link)
     }
@@ -218,6 +228,7 @@ impl Store {
         serial: Option<&str>,
         state: &str,
         detail: Option<String>,
+        background: Option<Background>,
     ) -> Result<()> {
         self.set(
             "link",
@@ -226,6 +237,7 @@ impl Store {
                 state: state.into(),
                 updated_at: now(),
                 detail,
+                background,
             },
         )
     }

@@ -17,6 +17,9 @@ export default tseslint.config(
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
-  { files: ['src/**/*.ts', 'tests/**/*.spec.mjs'], languageOptions: { globals: globals.browser } },
+  {
+    files: ['src/**/*.ts', 'remote/**/*.mjs', 'tests/**/*.spec.mjs'],
+    languageOptions: { globals: globals.browser },
+  },
   { files: ['**/*.mjs', 'tests/**/*.ts'], languageOptions: { globals: globals.node } },
 )

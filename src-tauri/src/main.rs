@@ -3,7 +3,9 @@
 use aaphone_core::Host;
 use tauri::Manager;
 mod commands;
+mod lan;
 use commands::*;
+use lan::*;
 
 fn main() {
     tauri::Builder::default()
@@ -27,10 +29,19 @@ fn main() {
             mirror_start,
             mirror_stop,
             touch,
-            diagnostics
+            diagnostics,
+            lan_status,
+            lan_enable,
+            lan_disable,
+            lan_password,
+            lan_change_password,
+            lan_revoke
         ])
         .setup(|app| {
             let host = Host::local()?;
+            let remote = Lan::default();
+            app.manage(remote.clone());
+            tauri::async_runtime::spawn(remote.restore(host.clone()));
             let local = host.clone();
             tauri::async_runtime::spawn(async move {
                 let _ = local.start_monitor().await;

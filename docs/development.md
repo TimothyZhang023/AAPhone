@@ -36,6 +36,8 @@ npm run test:ui
 ```powershell
 # 先构建发行包，在仓库或便携包根目录运行
 node scripts/check-phone.mjs
+# 在手机引导中开启常驻服务后，加入输入和后台测试
+node scripts/check-phone.mjs --input --background
 
 # 在源码目录追加投屏协议检查，沿用当前选中的手机
 . ./scripts/env.ps1
@@ -47,14 +49,30 @@ cargo test --locked -p aaphone-core --test device -- --ignored
 cargo test --locked -p aaphone selection_preserves_same_phone_stream -- --ignored
 ```
 
-`check-phone.mjs` 只操作桌面已选中的手机或唯一在线的手机。可传 `--serial` 再次限定目标。它会打开 AAPhone，检查当前方向的截图尺寸，通过手机端按钮发两条测试通知，核对等待、订阅、客户端退出后的接收、分页和去重。测试只查询 AAPhone 的测试通知，保留本机收件记录，不保存截图，不操作剪贴板。两次通知都由手机端发出，首次运行若有发送权限提示，需在手机上确认。可选 `--input` 在默认同步范围下打开包名对话框，输入一个测试包名，逐字检查，再取消编辑并核对同步范围。Rust 单独检查 H.264 会话、配置和关键帧。
+`check-phone.mjs` 只操作桌面已选中的手机或唯一在线的手机。可传 `--serial` 再次限定目标。它会打开 AAPhone，检查当前方向的截图尺寸，通过手机端按钮发两条测试通知，核对等待、订阅、客户端退出后的接收、分页和去重。测试只查询 AAPhone 的测试通知，保留本机收件记录，不保存截图，不操作剪贴板。两次通知都由手机端发出，首次运行若有发送权限提示，需在手机上确认。可选 `--input` 在默认同步范围下打开包名对话框，输入一个测试包名，逐字检查，再取消编辑并核对同步范围。追加 `--background` 会打开后台设置，退到桌面约 12 秒发送一条本应用测试通知，确认电脑入库、手机回执及两个 MCP 协议版本的资源更新。Rust 单独检查 H.264 会话、配置和关键帧。
 
 `AAPHONE_DATA_DIR` 可指定独立数据库目录。桌面端与 MCP 需使用同一目录才能共享实时接收状态。`AAPHONE_MCP_BIN` 可为 Node 测试指定调试或发布版 MCP 程序。运行 `node scripts/check-codex.mjs --dots --phone` 可通过本机 Codex 验证账号技能、实体手机信息和接收状态。
 
+## 浏览器真机验收
+
+在源码目录执行。先完成上面的设备选择并设置 `AAPHONE_PHONE_SERIAL`。确保手机解锁，桌面端关闭局域网分享，端口 8843 空闲。设置实际的局域网网卡地址。测试需要本机 Edge 和 Playwright WebKit，命令沿用当前选择的手机。
+
+```powershell
+. ./scripts/env.ps1
+cargo build --locked -p aaphone-mcp
+npx playwright install webkit
+$env:AAPHONE_LAN_IP = '192.168.1.20'
+cargo test --locked -p aaphone browser_phone_round_trip -- --ignored --nocapture
+```
+
+测试使用独立临时配置和一次性密码，通过管道把凭据交给浏览器测试进程。Rust 监听选定的局域网，测试结束即关闭。脚本核对证书、未登录拒绝、跨源拒绝、密码、Cookie 和视频像素，分别通过桌面鼠标和移动触摸控制真实手机。全屏进入后台设置，返回主页，切换截图模式，再发一条 AAPhone 测试通知。仅在内存中检查像素。WebKit 测试覆盖移动布局和触摸，真实 iOS/macOS 的证书提示和原生全屏行为仍需实机核对。
+
 ## 通道与一致性
 
-Android 的 `PhoneListener` 只接受来自 ADB shell 或调试系统 root UID 的本地套接字连接。电脑通过[本机 ADB 服务](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/dev/services.md)选择已授权的设备，再打开 `localabstract:aaphone_notifications_v1` 数据流。进程退出时连接随之关闭，无需临时转发端口。两边通过 UTF-8 换行分帧。手机首先发送 `{"kind":"hello","v":1}`，电脑答 `READY 1`。空闲时以 `ping` 和 `PONG` 保活。每条 `posted` 携带事件 UUID。写入 SQLite 事务提交后才答 `ACK <UUID>`。连接在确认前中断时手机保留原 UUID 重试。电脑以 UUID 唯一索引去重，避免重放引发第二次订阅更新。
+Android 的 `PhoneListener` 只接受来自 ADB shell 或调试系统 root UID 的本地套接字连接。电脑通过[本机 ADB 服务](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/dev/services.md)选择已授权的设备，再打开 `localabstract:aaphone_notifications_v1` 数据流。进程退出时连接随之关闭，无需临时转发端口。两边通过 UTF-8 换行分帧。手机首先发送 `{"kind":"hello","v":1}`，电脑答 `READY 1`。空闲时以 `ping` 和 `PONG` 保活。`hello` 和 `ping` 还可以携带 `background` 对象，旧版不发此字段。常驻服务只管理监听器的恢复和用户可见状态，不创建第二个套接字。每条 `posted` 携带事件 UUID。写入 SQLite 事务提交后才答 `ACK <UUID>`。连接在确认前中断时手机保留原 UUID 重试。电脑以 UUID 唯一索引去重，避免重放引发第二次订阅更新。
 
 桌面和 MCP 进程使用同一个目录里的 `receiver.lock` 选出唯一接收方。其他进程读同一 SQLite WAL，在接收进程退出后重新竞争文件锁。查询在一次数据库快照里取游标和列表，分页时不会跳过并发到达的消息。清除历史不会重置递增序号。
 
 投屏与通知各有独立的 ADB 通道。Rust 启动固定版本的 scrcpy 服务，转发 H.264 数据和触摸事件。Tauri 只向本地窗口发送二进制数据，WebCodecs 在前端解码。`crates/core/assets/scrcpy-server` 是上游发布的未修改依赖。更换版本时同步 Rust 启动参数、会话帧头、控制协议、第三方声明和 `tests/project.test.mjs` 的哈希，再做实体手机验收。
+
+局域网服务独立嵌入 `remote/` 的静态资源。浏览器通过同源 HTTPS 登录，WSS 传输视频和触摸。兼容模式限制到 12 帧/秒，使用 Baseline AVC，电脑通过 OpenH264 解码并转换为 JPEG。无法建立 WSS 时使用按需截图和受限的 HTTP 动作。每个已授权的投屏连接固定同一目标。网页资源禁止引用 Tauri IPC 或直接把剪贴板、通知内容和配置带入页面。改动访问限制时需运行网络、认证、吊销和真机测试。不要将手机标识、真实截图、证书私钥、密码、会话 Cookie 或本机配置提交到仓库。

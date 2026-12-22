@@ -10,11 +10,29 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 aaphone-core.workspace = true
 anyhow.workspace = true
+argon2 = "0.5"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+futures-util = { version = "0.3", features = ["sink"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+if-addrs = "0.14"
+jpeg-encoder = { version = "0.7", features = ["simd"] }
+openh264 = "0.9"
+qrcode = { version = "0.14", default-features = false }
+rcgen = "0.14"
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11"
 tauri = { version = "2", features = [] }
 tempfile = "3"
+time = "0.3"
 tokio.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-util = "0.7"
+uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

@@ -1,5 +1,83 @@
 @import './controls.css';
 
+#lan-live {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  background: var(--pale);
+  color: var(--accent);
+  border-radius: 20px;
+  font-size: 12px;
+}
+#lan-live:empty {
+  background: var(--green);
+  min-width: 7px;
+  height: 7px;
+}
+.lan-share,
+.lan-access,
+.lan-buttons {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.lan-share {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 10px;
+  background: var(--tint);
+}
+.lan-share > div {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+.lan-url {
+  font-size: 17px;
+  letter-spacing: -0.35px;
+}
+.lan-qr {
+  width: 116px;
+  height: 116px;
+  border-radius: 8px;
+  image-rendering: pixelated;
+}
+.lan-access {
+  background: var(--pale);
+  padding: 12px;
+  border-radius: 12px;
+}
+.lan-secret {
+  font-size: 14px;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.lan-edit,
+.lan-cert {
+  font-size: 13px;
+}
+.lan-edit summary,
+.lan-cert summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+}
+.lan-edit > * + *,
+.lan-cert > * + * {
+  margin-top: 10px;
+}
+.lan-buttons {
+  justify-content: flex-end;
+}
+.lan-cert code {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 :root {
   font-family: 'Segoe UI Variable', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
   font-size: 14px;

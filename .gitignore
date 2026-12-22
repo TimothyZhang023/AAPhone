@@ -20,6 +20,7 @@
 !.env.example
 *.pem
 *.pfx
+*.dpapi
 *.key
 *.db
 *.db-*

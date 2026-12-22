@@ -10,6 +10,23 @@ async function open(page, serials = ['A']) {
       selected: null,
       actions: [],
       streams: 0,
+      receiver: {
+        state: 'live',
+        background: { running: true, battery_exempt: true, restricted: false },
+      },
+      lan: {
+        running: false,
+        enabled: false,
+        networks: [{ ip: '192.168.1.20', prefix: 24 }],
+        url: null,
+        qr: null,
+        fingerprint: 'Test fingerprint',
+        model: 'Phone A',
+        generated: false,
+        sessions: 0,
+        problem: null,
+      },
+      shares: [],
       inbox: [],
       cleared: [],
       error: false,
@@ -53,8 +70,37 @@ async function open(page, serials = ['A']) {
               error: null,
               version: 'test',
               adb: 'adb.exe',
-              receiver: { serial: active, state: active ? 'live' : 'offline' },
+              receiver: {
+                serial: active,
+                ...state.receiver,
+                state: active ? state.receiver.state : 'offline',
+              },
             }
+          case 'lan_status':
+            return state.lan
+          case 'lan_enable':
+            state.shares.push(params)
+            Object.assign(state.lan, {
+              running: true,
+              enabled: true,
+              generated: true,
+              sessions: 1,
+              url: 'https://' + params.ip + ':8843',
+              qr: Array(25 * 25).fill(false),
+            })
+            return state.lan
+          case 'lan_revoke':
+            state.lan.sessions = 0
+            return state.lan
+          case 'lan_disable':
+            Object.assign(state.lan, { running: false, enabled: false, sessions: 0 })
+            return state.lan
+          case 'lan_password':
+            return 'fake-for-ui-only'
+          case 'lan_change_password':
+            state.lan.generated = params.password == null
+            state.lan.sessions = 0
+            return state.lan
           case 'select_device':
             state.selected = params.serial
             return
@@ -127,6 +173,73 @@ async function open(page, serials = ['A']) {
   await expect(page.locator('#connection-label')).not.toHaveText('检查设备中')
 }
 const actions = (page) => page.evaluate(() => window.deviceTest.actions)
+
+test('LAN sharing is opt-in and bound to the chosen device, with hidden credentials and revocation', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 880, height: 600 })
+  await open(page, [])
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  await page.locator('#lan').click()
+  await expect(button('开启局域网访问')).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => window.deviceTest.names.push('A'))
+  await page.locator('#refresh').click()
+  await expect(page.locator('#serial')).toHaveText('A')
+  await page.locator('#lan').click()
+  await button('开启局域网访问').click()
+  await expect(page.locator('.lan-url')).toHaveText('https://192.168.1.20:8843')
+  expect(await page.evaluate(() => window.deviceTest.shares)).toEqual([
+    { serial: 'A', ip: '192.168.1.20' },
+  ])
+  await expect(page.locator('.lan-qr')).toBeVisible()
+  await expect(page.locator('#lan-live')).toHaveText('1')
+  await expect(page.locator('#dialog')).not.toContainText('fake-for-ui-only')
+  await button('查看密码').click()
+  await expect(page.locator('.lan-secret')).toHaveText('fake-for-ui-only')
+  await button('完成').click()
+  await expect(page.locator('#dialog')).not.toContainText('fake-for-ui-only')
+  await page.locator('#lan').click()
+  await button('断开所有浏览器').click()
+  await expect(page.locator('#lan-live')).toHaveText('')
+  await page.getByText('更改访问密码', { exact: true }).click()
+  await page.getByPlaceholder('至少 12 个字符').fill('dummy-password')
+  await button('保存新密码').click()
+  await expect(page.locator('#dialog-error')).toHaveText('请重复输入同一新密码')
+  await page.getByPlaceholder('再次输入新密码').fill('dummy-password')
+  await button('保存新密码').click()
+  await expect(page.locator('#dialog')).toContainText('正在使用自定义密码')
+  await expect(button('查看密码')).toHaveCount(0)
+  await page.getByText('更改访问密码', { exact: true }).click()
+  await button('生成新密码').click()
+  await expect(button('查看密码')).toBeVisible()
+  await button('关闭分享').click()
+  await expect(button('开启局域网访问')).toBeEnabled()
+  await expect(page.locator('#lan-live')).toBeHidden()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(880)
+})
+
+test('background diagnostics and the phone setup shortcut distinguish a frozen app', async ({
+  page,
+}) => {
+  await open(page)
+  await page.locator('#companion').click()
+  const dialog = page.locator('#dialog')
+  await expect(dialog).toContainText('手机常驻服务运行中')
+  await expect(dialog).toContainText('系统电池优化已解除')
+  await page.getByRole('button', { name: '后台运行设置', exact: true }).click()
+  await expect
+    .poll(() => actions(page))
+    .toEqual([{ serial: 'A', action: { op: 'background_settings' } }])
+  await page.evaluate(() => {
+    window.deviceTest.receiver = { state: 'unresponsive', detail: '检查手机端的电池限制' }
+  })
+  await page.locator('#refresh').click()
+  await expect(page.locator('#sync')).toContainText('手机端响应超时')
+  await page.locator('#companion').click()
+  await expect(dialog).toContainText('检查手机端的电池限制')
+  await expect(dialog).not.toContainText('手机常驻服务运行中')
+})
 
 test('a lost stream retries automatically and pause cancels further retries', async ({ page }) => {
   await page.clock.install()

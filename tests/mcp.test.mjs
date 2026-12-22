@@ -75,6 +75,7 @@ test('MCP advertises typed Android tools and a single subscribable resource', as
   }
   assert.equal(byName.android_stop.annotations.destructiveHint, true)
   assert.ok(byName.notifications_recent.inputSchema.properties.before_id)
+  assert.match(JSON.stringify(byName.android_panel.inputSchema), /background_settings/)
   assert.equal(byName.android_swipe.inputSchema.additionalProperties, false)
   const { resources } = await client.request('resources/list')
   assert.deepEqual(
@@ -86,6 +87,37 @@ test('MCP advertises typed Android tools and a single subscribable resource', as
   assert.deepEqual(JSON.parse(page.contents[0].text).items, [])
   await client.request('resources/unsubscribe', { uri })
   await assert.rejects(client.request('resources/read', { uri: 'aaphone://unknown' }))
+})
+
+test('MCP 2026-07-28 acknowledges an inline resource subscription on the listen request', async (t) => {
+  const client = (await setup(t))()
+  const id = 'recent-ack'
+  const ack = new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Missing subscription acknowledgement')), 6000)
+    client.onNotification = (msg) => {
+      if (msg.method !== 'notifications/subscriptions/acknowledged') return
+      clearTimeout(timeout)
+      resolve(msg.params)
+    }
+  })
+  client.send({
+    id,
+    method: 'subscriptions/listen',
+    params: {
+      _meta: {
+        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+        'io.modelcontextprotocol/clientCapabilities': {},
+      },
+      notifications: { resourceSubscriptions: [uri] },
+    },
+  })
+  const params = await ack
+  assert.equal(params._meta['io.modelcontextprotocol/subscriptionId'], id)
+  assert.deepEqual(params.notifications.resourceSubscriptions, [uri])
+  client.send({
+    method: 'notifications/cancelled',
+    params: { requestId: id, reason: 'Checked acknowledgement' },
+  })
 })
 
 test('offline history, bounded waits and invalid parameters do not require a phone', async (t) => {

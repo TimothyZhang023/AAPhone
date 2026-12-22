@@ -52,6 +52,14 @@ for (const pkg of packages) {
     dirname(pkg.manifest_path),
     'https://crates.io/crates/' + pkg.name + '/' + pkg.version,
   )
+  if (pkg.name === 'openh264-sys2') {
+    collect(
+      'OpenH264 (bundled in ' + pkg.name + ' ' + pkg.version + ')',
+      'BSD-2-Clause',
+      join(dirname(pkg.manifest_path), 'upstream'),
+      'https://github.com/cisco/openh264',
+    )
+  }
 }
 write(join(root, 'plugins/aaphone/assets/THIRD-PARTY.txt'))
 if (!rustOnly) {

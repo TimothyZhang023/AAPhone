@@ -1,0 +1,228 @@
+use super::Network;
+use anyhow::{Context, Result, ensure};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
+use rcgen::{CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, KeyPair};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{io::Write, path::Path, sync::Arc};
+use time::{Duration, OffsetDateTime};
+use tokio_rustls::{
+    TlsAcceptor,
+    rustls::{
+        ServerConfig,
+        pki_types::{CertificateDer, PrivatePkcs8KeyDer},
+    },
+};
+use uuid::Uuid;
+
+const FILE: &str = "lan.dpapi";
+
+// This record is encrypted as a unit for the current Windows user before it touches disk.
+// Only generated passwords are recoverable. User-chosen ones are stored as an Argon2id hash.
+#[derive(Default, Serialize, Deserialize, Clone)]
+pub(super) struct Profile {
+    pub enabled: bool,
+    pub network: Option<Network>,
+    pub target: String,
+    pub model: String,
+    pub hash: String,
+    pub generated: Option<String>,
+    pub certificate: Vec<u8>,
+    pub(super) key: Vec<u8>,
+    pub(super) renew_at: i64,
+}
+
+pub(super) fn verify(hash: &str, supplied: &str) -> bool {
+    PasswordHash::new(hash).is_ok_and(|parsed| {
+        Argon2::default()
+            .verify_password(supplied.as_bytes(), &parsed)
+            .is_ok()
+    })
+}
+
+impl Profile {
+    pub fn load(dir: &Path) -> Result<Self> {
+        let path = dir.join(FILE);
+        if !path.try_exists()? {
+            return Ok(Self::default());
+        }
+        let raw = std::fs::read(path)?;
+        ensure!(raw.len() <= 65536, "局域网配置文件异常");
+        let plain = protect(raw, false).context("无法用当前 Windows 帐户解密局域网配置")?;
+        Ok(serde_json::from_slice(&plain)?)
+    }
+
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        let bytes = protect(serde_json::to_vec(self)?, true)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(&bytes)?;
+        file.as_file().sync_all()?;
+        file.persist(dir.join(FILE)).context("无法保存局域网配置")?;
+        Ok(())
+    }
+
+    pub fn password(&mut self, custom: Option<String>) -> Result<()> {
+        let secret = match custom {
+            Some(ref value) => {
+                ensure!(
+                    value.trim() == value
+                        && value.chars().count() >= 12
+                        && value.len() <= 128
+                        && !value.chars().any(char::is_control),
+                    "密码至少 12 个字符，不含首尾空格，最多 128 字节"
+                );
+                value.clone()
+            }
+            None => {
+                // Two independent random fragments avoid the fixed UUID version and variant bits.
+                let a = Uuid::new_v4().simple().to_string();
+                let b = Uuid::new_v4().simple().to_string();
+                format!("{}-{}-{}-{}", &a[..6], &a[6..12], &b[..6], &b[6..12])
+            }
+        };
+        let salt = SaltString::encode_b64(Uuid::new_v4().as_bytes())
+            .map_err(|_| anyhow::anyhow!("生成随机盐失败"))?;
+        self.hash = Argon2::default()
+            .hash_password(secret.as_bytes(), &salt)
+            .map_err(|_| anyhow::anyhow!("无法安全保存密码"))?
+            .to_string();
+        self.generated = custom.is_none().then_some(secret);
+        Ok(())
+    }
+
+    pub fn prepare(&mut self, network: Network) -> Result<()> {
+        if self.hash.is_empty() {
+            self.password(None)?;
+        }
+        let now = OffsetDateTime::now_utc();
+        if self.certificate.is_empty()
+            || self.network != Some(network)
+            || now.unix_timestamp() >= self.renew_at
+        {
+            let mut params = CertificateParams::new(vec![
+                network.ip.to_string(),
+                "localhost".into(),
+                "127.0.0.1".into(),
+            ])?;
+            params.distinguished_name = DistinguishedName::new();
+            params
+                .distinguished_name
+                .push(DnType::CommonName, "AAPhone LAN");
+            params.not_before = now - Duration::hours(1);
+            params.not_after = now + Duration::days(180);
+            params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+            let signing_key = KeyPair::generate()?;
+            let cert = params.self_signed(&signing_key)?;
+            self.key = signing_key.serialize_der();
+            self.certificate = cert.der().to_vec();
+            self.renew_at = (now + Duration::days(165)).unix_timestamp();
+        }
+        self.network = Some(network);
+        Ok(())
+    }
+
+    pub fn fingerprint(&self) -> String {
+        if self.certificate.is_empty() {
+            return String::new();
+        }
+        Sha256::digest(&self.certificate)
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect::<Vec<_>>()
+            .join(":")
+    }
+
+    pub fn tls(&self) -> Result<TlsAcceptor> {
+        let provider = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider();
+        let config = ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(self.certificate.clone())],
+                PrivatePkcs8KeyDer::from(self.key.clone()).into(),
+            )?;
+        Ok(TlsAcceptor::from(Arc::new(config)))
+    }
+}
+
+#[cfg(windows)]
+fn protect(mut data: Vec<u8>, encrypt: bool) -> Result<Vec<u8>> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::Cryptography::{
+            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+        },
+    };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: data.len().try_into()?,
+        pbData: data.as_mut_ptr(),
+    };
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: input borrows the live Vec for the call. DPAPI owns the returned buffer
+    // until LocalFree, which is called exactly once after copying it.
+    unsafe {
+        let flags = CRYPTPROTECT_UI_FORBIDDEN;
+        let ok = if encrypt {
+            CryptProtectData(&input, null(), null(), null(), null(), flags, &mut out)
+        } else {
+            CryptUnprotectData(&input, null_mut(), null(), null(), null(), flags, &mut out)
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        ensure!(!out.pbData.is_null(), "Windows 未返回凭据");
+        let result = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        LocalFree(out.pbData.cast());
+        Ok(result)
+    }
+}
+
+#[cfg(not(windows))]
+fn protect(_: Vec<u8>, _: bool) -> Result<Vec<u8>> {
+    anyhow::bail!("此版本的局域网访问需要 Windows 凭据保护")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_and_custom_passwords_can_be_rotated() -> Result<()> {
+        let mut p = Profile::default();
+        p.password(None)?;
+        let initial = p.generated.clone().unwrap();
+        assert!(verify(&p.hash, &initial));
+        assert!(p.password(Some("short".into())).is_err());
+        p.password(Some("local-test-passphrase".into()))?;
+        assert!(p.generated.is_none());
+        assert!(!verify(&p.hash, &initial));
+        assert!(verify(&p.hash, "local-test-passphrase"));
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn saved_profile_protects_the_key_and_credentials() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut p = Profile::default();
+        p.prepare(Network {
+            ip: "192.168.2.5".parse()?,
+            prefix: 24,
+        })?;
+        p.save(dir.path())?;
+        let file = std::fs::read(dir.path().join(FILE))?;
+        for plain in [
+            p.key.as_slice(),
+            p.generated.as_deref().unwrap().as_bytes(),
+            p.hash.as_bytes(),
+        ] {
+            assert!(!file.windows(plain.len()).any(|w| w == plain));
+        }
+        let restored = Profile::load(dir.path())?;
+        assert_eq!(p.fingerprint(), restored.fingerprint());
+        assert!(restored.tls().is_ok());
+        assert!(p.generated == restored.generated);
+        Ok(())
+    }
+}

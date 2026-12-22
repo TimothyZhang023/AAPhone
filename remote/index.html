@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0d1315" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>AAPhone · 远程控制</title>
+    <link rel="icon" href="/icon.png" />
+    <link rel="apple-touch-icon" href="/icon.png" />
+    <link rel="manifest" href="/app.webmanifest" />
+    <link rel="stylesheet" href="/remote.css" />
+    <script type="module" src="/remote.mjs"></script>
+  </head>
+  <body>
+    <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="lock" viewBox="0 0 24 24">
+        <rect x="5" y="10" width="14" height="11" rx="3" />
+        <path d="M8 10V7a4 4 0 0 1 8 0v3M12 15v2" />
+      </symbol>
+      <symbol id="expand" viewBox="0 0 24 24">
+        <path d="M9 4H4v5M15 4h5v5M20 15v5h-5M9 20H4v-5" />
+      </symbol>
+      <symbol id="shrink" viewBox="0 0 24 24">
+        <path d="M4 9h5V4M20 9h-5V4M9 20v-5H4M15 20v-5h5" />
+      </symbol>
+      <symbol id="keyboard" viewBox="0 0 24 24">
+        <rect x="2" y="5" width="20" height="14" rx="3" />
+        <path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8" />
+      </symbol>
+      <symbol id="power" viewBox="0 0 24 24"><path d="M12 2v10M6.5 5.6a9 9 0 1 0 11 0" /></symbol>
+      <symbol id="menu" viewBox="0 0 24 24">
+        <path stroke-width="3.5" d="M5 12h.01M12 12h.01M19 12h.01" />
+      </symbol>
+      <symbol id="back" viewBox="0 0 24 24">
+        <path d="M16 5.8a1 1 0 0 0-1.5-.9l-10 6.25a1 1 0 0 0 0 1.7l10 6.25a1 1 0 0 0 1.5-.9z" />
+      </symbol>
+      <symbol id="home" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5" /></symbol>
+      <symbol id="apps" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3" /></symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7" /></symbol>
+      <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></symbol>
+    </svg>
+    <main id="login" hidden>
+      <form id="login-form">
+        <div class="brand"><img src="/icon.png" width="38" height="38" alt="" />AAPhone</div>
+        <h1>连接手机</h1>
+        <p>电脑端「局域网访问」可查看密码。</p>
+        <label for="password">访问密码</label>
+        <div class="pass">
+          <svg><use href="#lock" /></svg
+          ><input
+            id="password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            autocapitalize="none"
+            required
+            maxlength="128"
+            placeholder="输入访问密码"
+          /><button type="button" id="show-password">显示</button>
+        </div>
+        <p role="alert" id="error" hidden></p>
+        <button id="connect" class="primary" type="submit">
+          连接 <svg><use href="#arrow" /></svg>
+        </button>
+      </form>
+    </main>
+    <section id="remote" hidden>
+      <header>
+        <div class="brand">
+          <img src="/icon.png" width="26" height="26" alt="AAPhone" />
+          <strong id="device">Android</strong>
+        </div>
+        <span class="status" id="state" role="status">连接中</span>
+        <div class="actions">
+          <button title="输入文字" aria-label="输入文字" id="type">
+            <svg><use href="#keyboard" /></svg>
+          </button>
+          <button title="全屏" aria-label="全屏" id="fullscreen">
+            <svg><use href="#expand" /></svg>
+          </button>
+          <button title="更多" aria-label="更多" id="more">
+            <svg><use href="#menu" /></svg>
+          </button>
+        </div>
+      </header>
+      <div id="view">
+        <canvas id="display" tabindex="0" aria-label="手机画面" hidden></canvas>
+        <div id="waiting" role="status">
+          <div class="loader"></div>
+          <span id="hint">正在连接手机…</span>
+        </div>
+      </div>
+      <nav aria-label="手机导航">
+        <button data-key="back" aria-label="返回" title="返回">
+          <svg><use href="#back" /></svg>
+        </button>
+        <button data-key="home" aria-label="主屏幕" title="主屏幕">
+          <svg><use href="#home" /></svg>
+        </button>
+        <button data-key="recents" aria-label="最近任务" title="最近任务">
+          <svg><use href="#apps" /></svg>
+        </button>
+      </nav>
+      <button id="leave" title="退出全屏" aria-label="退出全屏">
+        <svg><use href="#shrink" /></svg>
+      </button>
+    </section>
+    <dialog id="tools">
+      <div class="title">
+        <h2>手机控制</h2>
+        <button aria-label="关闭" data-close>
+          <svg><use href="#close" /></svg>
+        </button>
+      </div>
+      <div class="grid">
+        <button data-key="wake">唤醒屏幕</button><button data-key="sleep">关闭屏幕</button>
+        <button data-key="volume_down">音量 −</button><button data-key="volume_up">音量 ＋</button>
+        <button data-op="notifications">通知栏</button><button data-op="companion">打开 AAPhone</button>
+      </div>
+      <button id="retry">重新连接投屏</button>
+      <button id="compat">使用截图模式</button>
+      <p class="small">
+        iPhone 可在 Safari 分享菜单中选择「添加到主屏幕」，从主屏幕打开以隐藏浏览器工具栏。
+      </p>
+      <button id="logout">退出登录</button>
+    </dialog>
+    <dialog id="composer">
+      <div class="title">
+        <h2>输入到手机</h2>
+        <button aria-label="关闭" data-close>
+          <svg><use href="#close" /></svg>
+        </button>
+      </div>
+      <p>先在手机画面中点选输入框。中文和多行文字会使用粘贴，替换手机剪贴板。</p>
+      <textarea
+        rows="3"
+        id="text"
+        placeholder="输入文字"
+        maxlength="2000"
+        spellcheck="false"
+        autocomplete="off"
+      ></textarea>
+      <div class="grid">
+        <button data-key="delete">退格</button><button data-key="enter">回车</button>
+      </div>
+      <button id="write" class="primary">输入</button>
+    </dialog>
+    <div role="alert" id="toast" hidden></div>
+  </body>
+</html>

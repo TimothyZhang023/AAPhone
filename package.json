@@ -1,6 +1,6 @@
 {
   "name": "aaphone",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +10,7 @@
     "tauri": "tauri",
     "test": "node --test tests/*.test.mjs",
     "test:ui": "playwright test",
-    "lint": "eslint src plugins scripts tests *.mjs && tsc --noEmit",
+    "lint": "eslint src remote plugins scripts tests *.mjs && tsc --noEmit",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check:phone": "node scripts/check-phone.mjs",

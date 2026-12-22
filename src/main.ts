@@ -2,10 +2,12 @@ import './style.css'
 import { initIcons } from './ui'
 import { Devices } from './device'
 import { Inbox } from './inbox'
+import { initLan } from './lan'
 
 initIcons()
 const devices = new Devices()
 const inbox = new Inbox(devices)
+initLan(devices)
 devices.onChange = () => void inbox.update()
 
 async function tick() {

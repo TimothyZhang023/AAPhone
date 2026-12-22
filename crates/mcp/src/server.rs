@@ -281,7 +281,7 @@ impl PhoneServer {
     }
 
     #[tool(
-        description = "Open Android settings, notification shade, AAPhone companion or notification access settings. Collapse closes the shade.",
+        description = "Open Android settings, notification shade, AAPhone companion, background_settings guide or notification access. Collapse closes the shade.",
         annotations(destructive_hint = false)
     )]
     async fn android_panel(&self, Parameters(p): Parameters<Panel>) -> CallToolResult {
@@ -292,6 +292,7 @@ impl PhoneServer {
                 PanelName::Notifications => Action::Notifications,
                 PanelName::Collapse => Action::Collapse,
                 PanelName::Companion => Action::Companion,
+                PanelName::BackgroundSettings => Action::BackgroundSettings,
                 PanelName::AccessSettings => Action::AccessSettings,
             },
         )
@@ -299,7 +300,7 @@ impl PhoneServer {
     }
 
     #[tool(
-        description = "Read the notification receiver state and local cursor without reading any notification content.",
+        description = "Read notification receiver state and local cursor without reading content. While live, receiver.background reports foreground relay, battery exemption and Android restrictions on supported phones.",
         annotations(read_only_hint = true)
     )]
     async fn notifications_status(&self) -> CallToolResult {

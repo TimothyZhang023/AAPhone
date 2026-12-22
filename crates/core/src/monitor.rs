@@ -1,7 +1,7 @@
 use crate::{
     Host,
     adb::{Device, resolve},
-    store::{Incoming, Store},
+    store::{Background, Incoming, Store},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -27,7 +27,7 @@ impl Host {
         tokio::spawn(async move {
             loop {
                 if let Err(error) = host.monitor().await {
-                    let _ = host.db.mark(None, "error", Some(error.to_string()));
+                    let _ = host.db.mark(None, "error", Some(error.to_string()), None);
                 }
                 sleep(Duration::from_millis(1500)).await;
             }
@@ -77,13 +77,17 @@ impl Host {
                         Err(e) => e,
                     };
                     let (state, detail) = self.diagnose(&serial, fallback).await;
-                    self.db.mark(Some(&serial), state, detail)?;
+                    self.db.mark(Some(&serial), state, detail, None)?;
                     sleep(Duration::from_millis(3200)).await;
                 }
                 Err(e) => {
                     let state = disconnected_state(&devices);
-                    self.db
-                        .mark(settings.selected.as_deref(), state, Some(e.to_string()))?;
+                    self.db.mark(
+                        settings.selected.as_deref(),
+                        state,
+                        Some(e.to_string()),
+                        None,
+                    )?;
                     sleep(Duration::from_millis(1800)).await;
                 }
             }
@@ -100,15 +104,25 @@ impl Host {
         match status.as_deref() {
             Ok("missing") => ("missing", Some("请安装手机端 AAPhone".into())),
             Ok("permission") => ("permission", Some("在手机端开启通知访问权限".into())),
-            Ok("granted") => ("paused", Some(format!("请检查手机端同步开关。{error}"))),
+            Ok("granted") if error.is::<tokio::time::error::Elapsed>() => (
+                "unresponsive",
+                Some(
+                    "手机端响应超时。请打开「后台运行设置」，检查常驻服务、电池优化和自启动。"
+                        .into(),
+                ),
+            ),
+            Ok("granted") => (
+                "paused",
+                Some("请检查手机端同步开关和后台运行设置。系统可能正在恢复通知服务。".into()),
+            ),
             _ => ("offline", Some("ADB 已断开，等待重连".into())),
         }
     }
 
     async fn receive(&self, serial: &str) -> Result<()> {
         let socket = crate::transport::open(serial, SOCKET).await?;
-        let mut stream = handshake(socket).await?;
-        self.db.mark(Some(serial), "live", None)?;
+        let (mut stream, mut status) = handshake(socket).await?;
+        self.db.mark(Some(serial), "live", None, status)?;
         let mut heartbeat = Instant::now();
         let mut last_prune = Instant::now();
         loop {
@@ -117,14 +131,18 @@ impl Host {
             if settings.selected.as_deref().is_some_and(|s| s != serial) {
                 return Ok(());
             }
-            if heartbeat.elapsed() >= Duration::from_secs(5) {
+            let previous = status;
+            if json["kind"] == "ping" {
+                status = background(&json);
+            }
+            if heartbeat.elapsed() >= Duration::from_secs(5) || previous != status {
                 if settings.selected.is_none() {
                     let devices = self.adb.devices().await?;
                     if resolve(&devices, None).as_deref().ok() != Some(serial) {
                         return Ok(());
                     }
                 }
-                self.db.mark(Some(serial), "live", None)?;
+                self.db.mark(Some(serial), "live", None, status)?;
                 heartbeat = Instant::now();
             }
             if last_prune.elapsed().as_secs() > 1800 {
@@ -141,7 +159,11 @@ impl Host {
     }
 }
 
-async fn handshake(stream: TcpStream) -> Result<BufReader<TcpStream>> {
+fn background(frame: &Value) -> Option<Background> {
+    serde_json::from_value(frame.get("background")?.clone()).ok()
+}
+
+async fn handshake(stream: TcpStream) -> Result<(BufReader<TcpStream>, Option<Background>)> {
     let mut stream = BufReader::new(stream);
     let hello = read_json(&mut stream, 4).await?;
     ensure!(
@@ -149,7 +171,7 @@ async fn handshake(stream: TcpStream) -> Result<BufReader<TcpStream>> {
         "手机端协议版本不兼容"
     );
     stream.get_mut().write_all(b"READY 1\n").await?;
-    Ok(stream)
+    Ok((stream, background(&hello)))
 }
 
 fn handle_message(store: &Store, serial: &str, msg: Value) -> Result<String> {
@@ -193,6 +215,24 @@ mod tests {
     use super::*;
     use crate::store::Query;
     use serde_json::json;
+
+    #[test]
+    fn report_background_only_while_connected() -> Result<()> {
+        assert_eq!(background(&json!({"kind":"ping"})), None);
+        assert_eq!(background(&json!({"background":{"running":"yes"}})), None);
+        let info = background(
+            &json!({"background":{"running":true,"battery_exempt":true,"restricted":false}}),
+        )
+        .unwrap();
+        assert!(info.running && info.battery_exempt && !info.restricted);
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(dir.path())?;
+        db.mark(Some("A"), "live", None, Some(info))?;
+        assert_eq!(db.link()?.background, Some(info));
+        db.mark(Some("A"), "unresponsive", None, None)?;
+        assert!(db.link()?.background.is_none());
+        Ok(())
+    }
 
     #[test]
     fn ack_after_commit_and_no_ack_on_invalid_row() -> Result<()> {

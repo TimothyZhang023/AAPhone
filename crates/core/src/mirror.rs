@@ -88,7 +88,13 @@ struct Session {
 }
 
 impl Session {
-    async fn open(adb: &Adb, serial: &str, video: bool, max_size: u16) -> Result<Self> {
+    async fn open(
+        adb: &Adb,
+        serial: &str,
+        video: bool,
+        max_size: u16,
+        compatible: bool,
+    ) -> Result<Self> {
         ensure!(
             matches!(max_size, 720 | 1080 | 1600 | 1920),
             "不支持的预览尺寸"
@@ -105,8 +111,14 @@ impl Session {
         adb.push_server(serial, jar.path(), &remote).await?;
         drop(jar);
         // All shell arguments here are generated constants, including the unique hex filename.
+        // The software path needs baseline AVC without reordered B frames.
+        let (fps, codec_options) = if compatible {
+            (12, " video_codec_options=profile=1,max-bframes=0")
+        } else {
+            (30, "")
+        };
         let shell = format!(
-            "trap 'rm -f {remote}' EXIT; CLASSPATH={remote} app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid} log_level=warn tunnel_forward=true audio=false video={video} video_codec=h264 max_size={max_size} max_fps=30 video_bit_rate=6000000 control=true send_device_meta=false power_on=false clipboard_autosync=false cleanup=false"
+            "trap 'rm -f {remote}' EXIT; CLASSPATH={remote} app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid} log_level=warn tunnel_forward=true audio=false video={video} video_codec=h264 max_size={max_size} max_fps={fps} video_bit_rate=6000000 control=true send_device_meta=false power_on=false clipboard_autosync=false cleanup=false{codec_options}"
         );
         let mut process = adb.launch(serial, &["shell", &shell])?;
         let result = timeout(Duration::from_secs(12), async {
@@ -156,7 +168,21 @@ impl Session {
 
 impl Video {
     pub async fn open(adb: &Adb, serial: &str, max_size: u16) -> Result<(Self, Control)> {
-        let session = Session::open(adb, serial, true, max_size).await?;
+        Self::open_stream(adb, serial, max_size, false).await
+    }
+
+    /// Bound bandwidth and encoding work when the desktop must supply JPEG frames.
+    pub async fn compatible(adb: &Adb, serial: &str) -> Result<(Self, Control)> {
+        Self::open_stream(adb, serial, 1080, true).await
+    }
+
+    async fn open_stream(
+        adb: &Adb,
+        serial: &str,
+        max_size: u16,
+        compatible: bool,
+    ) -> Result<(Self, Control)> {
+        let session = Session::open(adb, serial, true, max_size, compatible).await?;
         Ok((
             Self {
                 socket: session.video.context("scrcpy 未返回画面")?,
@@ -248,7 +274,7 @@ impl Control {
 
 /// The single-shot MCP path also works while the desktop is closed.
 pub async fn paste(adb: &Adb, serial: &str, value: &str) -> Result<()> {
-    let mut session = Session::open(adb, serial, false, 720).await?;
+    let mut session = Session::open(adb, serial, false, 720, false).await?;
     session.control.paste(value).await
 }
 

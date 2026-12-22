@@ -1,0 +1,10 @@
+{
+  "name": "AAPhone 远程控制",
+  "short_name": "AAPhone",
+  "start_url": "/",
+  "display": "standalone",
+  "scope": "/",
+  "theme_color": "#0d1315",
+  "background_color": "#0d1315",
+  "icons": [{ "src": "/icon.png", "sizes": "any", "type": "image/png" }]
+}

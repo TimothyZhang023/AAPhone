@@ -1,0 +1,210 @@
+// Explicit acceptance test. The Rust test starts a real HTTPS server with a disposable password.
+import { strict as assert } from 'node:assert'
+import { X509Certificate } from 'node:crypto'
+import { request } from 'node:https'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
+import { chromium, webkit } from '@playwright/test'
+import { LocalClient } from '../plugins/aaphone/skills/android-phone/scripts/phone.mjs'
+
+let input = ''
+process.stdin.setEncoding('utf8')
+for await (const part of process.stdin) input += part
+const { url, password, certificate } = JSON.parse(input)
+const base = new URL(url)
+assert.equal(base.protocol, 'https:')
+assert.equal(base.hostname, process.env.AAPHONE_LAN_IP)
+assert.equal(base.port, '8843')
+const ca = new X509Certificate(Buffer.from(certificate)).toString()
+const serial = process.env.AAPHONE_PHONE_SERIAL
+const binary =
+  process.env.AAPHONE_MCP_BIN ||
+  fileURLToPath(new URL('../target/debug/aaphone-mcp.exe', import.meta.url))
+const client = new LocalClient(binary)
+const pkg = 'dev.aaphone.bridge'
+const call = async (name, data = {}) => (await client.call(name, { serial, ...data })).structuredContent
+async function probe(path, method = 'GET', data, origin = url) {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      new URL(path, base),
+      {
+        ca,
+        method,
+        timeout: 6000,
+        headers: { 'X-AAPhone': '1', Origin: origin, 'Content-Type': 'application/json' },
+      },
+      (res) => {
+        res.resume()
+        res.on('end', () => resolve(res.statusCode))
+      },
+    )
+    req.on('error', reject)
+    req.on('timeout', () => req.destroy(Error('LAN request timed out')))
+    req.end(data ? JSON.stringify(data) : undefined)
+  })
+}
+async function guard() {
+  const state = await call('android_info')
+  assert(state.foreground === pkg, 'The phone must be on AAPhone')
+  return state
+}
+async function target(label) {
+  const info = await guard()
+  const list = (await call('android_ui', { contains: label })).nodes.filter(
+    (n) => n.text === label && n.package === pkg && n.enabled,
+  )
+  assert(list.length === 1, 'Control missing in AAPhone: ' + label)
+  const [x, y] = list[0].center
+  return { x: x / info.width, y: y / info.height, ratio: info.width / info.height }
+}
+async function press(page, label, mobile) {
+  const { x, y, ratio } = await target(label)
+  await page.locator('#display').waitFor({ timeout: 14000 })
+  const rect = await page.locator('#display').boundingBox()
+  assert(rect && Math.abs(rect.width / rect.height - ratio) < 0.04, 'Remote screen ratio differs')
+  await guard()
+  if (mobile) await page.touchscreen.tap(rect.x + rect.width * x, rect.y + rect.height * y)
+  else await page.mouse.click(rect.x + rect.width * x, rect.y + rect.height * y)
+  await delay(1000)
+}
+async function browserTest(engine, mobile) {
+  const browser = await engine.launch(mobile ? {} : { channel: process.env.AAPHONE_BROWSER || 'msedge' })
+  try {
+    const page = await browser.newPage({
+      ignoreHTTPSErrors: true,
+      viewport: mobile ? { width: 390, height: 844 } : { width: 1320, height: 850 },
+      isMobile: mobile,
+      hasTouch: mobile,
+      locale: 'zh-CN',
+    })
+    const issues = []
+    let streams = 0,
+      liveFrames = 0
+    page.on('websocket', (socket) => {
+      if (new URL(socket.url()).pathname !== '/api/stream') return
+      ++streams
+      socket.on('framereceived', () => ++liveFrames)
+    })
+    if (process.env.AAPHONE_WEB_DIAGNOSTICS) {
+      const t = Date.now()
+      const log = (...args) => console.log(Date.now() - t, ...args)
+      page.on('websocket', (socket) => {
+        log('websocket', new URL(socket.url()).search)
+        let frames = 0
+        socket.on('framereceived', (msg) => {
+          if (++frames === 1 || frames % 25 === 0) log('frames', frames, msg.payload.length)
+        })
+        socket.on('close', () => log('socket closed', frames))
+      })
+      page.on('response', (resp) => {
+        if (resp.url().startsWith('https:')) log(resp.status(), new URL(resp.url()).pathname)
+      })
+      page.on('pageerror', (e) => log('web error', e.name))
+    }
+    page.on('pageerror', (err) => issues.push(err.name))
+    page.setDefaultTimeout(18000)
+    await page.goto(url)
+    await page.locator('#password').waitFor()
+    assert.equal(await page.locator('#remote').isVisible(), false)
+    await page.fill('#password', 'wrong-local-test')
+    await page.click('#connect')
+    await page.locator('#error').waitFor()
+    assert((await page.locator('#error').textContent()).includes('密码不正确'))
+    await page.fill('#password', password)
+    await page.click('#connect')
+    await page.locator('#display').waitFor()
+    const mode = await page.locator('#state').getAttribute('data-mode')
+    console.log(
+      engine.name(),
+      'video mode:',
+      mode,
+      'WebCodecs:',
+      await page.evaluate(() => typeof VideoDecoder !== 'undefined'),
+    )
+    if (!mobile) assert.equal(mode, 'live')
+    else assert(['live', 'jpeg'].includes(mode), 'WebKit has no live stream')
+    const visible = await page.locator('#display').evaluate((c) => {
+      const { data } = c
+        .getContext('2d')
+        .getImageData(Math.floor(c.width / 2), Math.floor(c.height / 2), 8, 8)
+      return data.some((v, i) => i % 4 !== 3 && v > 32)
+    })
+    assert(visible, 'Decoded frame is blank')
+    const auth = await page.context().cookies(url)
+    assert(
+      auth.some((c) => c.name === '__Host-aaphone' && c.secure && c.httpOnly && c.sameSite === 'Strict'),
+    )
+    await page.click('#fullscreen')
+    await page.locator('#leave').waitFor()
+    await delay(550)
+    await press(page, '后台运行设置', mobile)
+    await target('返回主页')
+    await page.click('#leave')
+    await page.locator('#fullscreen').waitFor()
+    if (mobile) await page.setViewportSize({ width: 844, height: 390 })
+    await delay(600)
+    await press(page, '返回主页', mobile)
+    await target('发送测试通知')
+    assert.equal(streams, 1, 'Live stream restarted during interaction')
+    assert(liveFrames >= 4, 'Too few frames for the two screen changes')
+    assert.equal(await page.locator('#state').getAttribute('data-mode'), mode)
+    await page.click('#more')
+    await page.click('#compat')
+    await page.locator('#state[data-mode="still"]').waitFor({ state: 'attached' })
+    const cursor = (await client.call('notifications_status')).structuredContent.next_cursor
+    await press(page, '发送测试通知', mobile)
+    const result = await call('notifications_wait', {
+      after_id: cursor,
+      package: pkg,
+      keyword: 'AAPhone 连接测试',
+      timeout_ms: 14000,
+    })
+    assert(
+      !result.timed_out && result.items.length === 1 && result.items[0].title === 'AAPhone 连接测试',
+    )
+    await page.click('#more')
+    await page.click('#logout')
+    await page.locator('#password').waitFor()
+    assert(!(await page.context().cookies(url)).some((c) => c.name === '__Host-aaphone'))
+    assert(!issues.length, 'Unexpected script errors: ' + issues.join(','))
+    console.log(
+      engine.name(),
+      mobile ? 'touch + landscape' : 'mouse',
+      'login, live pixels, focus, two phone controls, fallback notification ACK, logout PASS',
+    )
+  } finally {
+    await browser.close()
+  }
+}
+try {
+  await client.initialize()
+  const state = (await client.call('android_devices')).structuredContent
+  assert(
+    serial &&
+      serial === state.active &&
+      state.receiver.state === 'live' &&
+      state.receiver.serial === serial,
+    'Select an online test phone',
+  )
+  assert.equal(await probe('/'), 200)
+  assert.equal(await probe('/api/status'), 401)
+  assert.equal(await probe('/api/frame'), 401)
+  assert.equal(await probe('/api/input', 'POST', { op: 'companion' }), 401)
+  assert.equal(
+    await probe('/api/login', 'POST', { password: 'wrong-local-test' }, 'https://other.invalid'),
+    403,
+  )
+  console.log('TLS host certificate, anonymous frames/input, cross-origin refusal PASS')
+  for (const [engine, mobile] of [
+    [chromium, false],
+    [webkit, true],
+  ]) {
+    if (process.env.AAPHONE_WEB_ENGINE && process.env.AAPHONE_WEB_ENGINE !== engine.name()) continue
+    await call('android_panel', { panel: 'companion' })
+    await delay(850)
+    await target('发送测试通知')
+    await browserTest(engine, mobile)
+  }
+} finally {
+  client.close()
+}

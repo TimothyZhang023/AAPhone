@@ -125,6 +125,7 @@ pub enum Action {
     Notifications,
     Collapse,
     Companion,
+    BackgroundSettings,
     AccessSettings,
 }
 
@@ -559,7 +560,28 @@ impl Adb {
             Companion => {
                 self.shell(
                     serial,
-                    &["am", "start", "-n", "dev.aaphone.bridge/.MainActivity"],
+                    &[
+                        "am",
+                        "start",
+                        "--activity-clear-top",
+                        "-n",
+                        "dev.aaphone.bridge/.MainActivity",
+                    ],
+                )
+                .await?
+            }
+            BackgroundSettings => {
+                self.shell(
+                    serial,
+                    &[
+                        "am",
+                        "start",
+                        "--activity-clear-top",
+                        "-a",
+                        "dev.aaphone.bridge.BACKGROUND_SETTINGS",
+                        "-n",
+                        "dev.aaphone.bridge/.MainActivity",
+                    ],
                 )
                 .await?
             }

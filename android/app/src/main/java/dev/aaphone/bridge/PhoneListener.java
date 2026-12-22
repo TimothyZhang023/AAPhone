@@ -91,6 +91,7 @@ public final class PhoneListener extends NotificationListenerService {
   private synchronized void stopBridge() {
     generation++;
     connected = false;
+    SyncService.connectionChanged();
     LocalSocket active = client;
     LocalServerSocket listening = server;
     if (active != null) {
@@ -143,6 +144,7 @@ public final class PhoneListener extends NotificationListenerService {
               if (id == generation) {
                 client = null;
                 connected = false;
+                SyncService.connectionChanged();
               }
             }
           }
@@ -160,28 +162,38 @@ public final class PhoneListener extends NotificationListenerService {
     }
   }
 
+  private String statusFrame(String kind) throws Exception {
+    JSONObject background =
+        new JSONObject()
+            .put("running", SyncService.running())
+            .put("battery_exempt", BackgroundActivity.exempt(this))
+            .put("restricted", BackgroundActivity.restricted(this));
+    return new JSONObject().put("kind", kind).put("v", 1).put("background", background).toString();
+  }
+
   private void serve(LocalSocket peer, int id) throws Exception {
     peer.setSoTimeout(10000);
     InputStream input = peer.getInputStream();
     OutputStream output = peer.getOutputStream();
-    send(output, "{\"kind\":\"hello\",\"v\":1}");
+    send(output, statusFrame("hello"));
     if (!"READY 1".equals(readLine(input))) return;
     synchronized (this) {
       if (id != generation) return;
       connected = true;
+      SyncService.connectionChanged();
     }
     while (id == generation) {
       String next = outbox.peek();
       if (id != generation) return;
       if (next == null) {
-        send(output, "{\"kind\":\"ping\"}");
+        send(output, statusFrame("ping"));
         if (!"PONG".equals(readLine(input))) return;
       } else {
         String key = new JSONObject(next).getString("id");
         send(output, next);
         if (!("ACK " + key).equals(readLine(input))) return;
         outbox.ack(key);
-        prefs.edit().putLong("delivered", System.currentTimeMillis()).apply();
+        TestNotification.delivered(prefs, key);
       }
     }
   }
@@ -206,7 +218,12 @@ public final class PhoneListener extends NotificationListenerService {
   public void onNotificationPosted(StatusBarNotification sbn) {
     if (sbn == null || current != this || !bound || !prefs.getBoolean("share", true)) return;
     Notification notification = sbn.getNotification();
-    if (sbn.isOngoing() || (notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
+    if (sbn.isOngoing()
+        || (notification.flags
+                & (Notification.FLAG_GROUP_SUMMARY | Notification.FLAG_FOREGROUND_SERVICE))
+            != 0
+        || (getPackageName().equals(sbn.getPackageName())
+            && SyncService.CHANNEL.equals(notification.getChannelId()))) return;
     int id = generation;
     Outbox.execute(() -> collect(sbn, id));
   }
@@ -246,7 +263,10 @@ public final class PhoneListener extends NotificationListenerService {
               .put("redacted", preview.redacted)
               .toString();
       synchronized (this) {
-        if (id == generation && bound && prefs.getBoolean("share", true)) outbox.push(key, payload);
+        if (id == generation && bound && prefs.getBoolean("share", true)) {
+          TestNotification.track(prefs, sbn, getPackageName(), key);
+          outbox.push(key, payload);
+        }
       }
     } catch (Exception e) {
       Log.w("AAPhone", "Notification skipped: " + e.getClass().getSimpleName());
