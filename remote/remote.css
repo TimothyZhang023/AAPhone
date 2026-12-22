@@ -450,12 +450,17 @@ nav svg {
   appearance: none;
   text-align: center;
   text-align-last: center;
-  padding: 0;
+  padding: 0 0 8px;
   width: 100%;
   height: 44px;
   font-size: 13px;
   border-color: #ffffff26;
-  background: #0e1a25a8;
+  background:
+    linear-gradient(45deg, transparent 50%, currentColor 50%) calc(50% - 2px) bottom 7px / 4px 4px
+      no-repeat,
+    linear-gradient(-45deg, transparent 50%, currentColor 50%) calc(50% + 2px) bottom 7px / 4px 4px
+      no-repeat,
+    #0e1a25a8;
 }
 .aside.compact .actions {
   align-items: center;
@@ -488,6 +493,21 @@ dialog::backdrop {
 .title {
   justify-content: space-between;
   margin-bottom: 8px;
+}
+#tools {
+  scroll-padding-top: 72px;
+}
+#tools .title {
+  position: sticky;
+  top: -20px;
+  z-index: 1;
+  margin: -12px 0 0;
+  padding: 12px 0 8px;
+  background: var(--surface);
+}
+#tools [data-close] {
+  font-weight: 600;
+  color: var(--green);
 }
 h2 {
   margin: 0;
@@ -650,6 +670,12 @@ dialog > button {
   color: inherit;
   font: inherit;
   font-size: 16px;
+  cursor: pointer;
+}
+.preferences select:disabled,
+#quality:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 .preferences label,
 .force label {
@@ -684,6 +710,9 @@ dialog > button {
   margin: 12px 0 0;
   font-variant-numeric: tabular-nums;
   color: var(--green);
+}
+#stream-details.pending {
+  color: var(--muted);
 }
 #mode-info {
   margin: 10px 0 14px;

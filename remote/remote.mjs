@@ -6,6 +6,13 @@ const $ = (id) => document.getElementById(id)
 const canvas = $('display')
 const native = $('native-video')
 const rate = frameRate($('fps'))
+const details = $('stream-details')
+const quality = $('quality')
+const resolution = $('resolution')
+// The toolbar and settings dialog share the same long-edge limits.
+for (const { value, text } of quality.options) {
+  resolution.add(new Option(value === '0' ? text : '最长边 ' + value + ' px', value))
+}
 let resizing = false
 const ctx = canvas.getContext('2d', { alpha: false })
 const login = $('login'),
@@ -124,20 +131,21 @@ function present(w, h, mode, player = false) {
     canvas.width = w
     canvas.height = h
     $('dimensions').textContent = w + ' × ' + h
-    const details = $('stream-details')
+    details.classList.remove('pending')
     if (mode === 'live') {
       details.textContent = streamSummary(
         codec(),
         w,
         h,
-        Number($('quality').value),
+        Number(quality.value),
         Number(fpsLimit.value),
         Number(bitrate.value),
       )
-      details.hidden = false
       $('state').title = details.textContent + ' · ' + (player ? '原生播放器' : 'WebCodecs')
+    } else {
+      details.textContent = (mode === 'jpeg' ? 'JPEG' : '截图') + ' · ' + $('dimensions').textContent
     }
-    $('quality').title = '投屏分辨率 · ' + w + ' × ' + h
+    quality.title = '投屏分辨率 · ' + w + ' × ' + h
     fit()
   }
   if (canvas.hidden) {
@@ -160,8 +168,9 @@ function closeDecoder() {
 function reset(message) {
   input.reset()
   $('dimensions').textContent = ''
-  $('stream-details').hidden = true
-  $('quality').title = '投屏分辨率'
+  details.textContent = message
+  details.classList.add('pending')
+  quality.title = '投屏分辨率'
   generation++
   clearTimeout(streamTimer)
   clearInterval(heartbeat)
@@ -305,17 +314,17 @@ const codecName = () => (codec() === 'h265' ? 'H.265' : 'H.264')
 // Start every visit in direct mode, even if the browser restored form fields.
 mode.value = 'direct'
 function describeMode() {
-  $('quality').disabled = fpsLimit.disabled = mode.value === 'still'
+  resolution.value = quality.value
+  resolution.disabled = quality.disabled = fpsLimit.disabled = mode.value === 'still'
   bitrate.disabled = mode.value === 'jpeg' || mode.value === 'still'
   bitrate.hidden = bitrate.disabled
   $('tools').querySelector('label[for="bitrate"]').hidden = bitrate.disabled
-  bitrateMenu(bitrate, Number($('quality').value), Number(fpsLimit.value), Number(bitrate.value))
+  bitrateMenu(bitrate, Number(quality.value), Number(fpsLimit.value), Number(bitrate.value))
   $('mode-info').textContent = {
-    direct:
-      '原画保留手机分辨率。自动码率跟随分辨率和帧率，手动选择后会固定目标。静止时实际帧率和带宽会降低。',
-    h265: '手机硬件可能对齐画面尺寸。手动码率独立于分辨率和帧率。无法播放时可切回 H.264。',
-    jpeg: '电脑逐帧转为 JPEG，最多 20 FPS。仅本次开启，会增加 CPU 和带宽占用。',
-    still: '定时获取手机截图。仅本次开启，适合网络受限时使用。',
+    direct: '选择后立即生效。自动码率随分辨率和帧率调整，手动选择后保持固定。',
+    h265: '选择后立即生效。手动码率保持固定。手机编码器可能会略微缩小画面尺寸。',
+    jpeg: '可调整分辨率。电脑逐帧转为 JPEG，不使用视频码率，最多 20 FPS。',
+    still: '定时获取原始尺寸的手机截图。切换到直传模式可调整分辨率、码率和帧率。',
   }[mode.value]
 }
 describeMode()
@@ -474,7 +483,7 @@ function live(id, jpeg, player) {
     )
   }
   try {
-    const params = new URLSearchParams({ size: $('quality').value, fps: fpsLimit.value })
+    const params = new URLSearchParams({ size: quality.value, fps: fpsLimit.value })
     if (jpeg) params.set('jpeg', '1')
     if (hevc) params.set('codec', format)
     if (!jpeg && bitrate.value !== '0') params.set('mbps', bitrate.value)
@@ -533,14 +542,18 @@ const input = bindPhoneInput(canvas, {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && focus && !tools.open && !composer.open) exitFocus()
 })
-$('quality').onchange = () => {
+function applyStreamSettings() {
   describeMode()
   void start()
 }
+resolution.onchange = () => {
+  quality.value = resolution.value
+  applyStreamSettings()
+}
+for (const select of [quality, mode, bitrate, fpsLimit]) select.onchange = applyStreamSettings
 $('use-avc').onclick = () => {
   mode.value = 'direct'
-  describeMode()
-  void start()
+  applyStreamSettings()
 }
 for (const b of document.querySelectorAll('[data-key],[data-op]')) {
   b.onclick = () => {
@@ -564,16 +577,10 @@ $('more').onclick = $('open-settings').onclick = () => {
   tools.scrollTop = 0
   void refreshRotation()
 }
-$('retry').onclick =
-  $('try-again').onclick =
-  mode.onchange =
-  bitrate.onchange =
-  fpsLimit.onchange =
-    () => {
-      tools.close()
-      describeMode()
-      void start()
-    }
+$('retry').onclick = $('try-again').onclick = () => {
+  tools.close()
+  void start()
+}
 function openComposer(value = '') {
   $('text').value = value
   $('text').oninput()

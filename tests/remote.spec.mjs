@@ -131,6 +131,7 @@ async function fixture(page, { live = false, hevc = false } = {}) {
       await page.click('#more')
       await expect(page.locator('#stream-mode')).toHaveValue('direct')
       await page.selectOption('#stream-mode', live ? 'jpeg' : 'still')
+      await page.click('#tools [data-close]')
     }
   }
   return {
@@ -182,8 +183,9 @@ test('direct mode never selects a conversion or screenshot after a failure or re
   await page.selectOption('#fps-limit', '30')
   await expect(page.locator('#recovery')).toBeVisible()
   expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '30' })
-  await page.click('#more')
+  await expect(page.locator('#tools')).toBeVisible()
   await page.selectOption('#stream-mode', 'jpeg')
+  await page.click('#tools [data-close]')
   await expect(page.locator('#display')).toBeVisible()
   await expect(page.locator('#fps')).toHaveText(/^[0-9]+ FPS$/)
   expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '30', jpeg: '1' })
@@ -191,6 +193,68 @@ test('direct mode never selects a conversion or screenshot after a failure or re
   await expect(page.locator('#recovery')).toBeVisible()
   expect(requests.streams.at(-1).jpeg).toBeUndefined()
   expect(requests.screenshots).toBe(0)
+})
+
+test('resolution and bitrate stay together in settings and sync with the full-screen shortcut', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 560 })
+  const { login, requests } = await fixture(page, { live: true })
+  await login(false)
+  await expect(page.locator('#recovery')).toBeVisible()
+  await page.click('#open-settings')
+  const panel = page.getByRole('dialog', { name: '设置与控制' })
+  const resolution = panel.getByLabel('分辨率', { exact: true })
+  const bitrate = panel.getByLabel('目标码率')
+  const done = panel.getByRole('button', { name: '完成' })
+  for (const field of [resolution, bitrate]) {
+    await expect(field).toBeInViewport({ ratio: 1 })
+    await expect(field).toBeEnabled()
+  }
+  await expect(resolution.locator('option')).toHaveText([
+    '原画',
+    '最长边 1920 px',
+    '最长边 1600 px',
+    '最长边 1080 px',
+    '最长边 720 px',
+  ])
+  await resolution.selectOption('1600')
+  await expect.poll(() => requests.streams.at(-1)).toEqual({ size: '1600', fps: '60' })
+  await expect(page.locator('#bitrate option:checked')).toHaveText('自动 · 13.5 Mbps')
+  await bitrate.selectOption('8')
+  await expect.poll(() => requests.streams.at(-1)).toEqual({ size: '1600', fps: '60', mbps: '8' })
+  await done.click()
+  await expect(page.locator('#quality')).toHaveValue('1600')
+  await page.click('#fullscreen')
+  await page.selectOption('#quality', '720')
+  await expect.poll(() => requests.streams.at(-1)).toEqual({ size: '720', fps: '60', mbps: '8' })
+  await page.setViewportSize({ width: 844, height: 390 })
+  await page.click('#more')
+  await expect(resolution).toHaveValue('720')
+  await expect(bitrate).toHaveValue('8')
+  await expect(resolution).toBeInViewport({ ratio: 1 })
+  await expect(bitrate).toBeInViewport({ ratio: 1 })
+  await bitrate.selectOption('0')
+  await expect.poll(() => requests.streams.at(-1)).toEqual({ size: '720', fps: '60' })
+  await expect(page.locator('#bitrate option:checked')).toHaveText('自动 · 4.5 Mbps')
+  await page.selectOption('#stream-mode', 'jpeg')
+  await expect(bitrate).toBeDisabled()
+  await resolution.selectOption('1080')
+  await expect(page.locator('#stream-details')).toHaveText('JPEG · 486 × 1080')
+  expect(requests.streams.at(-1)).toEqual({ size: '1080', fps: '60', jpeg: '1' })
+  await page.selectOption('#stream-mode', 'still')
+  await expect(resolution).toBeDisabled()
+  await expect(page.locator('#quality')).toBeDisabled()
+  await expect(page.locator('#mode-info')).toContainText('原始尺寸')
+  await page.selectOption('#stream-mode', 'direct')
+  await expect(resolution).toBeEnabled()
+  await expect(bitrate).toBeEnabled()
+  await expect.poll(() => requests.streams.at(-1)).toEqual({ size: '1080', fps: '60' })
+  await page.locator('#logout').scrollIntoViewIfNeeded()
+  await expect(done).toBeInViewport({ ratio: 1 })
+  await done.click()
+  await expect(page.locator('#quality')).toHaveValue('1080')
+  await expect(page.locator('#leave')).toBeVisible()
 })
 
 test('HEVC uses the selected codec and bitrate and maps the entire aligned picture', async ({
@@ -227,6 +291,7 @@ test('HEVC uses the selected codec and bitrate and maps the entire aligned pictu
   const choose = async (selector, value) => {
     await page.click('#more')
     await page.selectOption(selector, value)
+    await page.click('#tools [data-close]')
     await expect(page.locator('#display')).toBeVisible()
   }
   await choose('#stream-mode', 'h265')
@@ -241,15 +306,26 @@ test('HEVC uses the selected codec and bitrate and maps the entire aligned pictu
   await page.click('#more')
   await expect(page.locator('#bitrate option:checked')).toHaveText('自动 · 24 Mbps')
   await expect(page.locator('#stream-details')).toContainText('1072 × 2400')
+  await page.selectOption('#resolution', '1080')
+  await expect(page.locator('#stream-details')).toHaveText('H.265 · 480 × 1072 · 目标 9 Mbps')
+  await expect(page.locator('#bitrate option:checked')).toHaveText('自动 · 9 Mbps')
+  expect(requests.streams.at(-1)).toEqual({ size: '1080', fps: '60', codec: 'h265' })
   await page.selectOption('#bitrate', '8')
   await expect(page.locator('#state')).toHaveAttribute('title', /目标 8 Mbps/)
-  await choose('#fps-limit', '30')
+  await expect(page.locator('#stream-details')).toHaveText('H.265 · 480 × 1072 · 目标 8 Mbps')
+  await page.selectOption('#fps-limit', '30')
+  await expect(page.locator('#display')).toBeVisible()
+  expect(requests.streams.at(-1)).toEqual({ size: '1080', fps: '30', codec: 'h265', mbps: '8' })
+  await page.selectOption('#resolution', '0')
+  await expect(page.locator('#stream-details')).toHaveText('H.265 · 1072 × 2400 · 目标 8 Mbps')
+  await page.click('#tools [data-close]')
   await page.click('#fullscreen')
   for (const [size, w, h] of [
     ['1080', 480, 1072],
     ['0', 1072, 2400],
   ]) {
     await page.selectOption('#quality', size)
+    await expect(page.locator('#resolution')).toHaveValue(size)
     await expect(page.locator('#dimensions')).toHaveText(w + ' × ' + h)
     expect(requests.streams.at(-1)).toEqual({ size, fps: '30', codec: 'h265', mbps: '8' })
     const { rect } = await assertLayout(page)
@@ -280,9 +356,10 @@ test('unavailable HEVC offers explicit H.264 recovery and never selects JPEG', a
   await page.click('#more')
   await page.selectOption('#bitrate', '12')
   await expect(page.locator('#recovery')).toBeVisible()
-  await page.click('#more')
   await page.selectOption('#stream-mode', 'h265')
   await expect(page.locator('#hint')).toContainText('H.265')
+  await expect(page.locator('#stream-details')).toContainText('H.265')
+  await page.click('#tools [data-close]')
   await expect(page.locator('#use-avc')).toBeVisible()
   await page.click('#try-again')
   await expect(page.locator('#use-avc')).toBeVisible()
@@ -297,7 +374,6 @@ test('unavailable HEVC offers explicit H.264 recovery and never selects JPEG', a
   await page.selectOption('#stream-mode', 'jpeg')
   await expect(page.locator('#display')).toBeVisible()
   expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '60', jpeg: '1' })
-  await page.click('#more')
   await expect(page.locator('#bitrate')).toBeDisabled()
   await page.selectOption('#stream-mode', 'h265')
   await expect(page.locator('#use-avc')).toBeVisible()
