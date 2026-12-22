@@ -222,9 +222,13 @@ impl<'a> Switch<'a> {
         }
     }
 
-    async fn next(&mut self, full: bool, tcp: bool) -> Result<Candidate> {
+    async fn next(&mut self, full: bool, tcp: bool, rtc: bool) -> Result<Candidate> {
         if self.ready.is_none() {
-            self.ready = Some(timeout_at(self.deadline, &mut self.opening).await??);
+            let mut subscription = timeout_at(self.deadline, &mut self.opening).await??;
+            if rtc {
+                subscription.0.prefer_samples();
+            }
+            self.ready = Some(subscription);
         }
         if full {
             // Feedback or a delivery timeout re-enters select with new credit.
@@ -287,6 +291,9 @@ pub(super) async fn session(
     });
     let (notify, mut feedback) = mpsc::channel(16);
     let rtc = link.is_some();
+    if rtc {
+        video.prefer_samples();
+    }
     video.set_tcp(!rtc);
     let (media, packets) = mpsc::channel(1);
     let relay = async {
@@ -405,7 +412,7 @@ pub(super) async fn session(
                     continue;
                 }
                 result = async {
-                    switching.as_mut().unwrap().next(full, !rtc || tcp.is_some()).await
+                    switching.as_mut().unwrap().next(full, !rtc || tcp.is_some(), rtc).await
                 }, if switching.is_some() => {
                     let rate = switching.take().unwrap().rate;
                     next_load_check = Instant::now() + Duration::from_secs(5);

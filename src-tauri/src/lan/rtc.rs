@@ -13,7 +13,6 @@ use axum::{
 };
 use std::{
     net::{IpAddr, SocketAddr},
-    sync::Arc,
     time::{Duration, Instant},
 };
 use str0m::{
@@ -378,7 +377,7 @@ impl Link {
                         if let Some(channel) = &mut self.tcp
                             && data.destination == channel.peer
                         {
-                            channel.send(Vec::from(data.contents).into()).await?;
+                            channel.send(data.contents.into()).await?;
                         }
                     } else if data.proto == Protocol::Udp
                         && let Some(udp) = &self.udp
@@ -465,41 +464,34 @@ impl Link {
 
     fn write(&mut self, frame: Frame) -> Result<()> {
         let mid = self.track.context("missing video track")?;
-        for packet in frame.packets() {
-            if packet[0] & 0x80 != 0 {
-                continue;
+        let sample = frame.into_sample(&self.headers);
+        if let Some(headers) = sample.config {
+            self.headers = headers;
+            self.pt = self.payloads.select(&self.headers);
+            // Do not let retransmissions from the previous encoder
+            // compete with the replacement's first keyframe.
+            if let Some(stream) = self.rtc.direct_api().stream_tx_by_mid(mid, None) {
+                stream.set_rtx_cache(RTX_PACKETS, Duration::from_millis(350), Some(0.1));
             }
-            if packet[0] & 0x40 != 0 {
-                self.headers = packet.slice(12..);
-                self.pt = self.payloads.select(&self.headers);
-                // Do not let retransmissions from the previous encoder
-                // compete with the replacement's first keyframe.
-                if let Some(stream) = self.rtc.direct_api().stream_tx_by_mid(mid, None) {
-                    stream.set_rtx_cache(RTX_PACKETS, Duration::from_millis(350), Some(0.1));
-                }
-                self.clock.origin = None;
-                continue;
-            }
-            let now = Instant::now();
-            let source = u64::from_be_bytes(packet[..8].try_into()?) & ((1 << 61) - 1);
-            let pts = self.clock.stamp(source, now.duration_since(self.start));
-            let payload: Arc<[u8]> = if packet[0] & 0x20 != 0 {
-                self.last_key = Some(now);
-                [&self.headers[..], &packet[12..]].concat().into()
-            } else {
-                packet[12..].into()
-            };
-            self.rtc
-                .writer(mid)
-                .context("missing writer")?
-                .playout_delay(MediaTime::ZERO, MediaTime::ZERO)
-                .write(
-                    self.pt.context("unnegotiated video profile")?,
-                    now,
-                    pts,
-                    payload,
-                )?;
+            self.clock.origin = None;
         }
+        let now = Instant::now();
+        let pts = self
+            .clock
+            .stamp(sample.timestamp, now.duration_since(self.start));
+        if sample.key {
+            self.last_key = Some(now);
+        }
+        self.rtc
+            .writer(mid)
+            .context("missing writer")?
+            .playout_delay(MediaTime::ZERO, MediaTime::ZERO)
+            .write(
+                self.pt.context("unnegotiated video profile")?,
+                now,
+                pts,
+                sample.data,
+            )?;
         Ok(())
     }
 

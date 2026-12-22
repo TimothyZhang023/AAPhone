@@ -1,7 +1,9 @@
 //! scrcpy 5.0.1 is pinned: 5.x has session records and 61-bit PTS.
-//! Only individually scoped ADB tunnels are used. Neither audio nor clipboard sync is enabled.
+//! Only individually scoped ADB tunnels are used. Clipboard sync is disabled.
+mod packet;
 use crate::{adb::Adb, android::Key};
 use anyhow::{Context, Result, bail, ensure};
+pub use packet::VideoRecord;
 use serde::Deserialize;
 use std::{
     io::Write,
@@ -505,21 +507,13 @@ impl Video {
         ))
     }
 
+    pub async fn next_record(&mut self) -> Result<VideoRecord<'_>> {
+        VideoRecord::read(&mut self.socket).await
+    }
+
     /// Keep the wire header intact for the WebCodecs decoder. A session header has no payload.
     pub async fn next_packet(&mut self) -> Result<Vec<u8>> {
-        let mut header = [0u8; 12];
-        self.socket
-            .read_exact(&mut header)
-            .await
-            .context("投屏已断开")?;
-        let length = payload_size(&header)?;
-        let mut packet = Vec::with_capacity(12 + length);
-        packet.extend_from_slice(&header);
-        if length > 0 {
-            packet.resize(12 + length, 0);
-            self.socket.read_exact(&mut packet[12..]).await?;
-        }
-        Ok(packet)
+        self.next_record().await?.wire().await
     }
 }
 

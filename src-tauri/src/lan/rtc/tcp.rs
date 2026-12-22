@@ -2,15 +2,24 @@
 //! authenticated WebSocket is negotiating. No HTTP request can enter it.
 use anyhow::{Context, Result, ensure};
 use axum::body::Bytes;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use std::{
     collections::{HashMap, hash_map::Entry},
+    io::IoSlice,
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
 };
 use str0m::ice::StunMessage;
-use tokio::{net::TcpStream, sync::mpsc};
-use tokio_util::codec::{Framed, LengthDelimitedCodec};
+use tokio::{
+    io::{AsyncWrite, AsyncWriteExt},
+    net::TcpStream,
+    sync::mpsc,
+};
+use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
+
+const MAX_PACKET: usize = 8192;
+const BATCH: usize = 8;
+type Datagram = ([u8; 2], Vec<u8>);
 
 // The TCP source port differs from that of the signalling connection.
 // Match the local address, the client's IP and the ephemeral ICE username.
@@ -48,18 +57,23 @@ pub(super) struct Incoming {
 
 pub(super) struct Channel {
     pub peer: SocketAddr,
-    socket: Framed<TcpStream, LengthDelimitedCodec>,
+    socket: FramedRead<TcpStream, LengthDelimitedCodec>,
+    pending: Vec<Datagram>,
 }
 
 impl Channel {
     // RFC 4571. The codec keeps a partially received length or payload
     // through select! cancellation. Empty frames carry no media.
     fn new(stream: TcpStream, peer: SocketAddr) -> Self {
-        let socket = LengthDelimitedCodec::builder()
+        let codec = LengthDelimitedCodec::builder()
             .length_field_type::<u16>()
-            .max_frame_length(8192)
-            .new_framed(stream);
-        Self { peer, socket }
+            .max_frame_length(MAX_PACKET)
+            .new_codec();
+        Self {
+            peer,
+            socket: FramedRead::new(stream, codec),
+            pending: Vec::with_capacity(BATCH),
+        }
     }
 
     pub async fn read(&mut self) -> Option<Bytes> {
@@ -71,15 +85,41 @@ impl Channel {
         }
     }
 
-    pub async fn send(&mut self, packet: Bytes) -> Result<()> {
-        self.socket.feed(packet).await?;
+    pub async fn send(&mut self, packet: Vec<u8>) -> Result<()> {
+        ensure!(packet.len() <= MAX_PACKET, "oversized ICE packet");
+        self.pending
+            .push(((packet.len() as u16).to_be_bytes(), packet));
+        if self.pending.len() == BATCH {
+            self.flush().await?;
+        }
         Ok(())
     }
 
     pub async fn flush(&mut self) -> Result<()> {
-        SinkExt::<Bytes>::flush(&mut self.socket).await?;
+        if !self.pending.is_empty() {
+            write_batch(self.socket.get_mut(), &self.pending).await?;
+            self.pending.clear();
+        }
         Ok(())
     }
+}
+
+// Keep ownership of str0m's encrypted packets and gather their RFC 4571
+// lengths and bodies in one write. Never wait for a batch to fill: the
+// caller flushes before waiting for the next network event or video frame.
+async fn write_batch(socket: &mut (impl AsyncWrite + Unpin), packets: &[Datagram]) -> Result<()> {
+    let mut slices = [IoSlice::new(&[]); BATCH * 2];
+    for (i, (length, body)) in packets.iter().enumerate() {
+        slices[2 * i] = IoSlice::new(length);
+        slices[2 * i + 1] = IoSlice::new(body);
+    }
+    let mut remaining = &mut slices[..packets.len() * 2];
+    while !remaining.is_empty() {
+        let n = socket.write_vectored(remaining).await?;
+        ensure!(n > 0, "ICE socket closed");
+        IoSlice::advance_slices(&mut remaining, n);
+    }
+    Ok(())
 }
 
 impl Hub {
@@ -201,6 +241,42 @@ mod tests {
         let (_client, server) = connect(&listener).await;
         // Without an authenticated negotiation no read or peek is needed.
         assert!(hub.https(server).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn short_writes_across_prefixes_and_packet_bodies() {
+        let (mut tx, mut rx) = tokio::io::duplex(3);
+        let packets = [
+            ([0, 2], vec![8, 9]),
+            ([0, 0], vec![]),
+            ([0, 4], vec![1, 2, 3, 4]),
+        ];
+        let read = async {
+            let mut bytes = [0; 12];
+            rx.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(bytes, [0, 2, 8, 9, 0, 0, 0, 4, 1, 2, 3, 4]);
+        };
+        let (result, ()) = tokio::join!(write_batch(&mut tx, &packets), read);
+        result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn tcp_bursts_flush_bounded_and_preserve_packet_order() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (mut client, server) = connect(&listener).await;
+        let mut channel = Channel::new(server, client.local_addr().unwrap());
+        assert!(channel.send(vec![0; MAX_PACKET + 1]).await.is_err());
+        for n in 1..=BATCH * 2 + 1 {
+            channel.send(vec![n as u8; n]).await.unwrap();
+            assert_eq!(channel.pending.len(), n % BATCH);
+        }
+        channel.flush().await.unwrap();
+        for n in 1..=BATCH * 2 + 1 {
+            assert_eq!(client.read_u16().await.unwrap() as usize, n);
+            let mut packet = vec![0; n];
+            client.read_exact(&mut packet).await.unwrap();
+            assert_eq!(packet, vec![n as u8; n]);
+        }
     }
 
     #[tokio::test]
