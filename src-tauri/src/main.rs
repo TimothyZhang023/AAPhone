@@ -65,6 +65,14 @@ fn main() {
                 let _ = local.start_monitor().await;
             });
             app.manage(host);
+            // WebView creation can consume Windows' initial show state before
+            // the main window exists. Honor remote-only starts on the window
+            // itself, before the front end requests a local video stream.
+            if std::env::args_os().skip(1).any(|arg| arg == "--minimized")
+                && let Some(window) = app.get_webview_window("main")
+            {
+                let _ = window.minimize();
+            }
             Ok(())
         })
         .run(tauri::generate_context!())
