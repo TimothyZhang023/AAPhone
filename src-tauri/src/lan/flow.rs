@@ -4,6 +4,8 @@ use aaphone_core::mirror::MIN_AUTO_BITRATE;
 use std::{collections::VecDeque, time::Duration};
 use tokio::time::Instant;
 
+const FAST_DELIVERY: Duration = Duration::from_millis(60);
+
 struct InFlight {
     sequence: u64,
     sent: Instant,
@@ -77,6 +79,16 @@ impl Window {
                 p.key && p.bytes <= 256 * 1024 && self.bytes - p.bytes < 32 * 1024
             });
         self.packets.len() >= limit || (!tail && self.bytes >= budget)
+    }
+
+    // Once a large burst has fully drained at close to the target rate,
+    // dropping its next delta would force another expensive keyframe.
+    pub fn drained_burst(&self, sample: &Sample, rate: u32) -> bool {
+        !self.jpeg
+            && sample.full
+            && self.packets.is_empty()
+            && (90..=160).contains(&sample.delay.as_millis())
+            && sample.bytes as u64 * 12_000 >= u64::from(rate) * sample.delay.as_millis() as u64
     }
 
     pub fn push(&mut self, bytes: usize, now: Instant, key: bool) -> u64 {
@@ -210,7 +222,7 @@ impl UdpDelivery {
     }
 
     pub fn report(&mut self, loss: f32, rtt: Option<Duration>, now: Instant) {
-        if loss < 0.01 && rtt.is_some_and(|d| d <= Duration::from_millis(40)) {
+        if loss < 0.01 && rtt.is_some_and(|d| d <= FAST_DELIVERY) {
             self.healthy = self.healthy.saturating_add(1);
             if self.healthy >= 4
                 && self
@@ -263,6 +275,16 @@ struct Congestion {
     draining: bool,
 }
 
+// Count only a continuous run of fresh delivery feedback. A train of
+// buffered Pongs, a large I-frame or an idle interval cannot prove recovery.
+struct Recovery {
+    first: Instant,
+    last: Instant,
+    samples: u32,
+    quick: u32,
+    bytes: u64,
+}
+
 pub(super) struct AutoRate {
     ceiling: u32,
     current: u32,
@@ -272,9 +294,9 @@ pub(super) struct AutoRate {
     last_slow: Instant,
     floor: u32,
     cooldown: Instant,
-    good_frames: u32,
-    fast_frames: u32,
-    burst_limit: Option<u32>,
+    recovery: Option<Recovery>,
+    last_raise: Option<Instant>,
+    failed_probes: u32,
 }
 
 impl AutoRate {
@@ -290,9 +312,9 @@ impl AutoRate {
             rtcp_pressure: None,
             last_slow: now,
             cooldown: now,
-            good_frames: 0,
-            fast_frames: 0,
-            burst_limit: None,
+            recovery: None,
+            last_raise: None,
+            failed_probes: 0,
         }
     }
 
@@ -332,10 +354,72 @@ impl AutoRate {
 
     fn back_off(&mut self, budget: u32, now: Instant) -> Option<u32> {
         self.last_slow = now;
-        self.good_frames = 0;
-        self.fast_frames = 0;
+        self.recovery = None;
         let next = (budget / 500_000 * 500_000).max(self.floor);
         (next < self.current).then_some(next)
+    }
+
+    // Time rather than a fixed frame count keeps 15/30/60 FPS comparable.
+    // On direct streams use the whole run of delivered bytes, since dividing
+    // one frame by its round trip badly underestimates a pipelined VPN link.
+    fn probe(&mut self, now: Instant, quick: bool, bytes: Option<usize>) -> Option<u32> {
+        if self.current >= self.ceiling {
+            return None;
+        }
+        if self
+            .recovery
+            .as_ref()
+            .is_some_and(|r| now.saturating_duration_since(r.last) > Duration::from_millis(750))
+        {
+            self.recovery = None;
+        }
+        let run = self.recovery.get_or_insert(Recovery {
+            first: now,
+            last: now,
+            samples: 0,
+            quick: 0,
+            bytes: 0,
+        });
+        if run.samples > 0 {
+            // Start at the first ACK. Cap each later batch at 100 ms of
+            // video so one large sync frame cannot qualify a sparse run.
+            if now.saturating_duration_since(run.last) < Duration::from_millis(5) {
+                return None;
+            }
+            if let Some(bytes) = bytes {
+                run.bytes += (bytes as u64).min(u64::from(self.current) / 80);
+            }
+        }
+        run.last = now;
+        run.samples += 1;
+        run.quick += u32::from(quick);
+        let elapsed = now.saturating_duration_since(run.first);
+        if run.samples < 6 || elapsed < Duration::from_millis(500) {
+            return None;
+        }
+        let stable = now.saturating_duration_since(self.last_slow);
+        // A failed probe must not start an encoder restart loop on a link
+        // that can sustain only the floor. Retry more gently after 4/8/12 s.
+        if stable < Duration::from_secs(u64::from(self.failed_probes) * 4) {
+            return None;
+        }
+        // Less than a quarter of the requested bitrate is weak evidence
+        // even if every small delta frame was delivered immediately.
+        let sparse = bytes.is_some()
+            && u128::from(run.bytes) * 32_000 < u128::from(self.current) * elapsed.as_millis();
+        let next = if sparse || self.failed_probes > 0 {
+            if elapsed < Duration::from_millis(1600) || stable < Duration::from_secs(3) {
+                return None;
+            }
+            self.current + (self.current / 1_000_000) * 500_000
+        } else if run.quick * 4 >= run.samples * 3 && stable >= Duration::from_secs(2) {
+            self.current * 4
+        } else if stable >= Duration::from_millis(2400) && elapsed >= Duration::from_millis(800) {
+            self.current * 2
+        } else {
+            return None;
+        };
+        Some(next.min(self.ceiling))
     }
 
     // Prefer transport feedback. A high RTT alone can be the link's normal
@@ -347,6 +431,7 @@ impl AutoRate {
         let loss = loss.clamp(0.0, 1.0);
         let high_delay = rtt.is_some_and(|d| d >= Duration::from_millis(110));
         if loss > 0.06 || (high_delay && loss > 0.02) {
+            self.recovery = None;
             // The first RTCP window can still contain good packets sent
             // before the bottleneck. Give the receiver a reporting interval
             // to supply a measured delivery rate before estimating from loss.
@@ -361,29 +446,11 @@ impl AutoRate {
             return self.back_off(budget, now);
         }
         self.rtcp_pressure = None;
-        if self.current >= self.ceiling {
-            return None;
-        }
         if loss >= 0.01 || high_delay {
-            self.good_frames = 0;
-            self.fast_frames = 0;
+            self.recovery = None;
             return None;
         }
-        self.good_frames = self.good_frames.saturating_add(1);
-        self.fast_frames = if rtt.is_some_and(|d| d <= Duration::from_millis(40)) {
-            self.fast_frames.saturating_add(1)
-        } else {
-            self.fast_frames.saturating_sub(1)
-        };
-        let stable = now.duration_since(self.last_slow);
-        if self.good_frames >= 6 && self.fast_frames >= 4 && stable >= Duration::from_secs(5) {
-            return Some((self.current * 4).min(self.ceiling));
-        }
-        if self.good_frames >= 16 && stable >= Duration::from_secs(20) {
-            let step = (self.current / 2_000_000).max(1) * 500_000;
-            return Some((self.current + step).min(self.ceiling));
-        }
-        None
+        self.probe(now, rtt.is_some_and(|d| d <= FAST_DELIVERY), None)
     }
 
     // A full window alone is normal on a high-RTT link. React only to
@@ -396,12 +463,6 @@ impl AutoRate {
                 .is_some_and(|start| now.saturating_duration_since(start) < sample.delay)
         {
             return None;
-        }
-        // Tiny delta frames can arrive quickly even over a narrow link.
-        // Use a larger delivery to establish headroom before probing up.
-        if self.current < self.ceiling && sample.bytes >= 16 * 1024 {
-            let bps = (sample.bytes as f64 * 4.8 / sample.delay.as_secs_f64().max(0.001)) as u32;
-            self.burst_limit = Some(self.burst_limit.unwrap_or(0).max(bps / 500_000 * 500_000));
         }
         const SLOW: Duration = Duration::from_millis(125);
         // A keyframe can temporarily fill the window. Two consecutive
@@ -423,9 +484,7 @@ impl AutoRate {
                 || sample.delay >= Duration::from_millis(250))
         {
             self.last_slow = now;
-            self.good_frames = 0;
-            self.fast_frames = 0;
-            self.burst_limit = None;
+            self.recovery = None;
             if self.current <= self.floor {
                 return None;
             }
@@ -463,47 +522,45 @@ impl AutoRate {
                 return Some(target);
             }
         } else if sample.delay < Duration::from_millis(95) {
-            self.good_frames = self.good_frames.saturating_add(1);
-            self.fast_frames = if sample.delay <= Duration::from_millis(25) {
-                (self.fast_frames + 1).min(60)
-            } else {
-                self.fast_frames.saturating_sub(3)
-            };
-            let stable = now.duration_since(self.last_slow);
-            let fast = self.fast_frames == 60 && stable >= Duration::from_secs(5);
-            let steady = self.good_frames >= 90 && stable >= Duration::from_secs(12);
-            if self.current < self.ceiling && (fast || steady) {
-                let probe = self.current * if fast { 4 } else { 2 };
-                // On a static or very compressible screen we may have no
-                // sizeable sample. Allow a small probe after a longer wait.
-                let cap = if stable >= Duration::from_secs(30) {
-                    self.current * 2
-                } else {
-                    self.burst_limit
-                        .unwrap_or(if steady { self.current * 2 } else { 0 })
-                };
-                let next = self.ceiling.min(probe).min(cap);
-                if next > self.current {
-                    return Some(next);
-                }
-            }
+            return self.probe(now, sample.delay <= FAST_DELIVERY, Some(sample.bytes));
+        } else {
+            self.recovery = None;
         }
         None
     }
 
     fn clear_samples(&mut self) {
         self.rtcp_pressure = None;
-        self.burst_limit = None;
         self.pressure = None;
-        self.good_frames = 0;
-        self.fast_frames = 0;
+        self.recovery = None;
     }
 
     pub fn switched(&mut self, rate: u32, now: Instant) {
-        self.current = rate.clamp(self.floor, self.ceiling);
+        let rate = rate.clamp(self.floor, self.ceiling);
+        let raised = self.last_raise.take();
+        if rate > self.current {
+            if raised.is_some() {
+                self.failed_probes = 0;
+            }
+            self.last_raise = Some(now);
+        } else if rate == self.current
+            || raised.is_some_and(|t| now.duration_since(t) < Duration::from_secs(6))
+        {
+            self.failed_probes = (self.failed_probes + 1).min(3);
+        } else if raised.is_some() {
+            self.failed_probes = 0;
+        }
+        // An unchanged rate means the replacement encoder could not start.
+        // Leave extra time for the device to free resources before another cut.
+        self.cooldown = now
+            + if rate == self.current {
+                Duration::from_secs(3)
+            } else {
+                Duration::from_millis(1500)
+            };
+        self.current = rate;
         self.clear_samples();
         self.last_slow = now;
-        self.cooldown = now + Duration::from_secs(3);
     }
 }
 
@@ -673,14 +730,14 @@ mod tests {
         }
         assert_eq!(rate.observe_rtcp(queued, 0.08, stable), None);
         assert_eq!(rate.current(), 4_000_000);
-        for _ in 0..5 {
+        for i in 1..14 {
             assert_eq!(
-                rate.observe_rtcp(quick, 0.0, stable + Duration::from_secs(6)),
+                rate.observe_rtcp(quick, 0.0, stable + Duration::from_millis(i * 150)),
                 None
             );
         }
         assert_eq!(
-            rate.observe_rtcp(quick, 0.0, stable + Duration::from_secs(6)),
+            rate.observe_rtcp(quick, 0.0, stable + Duration::from_millis(2100)),
             Some(16_000_000)
         );
         let mut adaptive = AutoRate::new(RATE, true, start);
@@ -719,6 +776,120 @@ mod tests {
     }
 
     #[test]
+    fn healthy_delivery_reaches_the_ceiling_quickly_at_every_frame_rate() {
+        let start = Instant::now();
+        // Frames smaller than 16 KiB previously limited the probe on a VPN.
+        for (rtc, interval_ms, delay_ms, limit_ms) in [
+            (false, 17, 37, 4200),
+            (false, 33, 55, 4200),
+            (false, 67, 70, 7500),
+            (true, 150, 37, 4800),
+            (true, 150, 70, 7800),
+        ] {
+            let mut rate = AutoRate::new(RATE, true, start);
+            rate.switched(MIN_AUTO_BITRATE, start);
+            assert!(rate.active(Some(start)));
+            let mut steps = Vec::new();
+            for i in 1..=limit_ms / interval_ms {
+                let at = start + Duration::from_millis(i * interval_ms);
+                let delay = Duration::from_millis(delay_ms);
+                let target = if rtc {
+                    rate.observe_rtcp(Some(delay), 0.0, at)
+                } else {
+                    let bytes = rate.current() as usize * interval_ms as usize / 8_000;
+                    rate.observe(
+                        Sample {
+                            bytes,
+                            delay,
+                            full: false,
+                        },
+                        at,
+                    )
+                };
+                if let Some(target) = target {
+                    steps.push(target);
+                    rate.switched(target, at);
+                }
+            }
+            if delay_ms <= 60 {
+                assert_eq!(steps, [16_000_000, RATE]);
+            } else {
+                assert_eq!(steps, [8_000_000, 16_000_000, RATE]);
+            }
+        }
+    }
+
+    #[test]
+    fn stalled_acks_or_intermittent_loss_cannot_trigger_a_probe() {
+        let start = Instant::now();
+        let mut rate = AutoRate::new(RATE, true, start);
+        rate.switched(MIN_AUTO_BITRATE, start);
+        let now = start + Duration::from_secs(20);
+        for i in 0..4 {
+            for _ in 0..100 {
+                assert_eq!(rate.observe(sample(15), now + Duration::from_secs(i)), None);
+            }
+        }
+        assert!(rate.active(Some(now + Duration::from_secs(5))));
+        let rtt = Some(Duration::from_millis(40));
+        for i in 0..60 {
+            let t = now + Duration::from_millis(5000 + i * 150);
+            let loss = if i % 6 == 5 { 0.04 } else { 0.0 };
+            assert_eq!(rate.observe_rtcp(rtt, loss, t), None);
+        }
+        assert_eq!(rate.current(), MIN_AUTO_BITRATE);
+    }
+
+    #[test]
+    fn failed_upshifts_retry_gently_with_bounded_backoff() {
+        let start = Instant::now();
+        let mut auto = AutoRate::new(RATE, true, start);
+        auto.switched(MIN_AUTO_BITRATE, start);
+        let mut t = start + Duration::from_secs(4);
+        let mut probe = 16_000_000;
+        for hold in [4, 8, 12, 12] {
+            auto.switched(probe, t);
+            t += Duration::from_secs(2);
+            let cut = auto.receiver_limit(2600, t).unwrap();
+            assert_eq!(cut, MIN_AUTO_BITRATE);
+            auto.switched(cut, t);
+            for i in 1..hold * 10 {
+                assert_eq!(
+                    auto.observe(sample(20), t + Duration::from_millis(i * 100)),
+                    None
+                );
+            }
+            t += Duration::from_secs(hold);
+            probe = auto.observe(sample(20), t).unwrap();
+            assert_eq!(probe, 6_000_000);
+        }
+    }
+
+    #[test]
+    fn sparse_video_only_probes_in_small_steps() {
+        let start = Instant::now();
+        let mut rate = AutoRate::new(RATE, true, start);
+        rate.switched(MIN_AUTO_BITRATE, start);
+        let tiny = || Sample {
+            bytes: 900,
+            delay: Duration::from_millis(12),
+            full: false,
+        };
+        for i in 0..62 {
+            // One large I-frame in a run of tiny updates is not headroom.
+            let frame = if i == 34 { sample(12) } else { tiny() };
+            assert_eq!(
+                rate.observe(frame, start + Duration::from_millis(i * 50)),
+                None
+            );
+        }
+        assert_eq!(
+            rate.observe(tiny(), start + Duration::from_millis(3100)),
+            Some(6_000_000)
+        );
+    }
+
+    #[test]
     fn keyframe_tail_is_bounded_and_fully_accounted_for() {
         let now = Instant::now();
         let mut w = Window::new(false);
@@ -733,6 +904,30 @@ mod tests {
         assert_eq!(w.bytes, 0);
         w.push(300_000, now, true);
         assert!(w.full(rate));
+    }
+
+    #[test]
+    fn only_a_short_fast_burst_that_empties_the_window_can_catch_up() {
+        let now = Instant::now();
+        let mut window = Window::new(false);
+        for (bytes, ms, catch_up) in [
+            (340_000, 130, true),
+            (340_000, 210, false),
+            (171_000, 130, false),
+            (340_000, 50, false),
+        ] {
+            let seq = window.push(bytes, now, false);
+            let ack = window
+                .acknowledge(seq, now + Duration::from_millis(ms), RATE)
+                .unwrap();
+            assert_eq!(window.drained_burst(&ack, RATE), catch_up);
+        }
+        let seq = window.push(120_000, now, false);
+        window.push(300_000, now, false);
+        let ack = window
+            .acknowledge(seq, now + Duration::from_millis(120), RATE)
+            .unwrap();
+        assert!(!window.drained_burst(&ack, 8_000_000));
     }
 
     #[test]
@@ -804,7 +999,17 @@ mod tests {
         for _ in 0..59 {
             assert_eq!(auto.observe(sample(10), good), None);
         }
-        assert_eq!(auto.observe(sample(10), good), Some(16_000_000));
+        // A single batch, no matter how large, counts only once.
+        for i in 1..5 {
+            assert_eq!(
+                auto.observe(sample(10), good + Duration::from_millis(100 * i)),
+                None
+            );
+        }
+        assert_eq!(
+            auto.observe(sample(10), good + Duration::from_millis(500)),
+            Some(16_000_000)
+        );
     }
 
     #[test]
@@ -909,7 +1114,17 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(auto.observe(sample(10), t), None);
         }
-        assert_eq!(auto.observe(sample(10), t), Some(16_000_000));
+        assert_eq!(auto.observe(sample(10), t), None);
+        for i in 1..10 {
+            assert_eq!(
+                auto.observe(sample(10), t + Duration::from_millis(i * 50)),
+                None
+            );
+        }
+        assert_eq!(
+            auto.observe(sample(10), t + Duration::from_millis(500)),
+            Some(16_000_000)
+        );
     }
 
     #[test]
@@ -984,10 +1199,16 @@ mod tests {
         );
         // An idle phone cannot prove that bandwidth has returned.
         let good = t + Duration::from_secs(14);
-        for _ in 0..89 {
-            assert_eq!(auto.observe(sample(50), good), None);
+        for i in 0..16 {
+            assert_eq!(
+                auto.observe(sample(70), good + Duration::from_millis(i * 50)),
+                None
+            );
         }
-        assert_eq!(auto.observe(sample(50), good), Some(8_000_000));
+        assert_eq!(
+            auto.observe(sample(70), good + Duration::from_millis(800)),
+            Some(8_000_000)
+        );
         assert_eq!(manual.current(), RATE);
     }
 }

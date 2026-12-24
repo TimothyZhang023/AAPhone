@@ -960,7 +960,8 @@ test('the remote waits for its original device and never replays taps on reconne
   await expect(page.locator('#display')).toBeHidden()
   setOnline(true)
   await expect(page.locator('#display')).toBeVisible({ timeout: 8000 })
-  await page.click('[data-key="back"]')
+  await page.click('#more')
+  await page.click('#tools [data-key="back"]')
   await expect.poll(() => actions).toEqual([{ op: 'key', key: 'back' }])
   await page.click('#more')
   await page.click('#logout')
@@ -971,20 +972,15 @@ test('the remote waits for its original device and never replays taps on reconne
 
 async function assertLayout(page) {
   const canvas = page.locator('#display')
-  const bar = page.locator('#navigation')
   await expect(canvas).toBeInViewport({ ratio: 0.99 })
-  await expect(bar).toBeInViewport({ ratio: 0.99 })
+  await expect(page.locator('#remote [data-key]')).toHaveCount(0)
   const rect = await canvas.boundingBox()
-  const buttons = await bar.boundingBox()
-  expect(Math.abs(buttons.x - rect.x)).toBeLessThan(1)
-  expect(Math.abs(buttons.width - rect.width)).toBeLessThan(1)
-  expect(Math.abs(buttons.y - rect.y - rect.height)).toBeLessThan(1)
+  const picture = await page.locator('#screen').boundingBox()
+  expect(rect).toEqual(picture)
+  const native = page.locator('#native-video')
+  if (await native.isVisible()) expect(await native.boundingBox()).toEqual(rect)
   const dims = await canvas.evaluate((c) => [c.width, c.height])
   expect(Math.abs(rect.width / rect.height - dims[0] / dims[1])).toBeLessThan(0.002)
-  for (const which of ['back', 'home', 'recents']) {
-    const b = await bar.locator('[data-key="' + which + '"]').boundingBox()
-    expect(Math.abs(b.width - rect.width / 3)).toBeLessThan(1)
-  }
   return { rect, dims }
 }
 
@@ -1091,31 +1087,41 @@ test('Home Screen fullscreen uses reachable height and keeps controls off the pi
     await login()
     await expect(page.locator('#display')).toBeVisible()
     await page.locator('#fullscreen').tap()
-    const height = () => page.locator('#remote').evaluate((node) => node.clientHeight)
+    const viewportHeight = () => page.locator('#remote').evaluate((node) => node.clientHeight)
     const tintAlpha = () =>
       page.locator('#ambient').evaluate((c) => c.getContext('2d').getImageData(0, 0, 1, 1).data[3])
-    await expect.poll(height).toBe(956)
+    await expect.poll(viewportHeight).toBe(956)
     await expect.poll(tintAlpha).toBe(255)
     for (const [w, h, cw, ch, side, bottom] of [
       [440, 956, 480, 1080, 0, 34],
+      [423, 956, 1080, 2400, 0, 34],
       [956, 440, 2400, 1080, 62, 21],
       [440, 956, 1080, 2400, 0, 34],
     ]) {
       await page.setViewportSize({ width: w, height: h })
       await video(cw, ch)
-      await expect.poll(height).toBe(h)
+      await expect.poll(viewportHeight).toBe(h)
       const { rect } = await assertLayout(page)
-      const home = await page.locator('[data-key="home"]').boundingBox()
-      expect(home.y + home.height).toBeLessThanOrEqual(h - bottom + 1)
-      expect(rect.x).toBeGreaterThanOrEqual(side)
-      if (w < h) {
-        expect(rect.y).toBeCloseTo(62, 0)
-        expect(rect.height).toBeCloseTo(816, 0)
-        expect(home.y + home.height).toBeCloseTo(h - bottom, 0)
+      const top = w < h ? 62 : 0
+      const width = w - side * 2
+      const height = h - top - bottom
+      const aspect = cw / ch
+      const largest = Math.max(
+        Math.min(width - 44, height * aspect),
+        Math.min(width, (height - 44) * aspect),
+      )
+      expect(rect.width).toBeCloseTo(largest, 0)
+      expect(rect.y + rect.height).toBeLessThanOrEqual(h - bottom + 1)
+      expect(rect.x).toBeGreaterThanOrEqual(side - 0.5)
+      if (w < h && width - 44 >= height * aspect) {
+        expect(rect.y).toBeCloseTo(top, 0)
+        expect(rect.height).toBeCloseTo(860, 0)
+        expect(rect.y + rect.height).toBeCloseTo(h - bottom, 0)
       }
       for (const selector of [
         '#more',
         '#leave',
+        '#sound',
         '#quality',
         '#fps',
         '#bandwidth',
@@ -1124,7 +1130,9 @@ test('Home Screen fullscreen uses reachable height and keeps controls off the pi
         '#path',
       ]) {
         const control = await page.locator(selector).boundingBox()
-        expect(control.x).toBeGreaterThanOrEqual(rect.x + rect.width - 0.5)
+        expect(
+          control.x >= rect.x + rect.width - 0.5 || control.y + control.height <= rect.y + 0.5,
+        ).toBeTruthy()
         expect(control.x + control.width).toBeLessThanOrEqual(w - side + 0.5)
       }
       for (const [x, y] of [
@@ -1144,10 +1152,13 @@ test('Home Screen fullscreen uses reachable height and keeps controls off the pi
     // Some launches instead expose only a shorter window. The bottom must still be usable.
     await page.addStyleTag({ content: ':root{height:956px;--top:0px}' })
     await page.setViewportSize({ width: 440, height: 894 })
-    await expect.poll(height).toBe(894)
+    await expect.poll(viewportHeight).toBe(894)
     await assertLayout(page)
-    for (const key of ['back', 'home', 'recents'])
-      await page.locator('nav [data-key="' + key + '"]').tap()
+    for (const key of ['back', 'home', 'recents']) {
+      await page.locator('#more').tap()
+      await page.locator('#tools [data-key="' + key + '"]').tap()
+      await expect(page.locator('#tools')).toBeHidden()
+    }
     await expect.poll(() => actions.map((a) => a.key)).toEqual(['back', 'home', 'recents'])
     await page.locator('#leave').tap()
     await expect.poll(tintAlpha).toBe(0)
@@ -1157,7 +1168,7 @@ test('Home Screen fullscreen uses reachable height and keeps controls off the pi
   }
 })
 
-test('native resolution, live quality and bottom navigation track the picture across layouts', async ({
+test('native resolution, quality and edge coordinates track the full picture across layouts', async ({
   page,
 }) => {
   const { login, streams, video, events, actions } = await fixture(page, { live: true })
@@ -1230,7 +1241,10 @@ test('native resolution, live quality and bottom navigation track the picture ac
     expect(Math.abs(events.at(-1).y / dims[1] - 0.7)).toBeLessThan(0.02)
   }
   expect(streams).toEqual(['0', '1920', '1600', '1080', '720', '0'])
-  for (const key of ['back', 'home', 'recents']) await page.click('nav [data-key="' + key + '"]')
+  for (const key of ['back', 'home', 'recents']) {
+    await page.click('#more')
+    await page.click('#tools [data-key="' + key + '"]')
+  }
   await expect.poll(() => actions.map((a) => a.key)).toEqual(['back', 'home', 'recents'])
 })
 
@@ -1321,6 +1335,53 @@ test('desktop typing stays ordered, honors IME confirmation and isolates menus, 
   await page.fill('#password', 'not-phone-input')
   await page.keyboard.press('Backspace')
   expect(events.length).toBe(14)
+})
+
+test('fullscreen swipes can begin on every Android gesture edge without hitting the toolbar', async ({
+  browser,
+}) => {
+  const page = await browser.newPage({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 390, height: 844 },
+  })
+  try {
+    const { login, events, actions } = await fixture(page, { live: true })
+    await page.addStyleTag({ content: ':root { --top:47px; --bottom:34px }' })
+    await login()
+    await page.tap('#fullscreen')
+    await expect.poll(async () => (await page.locator('#display').boundingBox()).height).toBe(763)
+    const { rect } = await assertLayout(page)
+    expect(rect.y).toBe(47)
+    const session = await page.context().newCDPSession(page)
+    for (const [x, y, dx, dy] of [
+      [rect.width / 2, rect.height - 1, 0, -160],
+      [1, rect.height / 2, 115, 0],
+      [rect.width - 1, rect.height / 2, -115, 0],
+    ]) {
+      const offset = events.length
+      for (const i of [0, 1, 2, 3]) {
+        await session.send('Input.dispatchTouchEvent', {
+          type: i === 0 ? 'touchStart' : i === 3 ? 'touchEnd' : 'touchMove',
+          touchPoints: i === 3 ? [] : [{ x: rect.x + x + (dx * i) / 2, y: rect.y + y + (dy * i) / 2 }],
+        })
+      }
+      await expect.poll(() => events.slice(offset).at(-1)?.action).toBe('up')
+      const gesture = events.slice(offset)
+      expect(gesture[0]).toMatchObject({ action: 'down', width: 1080, height: 2400 })
+      expect(gesture.some((e) => e.action === 'move')).toBeTruthy()
+      for (const [e, t] of [
+        [gesture[0], 0],
+        [gesture.at(-1), 1],
+      ]) {
+        expect(Math.abs((e.x / 1080) * rect.width - (x + dx * t))).toBeLessThan(1.5)
+        expect(Math.abs((e.y / 2400) * rect.height - (y + dy * t))).toBeLessThan(1.5)
+      }
+    }
+    expect(actions).toHaveLength(0)
+  } finally {
+    await page.close()
+  }
 })
 
 test('touch targets the non-editable picture and never focuses a local keyboard', async ({

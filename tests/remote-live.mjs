@@ -79,11 +79,9 @@ async function assertPicture(page, limit = 0) {
   const [width, height] = await canvas.evaluate((c) => [c.width, c.height])
   assert(Math.abs(width / height - info.width / info.height) < 0.02, 'Bad picture aspect ratio')
   const rect = await canvas.boundingBox()
-  const bar = await page.locator('#navigation').boundingBox()
-  assert(
-    bar && Math.abs(bar.width - rect.width) < 1 && Math.abs(bar.y - rect.y - rect.height) < 1,
-    'Incorrect navigation placement',
-  )
+  assert.equal(await page.locator('#remote [data-key]').count(), 0)
+  assert.deepEqual(await page.locator('#screen').boundingBox(), rect)
+  assert(Math.abs(rect.width / rect.height - width / height) < 0.002, 'Stretched screen')
   console.log('Selected', limit || 'native', 'decoded', width, 'x', height, 'aligned controls PASS')
 }
 
@@ -397,14 +395,13 @@ async function browserTest(engine, mobile) {
     const frame = await page.locator('#display').boundingBox()
     if (player) assert.deepEqual(await page.locator('#native-video').boundingBox(), frame)
     if (mobile) {
-      const home = await page.locator('[data-key="home"]').boundingBox()
       const controls = await page.locator('#toolbar').boundingBox()
       assert(
-        Math.abs(frame.y - 47) < 1 && Math.abs(home.y + home.height - 810) < 1,
+        Math.abs(frame.y - 47) < 1 && Math.abs(frame.y + frame.height - 810) < 1,
         'Incorrect fullscreen safe area',
       )
       assert(controls.x >= frame.x + frame.width - 1, 'Toolbar obstructed the screen')
-      console.log('Mobile fullscreen uses available height, navigation and controls clear')
+      console.log('Mobile fullscreen fills safe height, gesture edges clear')
     }
     await press(page, '后台运行设置', mobile)
     if (mobile)

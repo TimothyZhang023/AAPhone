@@ -62,7 +62,7 @@ const sound = bindSound({
 })
 // Some iOS Home Screen launches report 100dvh shorter than the area the
 // document can actually paint. Use the large viewport only in standalone
-// mode, and never put navigation below the last reachable point.
+// mode, keeping the lower edge reachable for Android gestures.
 const installed = navigator.standalone || matchMedia('(display-mode: standalone)').matches
 const view = $('view')
 const screenBox = $('screen')
@@ -112,24 +112,25 @@ function clearTint() {
 function fit() {
   if (!canvas.width || !canvas.height || remote.hidden) return
   const aspect = canvas.width / canvas.height
-  const bar = $('navigation').getBoundingClientRect().height
   const padding = getComputedStyle(remote)
   const w = remote.clientWidth - parseFloat(padding.paddingLeft) - parseFloat(padding.paddingRight)
   const h = remote.clientHeight - parseFloat(padding.paddingTop) - parseFloat(padding.paddingBottom)
-  // Use the unused width alongside a fitted phone first. Move it only far
-  // enough to keep the entire touch surface clear of the controls.
-  const gap = w - (h - bar) * aspect
+  // Pick the layout that fits the largest complete picture inside the
+  // safe area. The horizontal toolbar and compact rail are both 44px.
   const rail = parseFloat(padding.getPropertyValue('--rail'))
-  const aside = focus && h - bar >= 265 && (gap >= rail || (aspect > 1 && gap >= rail - 44 * aspect))
+  const gap = w - h * aspect
+  const aside = focus && h >= 265 && w - rail >= (h - rail) * aspect
   const compact = aside && gap < 190
+  // Use the existing letterbox first. Only shift the picture by the part
+  // of the rail that would otherwise cover the right edge.
   const reserve = compact ? Math.max(0, Math.min(rail, 2 * rail - gap)) : 0
   remote.classList.toggle('aside', aside)
   remote.classList.toggle('compact', compact)
   remote.style.setProperty('--reserve', reserve + 'px')
   const area = view.getBoundingClientRect()
-  const width = Math.max(1, Math.min(area.width, (area.height - bar) * aspect))
+  const width = Math.max(1, Math.min(area.width, area.height * aspect))
   screenBox.style.width = width + 'px'
-  native.style.height = canvas.style.height = width / aspect + 'px'
+  screenBox.style.height = width / aspect + 'px'
 }
 let layoutFrame
 function viewportChanged() {

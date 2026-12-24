@@ -105,7 +105,6 @@ button.primary:active {
 .status,
 header,
 .title,
-nav,
 .pass {
   display: flex;
   align-items: center;
@@ -366,6 +365,7 @@ header strong {
 #display {
   position: relative;
   width: 100%;
+  height: 100%;
   display: block;
   touch-action: none;
   outline: 0;
@@ -398,29 +398,6 @@ header strong {
     transform: rotate(360deg);
   }
 }
-nav {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  width: 100%;
-  height: 46px;
-  background: #060809;
-}
-nav button {
-  width: 100%;
-  min-width: 0;
-  border-radius: 0;
-  height: 100%;
-  padding: 0;
-  color: #e2e6e8;
-}
-nav button:focus-visible {
-  outline-offset: -2px;
-}
-nav svg {
-  width: 20px;
-  height: 20px;
-  stroke-width: 2;
-}
 #leave {
   display: none;
 }
@@ -434,7 +411,6 @@ nav svg {
 }
 .focus #remote {
   isolation: isolate;
-  padding-bottom: 0;
   overflow: hidden;
 }
 .focus #backdrop {
@@ -469,11 +445,6 @@ nav svg {
 .focus #screen {
   background: transparent;
   box-shadow: none;
-}
-.focus #navigation {
-  height: calc(44px + var(--bottom));
-  padding-bottom: var(--bottom);
-  background: rgb(9 14 20 / 32%);
 }
 .focus .actions button {
   text-shadow: 0 1px 3px #0009;
@@ -620,6 +591,9 @@ textarea {
   gap: 8px;
   margin: 12px 0;
 }
+.system-keys {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 .grid button,
 dialog > button {
   background: #253337;
@@ -760,9 +734,6 @@ dialog > button {
   .status {
     display: none;
   }
-  nav {
-    height: 44px;
-  }
   #login {
     display: block;
   }
@@ -781,6 +752,7 @@ dialog > button {
   position: absolute;
   inset: 0 auto auto 0;
   width: 100%;
+  height: 100%;
   object-fit: fill;
   pointer-events: none;
 }

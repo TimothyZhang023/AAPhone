@@ -351,8 +351,15 @@ pub(super) async fn session(
                             None
                         }
                         Some(Feedback::Resync) => { video.resync(); None },
-                        Some(Feedback::Delivered(sequence, at)) => window.acknowledge(sequence, at, bitrate.current())
-                            .filter(|_| active).and_then(|sample| bitrate.observe(sample, at)),
+                        Some(Feedback::Delivered(sequence, at)) => {
+                            let current = bitrate.current();
+                            window.acknowledge(sequence, at, current).and_then(|sample| {
+                                if switching.is_none() && window.drained_burst(&sample, current) {
+                                    video.drained_burst(at);
+                                }
+                                active.then(|| bitrate.observe(sample, at)).flatten()
+                            })
+                        }
                         Some(Feedback::Received(total, at)) => tcp.as_mut()
                             .and_then(|delivery| delivery.received(total, at, bitrate.current(), since.filter(|_|active)))
                             .and_then(|kbps| bitrate.receiver_limit(kbps, at)),
@@ -374,8 +381,13 @@ pub(super) async fn session(
                         }
                         None => break,
                     };
+                    // Low loss while UDP is paced below the floor or TCP is
+                    // blocked on receiver progress is not spare capacity.
                     if let Some(rate) = target
-                        && (rate < bitrate.current() || control.lock().await.contact.is_none())
+                        && (rate < bitrate.current() || (blocked.is_none()
+                            && udp.as_ref().and_then(|u| u.pacing(bitrate.current(), Instant::now()))
+                                .is_none_or(|pace| pace >= bitrate.current())
+                            && control.lock().await.contact.is_none()))
                     {
                         let requested = config.for_bandwidth(rate, scaled);
                         switching = Some(Switch::new(&app, requested, rtc));

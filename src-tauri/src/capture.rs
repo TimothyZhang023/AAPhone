@@ -247,6 +247,7 @@ const MAX_AGE: Duration = Duration::from_millis(210);
 struct Cursor {
     tcp: bool,
     synced: Option<Instant>,
+    drained: Option<Instant>,
     low_rate_hevc: bool,
     large_start: bool,
     current: Option<Arc<Format>>,
@@ -283,10 +284,17 @@ impl Cursor {
         let starting = self.synced.is_some_and(|t| {
             now.duration_since(t) < Duration::from_millis(if self.large_start { 650 } else { 350 })
         });
-        let max_age = if self.tcp && !starting {
-            TCP_MAX_AGE
-        } else {
+        let max_age = if !self.tcp || starting {
             MAX_AGE
+        } else if self
+            .drained
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(80))
+        {
+            // One short catch-up window after a confirmed drain. Keep the
+            // dependency chain intact without growing the send queue.
+            Duration::from_millis(145)
+        } else {
+            TCP_MAX_AGE
         };
         let stale = newer && now.duration_since(frame.captured) > max_age;
         if stale || (!key && (changed || self.waiting.is_some())) {
@@ -364,6 +372,10 @@ impl Feed {
 
     pub fn set_tcp(&mut self, enabled: bool) {
         self.cursor.tcp = enabled;
+    }
+
+    pub fn drained_burst(&mut self, at: Instant) {
+        self.cursor.drained = Some(at);
     }
 
     pub fn resync(&mut self) {
@@ -863,6 +875,29 @@ mod tests {
             tcp.accept(frame(Some(&f), 0, now), false, now + Duration::from_secs(1))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn confirmed_tcp_drain_allows_only_a_short_bounded_catch_up() {
+        let now = Instant::now();
+        let f = format(1);
+        for (elapsed, age, keep) in [
+            (0, 123, true),
+            (60, 130, true),
+            (0, 165, false),
+            (81, 115, false),
+        ] {
+            let mut cursor = Cursor {
+                tcp: true,
+                current: Some(f.clone()),
+                drained: Some(now),
+                ..Default::default()
+            };
+            let at = now + Duration::from_millis(elapsed);
+            let delta = frame(Some(&f), 0, at - Duration::from_millis(age));
+            assert_eq!(cursor.accept(delta, true, at).is_some(), keep);
+            assert_eq!(cursor.waiting.is_none(), keep);
+        }
     }
 
     #[test]
