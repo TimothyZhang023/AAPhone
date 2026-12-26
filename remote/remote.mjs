@@ -1,3 +1,6 @@
+import { createClient } from './client.mjs'
+import { bindLogin } from './login.mjs'
+import { bindPhoneDisplay } from './panel.mjs'
 import {
   bindTheme,
   resolutionMenu,
@@ -7,21 +10,13 @@ import {
   linkStats,
   minAutoMbps,
   rotationPanel,
-  screenPreference,
   streamSummary,
   targetMbps,
 } from './display.mjs'
-import {
-  configuration,
-  DecodeQueue,
-  mediaSource,
-  playVideo,
-  videoChunk,
-  videoTimestamp,
-} from './mse.mjs'
+import { openStream } from './stream.mjs'
 import { bindLayout } from './layout.mjs'
 import { bindPhoneInput } from './input.mjs'
-import { resourcePanel, watchResources } from './resources.mjs'
+import { bindDeviceStatus } from './device.mjs'
 import { bindSound } from './audio.mjs'
 
 bindTheme('dark')
@@ -32,68 +27,6 @@ const link = linkStats($('delivery'), $('protocol'), $('rtt'), $('link-details')
 const rate = frameRate($('fps'), $('bandwidth'), link.render)
 const details = $('stream-details')
 const network = $('network-info')
-let lastOverview = -Infinity
-const fields = ['transport', 'android', 'device-size']
-function updateDevice(data) {
-  const online = !!data?.online
-  $('connection').classList.toggle('online', online)
-  $('connection-label').textContent = online ? '已连接' : '等待重连'
-  document.querySelector('#summary .device').classList.toggle('online', online)
-  $('device').textContent = $('compact-device').textContent = data?.model || 'Android'
-  $('device').title = $('device').textContent
-  for (const button of document.querySelectorAll(
-    '[data-shortcut],[data-key],[data-op],#compose,#type,#capture',
-  ))
-    button.disabled = !online
-  if (!online) {
-    lastOverview = -Infinity
-    for (const id of fields) $(id).textContent = '—'
-    $('battery').querySelector('span').textContent = '—'
-    $('battery').querySelector('svg').setAttribute('hidden', '')
-    return
-  }
-  $('transport').textContent = { usb: 'USB', wireless: '无线调试' }[data.transport] ?? '局域网'
-  const info = data.overview
-  if (!info) return
-  lastOverview = performance.now()
-  $('android').textContent = info.android ? 'Android ' + info.android : '—'
-  $('device-size').textContent = info.width && info.height ? info.width + ' × ' + info.height : '—'
-  const battery = $('battery')
-  battery.querySelector('span').textContent = info.battery == null ? '—' : info.battery + '%'
-  battery.querySelector('svg').toggleAttribute('hidden', info.battery == null)
-  battery
-    .querySelector('use')
-    .setAttribute('href', '#i-' + (info.charging ? 'charging' : info.battery < 20 ? 'low' : 'battery'))
-  battery.title = info.charging ? '充电中' : ''
-}
-async function statusWithDetails(manual = false) {
-  const id = generation
-  const overview = manual || performance.now() - lastOverview >= 15000
-  const query = manual ? 'overview=true' : 'resources=true' + (overview ? '&overview=true' : '')
-  const data = await (await api('status?' + query)).json()
-  if (id !== generation || remote.hidden || !layout.showStats()) return null
-  if (overview) {
-    if (!data.overview) lastOverview = performance.now()
-    updateDevice(data)
-  }
-  if (manual)
-    toast(!data.online ? '手机已断开' : data.overview ? '设备信息已刷新' : '暂时无法读取设备信息')
-  return data.online ? data.resources : null
-}
-const monitor = watchResources(resourcePanel($('resources')), statusWithDetails)
-$('refresh').onclick = async () => {
-  const b = $('refresh')
-  b.disabled = true
-  b.classList.add('busy')
-  try {
-    await statusWithDetails(true)
-  } catch (e) {
-    if (!remote.hidden) toast(e.message)
-  } finally {
-    b.disabled = false
-    b.classList.remove('busy')
-  }
-}
 let effectiveMbps = 0
 const quality = $('quality')
 const resolution = $('resolution')
@@ -101,18 +34,14 @@ resolutionMenu(quality)
 resolutionMenu(resolution, 'detail')
 let resizing = false
 const ctx = canvas.getContext('2d', { alpha: false })
-const login = $('login'),
-  remote = $('remote'),
+const remote = $('remote'),
   tools = $('tools'),
   composer = $('composer')
 let generation = 0,
-  ws,
-  decoder,
-  streamTimer,
-  heartbeat,
+  stream,
+  retryTimer,
   toastTimeout
-let focus = false,
-  pending = Promise.resolve()
+let focus = false
 function toast(message) {
   const t = $('toast')
   ;(document.querySelector('dialog[open]') || document.body).append(t)
@@ -126,48 +55,16 @@ function state(label, mode = 'waiting') {
   $('state').dataset.mode = mode
   $('stream-state').classList.toggle('online', ['live', 'jpeg', 'still'].includes(mode))
 }
-const screen = screenPreference(toast)
-screen.bind($('login-screen'), $('connect-screen'))
-let phoneSession
-let displaySocket
-function releaseDisplay() {
-  displaySocket?.close()
-  displaySocket = undefined
-}
-function disconnectPhone() {
-  phoneSession = undefined
-  releaseDisplay()
-}
-// Keep the panel independent of video retries, transport changes and encoder switches.
-function connectPhone() {
-  if (phoneSession) return
-  const session = Symbol()
-  phoneSession = session
-  // A codec fallback resets the video generation, not the phone connection.
-  if (screen.value === 'wake')
-    return void action({ op: 'key', key: 'wake' }, () => phoneSession === session)
-  if (screen.value !== 'off') return
-  try {
-    const socket = new WebSocket('wss://' + location.host + '/api/display-off')
-    displaySocket = socket
-    let ready = false
-    socket.onmessage = ({ data }) => {
-      if (data === 'ready') ready = true
-    }
-    const timer = setInterval(() => {
-      if (socket.readyState === WebSocket.OPEN) socket.send('keepalive')
-    }, 5000)
-    socket.onclose = () => {
-      clearInterval(timer)
-      if (socket !== displaySocket) return
-      displaySocket = undefined
-      if (ready) phoneSession = undefined
-      toast(ready ? '实体屏控制已断开，请检查手机屏幕' : '无法关闭实体屏，请检查手机屏幕')
-    }
-  } catch {
-    toast('无法关闭实体屏，请检查手机屏幕')
-  }
-}
+const session = { revision: () => generation, visible: () => !remote.hidden, notify: toast }
+const client = createClient({ ...session, expired: signedOut })
+const { api, action } = client
+const { monitor, updateDevice } = bindDeviceStatus({
+  ...session,
+  api,
+  showStats: () => layout.showStats(),
+})
+const login = bindLogin({ api, unlock: () => sound.unlock(), start, signedOut, notify: toast })
+const panel = bindPhoneDisplay($('connect-screen'), { action, notify: toast })
 const sound = bindSound({
   select: $('audio-output'),
   info: $('audio-info'),
@@ -196,8 +93,8 @@ function followWindow(edge) {
     return
   const id = generation
   resizeTimer = setTimeout(async () => {
-    if (id !== generation || canvas.hidden || !ws) return
-    await pending
+    if (id !== generation || canvas.hidden || !stream) return
+    await client.idle()
     if (id !== generation || canvas.hidden) return
     if (input.active) return followWindow(visibleEdge)
     // Recheck after the gesture queue drains. A manual selection always wins.
@@ -271,10 +168,6 @@ function describeLive(w, h, player) {
   $('state').title = details.textContent + ' · ' + (player ? '原生播放器' : 'WebCodecs')
 }
 function present(w, h, mode, player = false, frames = 1) {
-  if (streamTimer !== undefined) {
-    clearTimeout(streamTimer)
-    streamTimer = undefined
-  }
   rate.tick(frames, player ? native : undefined)
   resizing = false
   if (native.hidden === player) {
@@ -317,11 +210,6 @@ function draw(frame, w, h, mode) {
   ctx.drawImage(frame, 0, 0, w, h)
   tint()
 }
-function closeDecoder() {
-  if (decoder && decoder.state !== 'closed') decoder.close()
-  decoder = undefined
-}
-
 function reset(message) {
   monitor(false)
   clearTimeout(resizeTimer)
@@ -333,14 +221,9 @@ function reset(message) {
   network.hidden = true
   quality.title = '投屏分辨率'
   generation++
-  clearTimeout(streamTimer)
-  clearInterval(heartbeat)
-  if (ws) {
-    ws.onclose = null
-    ws.close()
-    ws = undefined
-  }
-  closeDecoder()
+  clearTimeout(retryTimer)
+  stream?.close()
+  stream = undefined
   rate.reset()
   link.reset()
   clearTint()
@@ -356,35 +239,8 @@ function reset(message) {
   return generation
 }
 
-const loginForm = $('login-form')
-const password = $('password')
-const showPassword = $('show-password')
-const remember = $('remember')
-const connect = $('connect')
-function revealPassword(show) {
-  if (show === (password.type === 'text')) return
-  const label = show ? '隐藏' : '显示'
-  password.type = show ? 'text' : 'password'
-  showPassword.textContent = label
-  showPassword.setAttribute('aria-label', label + '密码')
-}
-function hideLogin(submitted = false) {
-  if (!loginForm.isConnected) return
-  login.hidden = true
-  // Signal a completed sign-in to password managers before clearing the detached fields.
-  loginForm.remove()
-  if (submitted) {
-    try {
-      history.replaceState(history.state, '')
-    } catch {
-      // A web view may restrict the History API. The session is already active.
-    }
-  }
-  password.value = ''
-  remember.checked = false
-}
 function signedOut(message = '') {
-  disconnectPhone()
+  panel.disconnect()
   sound.stop()
   reset('')
   setPaused(false)
@@ -395,69 +251,10 @@ function signedOut(message = '') {
   mode.value = 'direct'
   adaptiveSize.checked = false
   describeMode()
-  // An initial 401 or a failed attempt must not erase a password already filled in.
-  if (!loginForm.isConnected) login.append(loginForm)
-  revealPassword(false)
+
   updateDevice(null)
   remote.hidden = true
-  login.hidden = false
-  $('error').textContent = message
-  $('error').hidden = !message
-}
-async function api(path, body) {
-  const id = generation
-  const options = { credentials: 'same-origin', cache: 'no-store', headers: { 'x-aaphone': '1' } }
-  if (body !== undefined) {
-    options.method = 'POST'
-    options.headers['Content-Type'] = 'application/json'
-    options.body = JSON.stringify(body)
-  }
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), 15000)
-  try {
-    const result = await fetch('/api/' + path, { ...options, signal: ctrl.signal })
-    if (result.status === 401) {
-      if (path !== 'login' && id === generation) signedOut()
-      throw Error(path === 'login' ? '访问密码不正确，请重试。' : '登录已过期，请重新连接。')
-    }
-    if (result.status === 429)
-      throw Error(path === 'login' ? '尝试过多，请稍后再试。' : '设备繁忙，请稍后再试。')
-    if (result.status === 409) throw Error('分享的手机已断开或已切换。')
-    if (result.status === 422) throw Error('操作未确认，请检查屏幕或输入框。')
-    if (!result.ok) throw Error('暂时无法连接，请检查电脑端。')
-    return result
-  } catch (e) {
-    if (e.name === 'AbortError' || e instanceof TypeError)
-      throw Error('连接中断，请检查电脑与局域网。', { cause: e })
-    throw e
-  } finally {
-    clearTimeout(timer)
-  }
-}
-showPassword.onclick = () => revealPassword(password.type === 'password')
-loginForm.onsubmit = async (e) => {
-  e.preventDefault()
-  if (login.hidden || connect.disabled) return
-  sound.unlock()
-  revealPassword(false)
-  connect.disabled = true
-  try {
-    await api('login', { password: password.value, remember: remember.checked })
-    hideLogin(true)
-    await start()
-  } catch (e) {
-    signedOut(e.message)
-  } finally {
-    connect.disabled = false
-  }
-}
-$('logout').onclick = async () => {
-  try {
-    await api('logout', {})
-    signedOut()
-  } catch (e) {
-    toast(e.message)
-  }
+  login.show(message)
 }
 
 // The still-image path also works when a browser refuses WSS for a local certificate.
@@ -484,13 +281,13 @@ async function snapshot(id) {
     if (id === generation) reconnect(e.message)
     return
   }
-  if (id === generation) streamTimer = setTimeout(() => snapshot(id), 420)
+  if (id === generation) retryTimer = setTimeout(() => snapshot(id), 420)
 }
 function reconnect(text) {
   sound.stop()
   const id = reset(text)
   state('等待重连')
-  streamTimer = setTimeout(() => {
+  retryTimer = setTimeout(() => {
     if (id === generation) start()
   }, 3000)
 }
@@ -508,7 +305,6 @@ const fpsLimit = $('fps-limit')
 const bitrate = $('bitrate')
 const adaptiveSize = $('adaptive-size')
 const codec = () => (mode.value === 'h265' ? 'h265' : 'h264')
-const codecName = () => (codec() === 'h265' ? 'H.265' : 'H.264')
 // Start every visit in direct mode, even if the browser restored form fields.
 mode.value = 'direct'
 adaptiveSize.checked = false
@@ -553,23 +349,19 @@ async function start() {
     if (id !== generation) return
     updateDevice(data)
     remote.hidden = false
-    hideLogin()
+    login.hide()
     layout.fit()
     if (!data.online) {
-      disconnectPhone()
+      panel.disconnect()
       return reconnect('等待电脑重新连接已分享的手机…')
     }
-    connectPhone()
+    panel.connect()
     if (quality.value === 'window' && visibleEdge) {
       windowLimit = windowPreset(visibleEdge, windowLimit)
       describeMode()
     }
     if (mode.value === 'still') return snapshot(id)
-    const jpeg = mode.value === 'jpeg'
-    const player = typeof VideoDecoder !== 'function'
-    if (!jpeg && player && !mediaSource())
-      return unavailable('此浏览器不支持 ' + codecName() + ' 直传。请手动选择其他传输模式。')
-    live(id, jpeg, player)
+    live(mode.value === 'jpeg')
   } catch (e) {
     if (id !== generation) return
     if (remote.hidden) signedOut(e.message)
@@ -577,27 +369,12 @@ async function start() {
   }
 }
 
-function live(id, jpeg, player) {
+function live(jpeg) {
   const format = codec()
   const hevc = format === 'h265'
-  const name = codecName()
-  let config,
-    width,
-    height,
-    needKey = true
-  let rendering = false,
-    queued
-  const fps = Number(fpsLimit.value)
-  const queue = new DecodeQueue(fps, Math.max(3, Math.ceil(fps * 0.08)))
-  // A decoder with a single frame in flight can output a steady 60 FPS
-  // while always trailing the newest packet. Suppress only bursts closer
-  // than half the requested frame interval. Always draw the final frame.
-  const burstInterval = 500 / fps
-  let newestTimestamp = 0
-  let lastDraw = -Infinity
   let changingSize = false
-  function report(data) {
-    const { bitrate: bits, skipped, rttMs, encoderFps } = JSON.parse(data)
+  function report(data, player) {
+    const { bitrate: bits, skipped, rttMs, encoderFps } = data
     if (rttMs !== undefined) {
       link.timing(rttMs)
       return
@@ -626,221 +403,50 @@ function live(id, jpeg, player) {
     network.textContent = messages.join(' · ')
     network.hidden = !messages.length
   }
-  function resync() {
-    needKey = true
-    if (ws?.readyState === WebSocket.OPEN) ws.send('sync')
-    clearTimeout(streamTimer)
-    streamTimer = setTimeout(() => fail('等待关键帧超时'), 10000)
-  }
-  function fail(message) {
-    if (generation === id) unavailable(message + '。请重试或在设置里更改传输模式。')
-  }
-  async function imagePacket(bytes) {
-    if (rendering) {
-      queued = bytes
-      return
-    }
-    rendering = true
-    let image, url
-    try {
-      const blob = new Blob([bytes], { type: 'image/jpeg' })
-      if (typeof createImageBitmap === 'function') image = await createImageBitmap(blob)
-      else {
-        url = URL.createObjectURL(blob)
-        image = new Image()
-        image.src = url
-        await image.decode()
-      }
-      if (id !== generation) return
-      draw(image, image.width, image.height, 'jpeg')
-    } catch {
-      fail('JPEG 画面无法解码')
-    } finally {
-      image?.close?.()
-      if (url) URL.revokeObjectURL(url)
-      rendering = false
-      if (queued && id === generation) {
-        const latest = queued
-        queued = undefined
-        void imagePacket(latest)
-      }
+
+  function resize(width, height) {
+    // A size change may precede its keyframe over a slow link. The server
+    // can map taps on the still-visible picture for an adaptive resize.
+    const mapped = changingSize && !canvas.hidden && width > height === canvas.width > canvas.height
+    changingSize = false
+    if (!mapped && (width !== canvas.width || height !== canvas.height)) {
+      resizing = true
+      input.cancel()
     }
   }
-  function decoderFailed() {
-    if (id !== generation) return
-    // Both decoders use the same byte stream. Retain the socket, audio,
-    // rate controller and Android capture when switching to MSE.
-    if (!player && config && mediaSource()) {
-      const waiting = needKey
-      player = true
-      try {
-        configure(config)
-        if (!waiting) resync()
-        return
-      } catch {
-        // A browser can support MediaSource but reject this codec/profile.
-      }
-    }
-    fail('浏览器未能解码 ' + name)
-  }
-  function configure(bytes) {
-    config = undefined
-    const params = configuration(bytes, format)
-    closeDecoder()
-    config = bytes
-    needKey = true
-    if (player) {
-      decoder = playVideo(
-        native,
-        params,
-        width,
-        height,
-        Number(fpsLimit.value),
-        (w, h, frames) => {
-          if (id === generation) present(w, h, 'live', true, frames)
-        },
-        fail,
-      )
-      return
-    }
-    queue.reset(bytes.byteLength)
-    const current = new VideoDecoder({
-      output(frame) {
-        try {
-          if (id !== generation || decoder !== current) return
-          queue.output(current.decodeQueueSize)
-          if (newestTimestamp - frame.timestamp > 100000) return
-          const now = performance.now()
-          if (frame.timestamp < newestTimestamp && now - lastDraw < burstInterval) return
-          draw(frame, frame.displayWidth, frame.displayHeight, 'live')
-          sound.video(frame.timestamp)
-          lastDraw = now
-        } finally {
-          frame.close()
-        }
-      },
-      error() {
-        if (decoder === current) decoderFailed()
-      },
-    })
-    decoder = current
-    current.configure({
-      codec: params.codec,
-      codedWidth: width,
-      codedHeight: height,
-      optimizeForLatency: true,
-    })
-  }
-  function packet(data) {
-    const header = new DataView(data)
-    const flags = header.getUint8(0)
-    if (flags & 0x80) {
-      width = header.getUint32(4)
-      height = header.getUint32(8)
-      // A size change may precede its keyframe over a slow link. The server
-      // can map taps on the still-visible picture for an adaptive resize.
-      const mapped = changingSize && !canvas.hidden && width > height === canvas.width > canvas.height
-      changingSize = false
-      if (!mapped && (width !== canvas.width || height !== canvas.height)) {
-        resizing = true
-        input.cancel()
-      }
-      config = undefined
-      needKey = true
-      closeDecoder()
-      clearTimeout(streamTimer)
-      streamTimer = setTimeout(() => fail('未收到新画面'), 10000)
-      return
-    }
-    const bytes = new Uint8Array(data, 12)
-    if (flags & 0x40) return configure(bytes)
-    const key = !!(flags & 0x20)
-    if (!config || (!key && needKey)) return
-    const timestamp = videoTimestamp(header)
-    needKey = false
-    if (player) {
-      if (decoder.push(bytes, key, timestamp) === false) resync()
-      return
-    }
-    if (decoder && queue.full(decoder.decodeQueueSize, bytes.byteLength)) {
-      closeDecoder()
-      if (!key) return resync()
-    }
-    if (!decoder) {
-      configure(config)
-      needKey = false
-    }
-    newestTimestamp = timestamp
-    decoder.decode(new EncodedVideoChunk(videoChunk(config, bytes, key, timestamp)))
-  }
+
   try {
-    const params = new URLSearchParams({ size: String(sizeLimit()), fps: fpsLimit.value })
-    if (jpeg) params.set('jpeg', '1')
-    if (adaptiveSize.checked && !adaptiveSize.disabled) params.set('adaptive', '1')
-    if (hevc) params.set('codec', format)
-    if (!jpeg && bitrate.value !== '0') params.set('mbps', bitrate.value)
-    const socket = new WebSocket('wss://' + location.host + '/api/stream?' + params)
-    ws = socket
-    socket.onopen = () => {
-      if (id === generation) link.route(jpeg ? 'JPEG' : '直传')
-    }
-    socket.binaryType = 'arraybuffer'
-    heartbeat = setInterval(() => {
-      if (socket.readyState === 1) socket.send('keepalive')
-    }, 18000)
-    streamTimer = setTimeout(() => fail('等待投屏超时'), 10000)
-    socket.onclose = () => {
-      if (id !== generation) return
-      if (canvas.hidden) fail(hevc ? '手机未能启动 H.265 投屏' : '投屏连接失败')
-      else reconnect('正在重新连接投屏…')
-    }
-    socket.onmessage = ({ data }) => {
-      if (id !== generation) return
-      if (data === 'unavailable') return fail('手机未能启动 ' + name + ' 编码')
-      if (typeof data === 'string') {
-        try {
-          report(data)
-        } catch {
-          fail('投屏状态异常')
-        }
-        return
-      }
-      if (!(data instanceof ArrayBuffer) || data.byteLength < 12) return fail('视频数据异常')
-      rate.received(jpeg ? data.byteLength : data.byteLength - 12)
-      if (jpeg) return void imagePacket(data)
-      try {
-        packet(data)
-      } catch {
-        decoderFailed()
-      }
-    }
-  } catch {
-    fail('无法建立投屏连接')
+    stream = openStream(
+      {
+        format,
+        jpeg,
+        size: sizeLimit(),
+        fps: Number(fpsLimit.value),
+        adaptive: adaptiveSize.checked && !adaptiveSize.disabled,
+        mbps: Number(bitrate.value),
+      },
+      {
+        native,
+        link,
+        rate,
+        draw,
+        present,
+        videoTime: sound.video,
+        resize,
+        report,
+        unavailable,
+        reconnect,
+      },
+    )
+  } catch (e) {
+    unavailable(e.message)
   }
 }
 
-// Send once, in order. A failed input can have reached Android; never replay it.
-function action(data, isCurrent) {
-  const id = generation
-  const active = isCurrent ?? (() => id === generation)
-  pending = pending.then(async () => {
-    if (!active() || remote.hidden) return false
-    try {
-      await api('input', data)
-      return true
-    } catch (e) {
-      if (active()) toast(e.message)
-      return false
-    }
-  })
-  return pending
-}
 const input = bindPhoneInput(canvas, {
   ready: () => !resizing && !canvas.hidden && !remote.hidden && !tools.open && !composer.open,
-  live: () => ws?.readyState === WebSocket.OPEN,
-  send: (event) => {
-    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(event))
-  },
+  live: () => !!stream?.open,
+  send: (event) => stream?.send(event),
   fallback: action,
   compose: openComposer,
 })
@@ -863,7 +469,7 @@ $('use-avc').onclick = () => {
 for (const b of document.querySelectorAll('[data-key],[data-op]')) {
   b.onclick = () => {
     tools.close()
-    if (b.dataset.key === 'wake') releaseDisplay()
+    if (b.dataset.key === 'wake') panel.release()
     void action(b.dataset.key ? { op: 'key', key: b.dataset.key } : { op: b.dataset.op })
   }
 }
@@ -952,7 +558,7 @@ $('capture').onclick = async () => {
   } catch (e) {
     if (id === generation) toast(e.message)
   } finally {
-    button.disabled = !phoneSession
+    button.disabled = !panel.connected
   }
 }
 function openComposer(value = '') {
@@ -1008,16 +614,14 @@ composer.onclose = () => {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) revealPassword(false)
   if (paused) return
   if (document.hidden) {
     sound.stop()
     reset('已暂停')
-  } else if (login.hidden) void start()
+  } else if (!login.visible) void start()
 })
 window.addEventListener('pagehide', () => {
-  password.value = ''
-  disconnectPhone()
+  panel.disconnect()
   sound.stop()
   if (!paused) reset('已暂停')
 })

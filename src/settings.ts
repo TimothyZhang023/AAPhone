@@ -2,7 +2,7 @@ import { call } from './api'
 import type { Devices } from './device'
 import type { Preferences } from './preferences'
 import { screenMode } from '../remote/display.mjs'
-import { screenMenu } from './screen'
+import { screenMenu, showSaveResult } from './screen'
 import {
   $,
   body,
@@ -279,15 +279,9 @@ export async function settings(devices: Devices, initial: Tab = 'general') {
         }
         const result = await devices.preferences.save(preferences, target)
         theme.apply()
-        if (active()) {
-          close()
-          toast(
-            adb === data.preferences.adbPort
-              ? result.message
-              : result.message + '。请重启应用和本地插件以使用新 ADB 端口',
-            result.warning,
-          )
-        } else if (result.warning) toast(result.message, true)
+        if (active()) close()
+        else if (result.status !== 'reconnect-failed') return
+        showSaveResult(result, adb !== data.preferences.adbPort)
       },
       'btn primary',
       'Check',

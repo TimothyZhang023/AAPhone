@@ -16,10 +16,6 @@ export function bindTheme(
 export type ScreenMode = 'keep' | 'wake' | 'off'
 export function screenMode(value: unknown): ScreenMode
 export function fillScreenMenu(menu: HTMLSelectElement, value: ScreenMode): void
-export function screenPreference(warn: (message: string) => void): {
-  readonly value: ScreenMode
-  bind(...menus: HTMLSelectElement[]): void
-}
 export const minAutoMbps: number
 export function targetMbps(size: number, fps: number, mbps?: number): number
 export function streamSummary(

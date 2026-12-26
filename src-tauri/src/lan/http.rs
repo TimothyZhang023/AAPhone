@@ -85,75 +85,8 @@ pub(super) async fn run(listener: TcpListener, tls: TlsAcceptor, app: App) {
     }
 }
 
-// Only these embedded web assets are public. No filesystem or desktop IPC route.
-fn assets() -> Router<App> {
-    const JS: &str = "text/javascript; charset=utf-8";
-    const CSS: &str = "text/css; charset=utf-8";
-    let mut router = Router::new();
-    for (path, mime, content) in [
-        (
-            "/",
-            "text/html; charset=utf-8",
-            include_str!("../../../remote/index.html"),
-        ),
-        (
-            "/workspace.css",
-            CSS,
-            include_str!("../../../remote/workspace.css"),
-        ),
-        (
-            "/layout.mjs",
-            JS,
-            include_str!("../../../remote/layout.mjs"),
-        ),
-        ("/theme.css", CSS, include_str!("../../../remote/theme.css")),
-        (
-            "/remote.css",
-            CSS,
-            include_str!("../../../remote/remote.css"),
-        ),
-        (
-            "/remote.mjs",
-            JS,
-            include_str!("../../../remote/remote.mjs"),
-        ),
-        ("/audio.mjs", JS, include_str!("../../../remote/audio.mjs")),
-        ("/input.mjs", JS, include_str!("../../../remote/input.mjs")),
-        (
-            "/display.mjs",
-            JS,
-            include_str!("../../../remote/display.mjs"),
-        ),
-        (
-            "/resources.mjs",
-            JS,
-            include_str!("../../../remote/resources.mjs"),
-        ),
-        ("/mse.mjs", JS, include_str!("../../../remote/mse.mjs")),
-        (
-            "/app.webmanifest",
-            "application/manifest+json",
-            include_str!("../../../remote/app.webmanifest"),
-        ),
-    ] {
-        router = router.route(
-            path,
-            get(move || async move { ([(header::CONTENT_TYPE, mime)], content) }),
-        );
-    }
-    router.route(
-        "/icon.png",
-        get(|| async {
-            (
-                [(header::CONTENT_TYPE, "image/png")],
-                include_bytes!("../../icons/icon.png").as_slice(),
-            )
-        }),
-    )
-}
-
 fn routes(app: App) -> Router {
-    assets()
+    super::assets::router()
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/status", get(status))

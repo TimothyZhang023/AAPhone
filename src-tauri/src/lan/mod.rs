@@ -1,6 +1,7 @@
 //! The LAN listener serves a small phone remote. Tauri IPC and the local database
 //! are never routed to HTTP. The shared device cannot follow automatic selection.
 mod access;
+mod assets;
 mod audio;
 pub(crate) mod compat;
 use crate::capture::Pool;

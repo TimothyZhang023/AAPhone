@@ -151,36 +151,6 @@ export function fillScreenMenu(menu, value) {
   menu.value = screenMode(value)
 }
 
-// LAN viewers keep an independent choice per browser and origin.
-export function screenPreference(warn) {
-  const key = 'aaphone.screenOnConnect'
-  let value = 'keep'
-  try {
-    value = screenMode(localStorage.getItem(key))
-  } catch {
-    // Private browsing may disable storage. The controls still work for this visit.
-  }
-  return {
-    get value() {
-      return value
-    },
-    bind(...menus) {
-      for (const menu of menus) {
-        fillScreenMenu(menu, value)
-        menu.onchange = () => {
-          value = screenMode(menu.value)
-          for (const other of menus) other.value = value
-          try {
-            localStorage.setItem(key, value)
-          } catch {
-            warn('无法保存到本机，屏幕设置仅本次有效')
-          }
-        }
-      }
-    },
-  }
-}
-
 // Keep the displayed automatic target in sync with VideoOptions::resolve.
 // Explicit targets are independent of resolution, codec and frame rate.
 export const minAutoMbps = 4

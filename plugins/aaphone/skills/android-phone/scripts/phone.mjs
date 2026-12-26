@@ -65,7 +65,7 @@ export class LocalClient {
     const result = await this.request('initialize', {
       protocolVersion: '2025-11-25',
       capabilities: {},
-      clientInfo: { name: 'aaphone-local', version: '0.3.18' },
+      clientInfo: { name: 'aaphone-local', version: '0.3.19' },
     })
     this.send({ method: 'notifications/initialized' })
     return result

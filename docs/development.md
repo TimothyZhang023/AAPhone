@@ -8,6 +8,19 @@
 - 设备动作、参数校验和存储语义在 `aaphone-core` 实现。Tauri 和 MCP 复用这一层。Rust 通过 `cargo fmt` 格式化，TypeScript、JSON、Markdown 由 `npm run format` 格式化，Android Java 采用 Google Java Format。保留 `Cargo.lock`、`package-lock.json`、Gradle Wrapper 和校验值。
 - 发布本地版本时同步工作区、前端、Tauri、Android 和两个本地插件清单的版本，递增 Android 的 `versionCode`。账号插件单独版本化。Windows、Linux 和 macOS 共用 `scripts/plugin-files.json` 的发布清单。不要把本地 MCP、调试包和配置放入账号插件。
 
+## 连接和投屏的代码分工
+
+| 范围             | 代码入口                                                          | 变更时注意                                                                                                                                      |
+| ---------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| 桌面设备连接     | `src/connection.ts`                                               | 区分选中目标、在线目标和 ADB 传输 ID。重连期间丢弃旧状态，维护完成后重新读取。                                                                  |
+| 桌面界面和偏好   | `src/device.ts`、`src/connection-dialog.ts`、`src/preferences.ts` | 主界面协调预览和设备栏，弹窗展示设备和无线配对表单，偏好模块处理迁移、保存和重连条件。                                                          |
+| 网页认证和输入   | `remote/login.mjs`、`remote/client.mjs`                           | 登录表单只处理认证。请求层忽略旧会话的过期响应，按顺序发送输入，失败不重放。                                                                    |
+| 网页设备和实体屏 | `remote/device.mjs`、`remote/panel.mjs`                           | 设备栏按需刷新。实体屏控制跟随认证后的手机连接，独立于媒体流。                                                                                  |
+| 网页投屏         | `remote/remote.mjs`、`remote/stream.mjs`                          | 页面协调布局、生命周期和绘制。每个实时视频连接单独持有套接字、解码器和计时器，关闭时一并释放。                                                  |
+| 局域网资源       | `src-tauri/src/lan/assets.rs`、`src-tauri/src/lan/http.rs`        | 新增网页模块时更新内嵌清单，保持静态资源与认证接口分离。运行 `cargo test --locked -p aaphone browser_modules_and_styles` 核对资源和 MIME 类型。 |
+
+共享 ADB 和设备操作仍由 `crates/core` 实现。桌面扩展的适用范围与验证要点见 [Tauri 能力评估](tauri.md)。
+
 ## 桌面设置与日志
 
 - `crates/core/src/preferences.rs` 在 SQLite 的独立配置项中保存端口、托盘和日志选项。ADB CLI、设备枚举、通知、状态采样及投屏套接字在进程启动时读取同一端口。保留自动配置时尊重原有 ADB 环境变量。桌面和插件须连接同一个本机 ADB 服务。
@@ -47,7 +60,7 @@ WebCodecs 允许冷启动阶段临时提高队列上限。首帧最多宽限 1 �
 
 通用设置与快捷入口共用同一保存流程。只有屏幕选项改变且保存成功，当前在线手机仍与打开设置时相同，才会调用一次 `adb_maintenance` 的 `reconnect`。目标由核心层再次核对。重连失败仍保留偏好，并提示手动重连。桌面通过序列号和 ADB 传输 ID 识别新连接，兼容两次轮询间已经完成的重连。旧版 ADB 没有传输 ID 时，成功的重连请求会触发一次重新应用。
 
-网页端独立保存偏好，在通过认证且分享手机在线后执行一次，确认离线或退出后重置。网页不能触发 ADB 重连。两端都不会因视频重试、调码率或切换编码器重复发送唤醒键。
+网页只在登录后的设备设置中提供屏幕选项。浏览器独立保存偏好，在通过认证且分享手机在线后执行一次，确认离线或退出后重置本次连接状态。网页不能触发 ADB 重连。两端都不会因视频重试、调码率或切换编码器重复发送唤醒键。
 
 仅关闭实体屏使用独立的 scrcpy 控制通道，禁用音视频、启动唤醒和剪贴板同步，启用 Android 清理进程。等清理进程自行删除上传文件、复核当前目标后，发送 [SET_DISPLAY_POWER](https://github.com/Genymobile/scrcpy/blob/v5.0.1/server/src/main/java/com/genymobile/scrcpy/control/Controller.java) 关闭实体屏。检测到系统休眠时，才通过同一通道发送 WAKEUP。scrcpy 没有该控制包的执行回执。每个序列号共用一个控制通道，最后一个持有者退出时由 [CleanUp](https://github.com/Genymobile/scrcpy/blob/v5.0.1/server/src/main/java/com/genymobile/scrcpy/CleanUp.java) 尝试恢复仍处于唤醒状态的显示屏。显式唤醒会释放该手机的关屏控制。
 

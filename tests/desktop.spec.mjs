@@ -122,6 +122,7 @@ async function open(page, serials = ['A']) {
           case 'status':
             state.wantsResources = params.resources
             state.polls++
+            if (state.delayStatus) await state.delayStatus()
             return {
               inboxRevision: [1, state.historyVersion, null],
               resources: active && params.resources ? state.resources : null,
@@ -482,6 +483,35 @@ test('screen settings wait for the new ADB transport and apply once without a vi
   await page.click('#retry-stream')
   expect(await maintenance()).toHaveLength(1)
   expect(await actions(page)).toEqual([wake])
+})
+
+test('a late status read cannot reapply a new screen choice during a tray reconnect', async ({
+  page,
+}) => {
+  await open(page)
+  await page.evaluate(() => {
+    const state = window.deviceTest
+    state.transportId++
+    state.delayStatus = () =>
+      new Promise((resume) => {
+        state.delayStatus = null
+        state.resumeStatus = resume
+      })
+    document.getElementById('refresh').click()
+  })
+  await page.waitForFunction(() => !!window.deviceTest.resumeStatus)
+  await page.click('#devices')
+  await page.selectOption('#connect-screen', 'off')
+  await page.waitForFunction(() => window.deviceTest.preferences?.screenOnConnect === 'off')
+  await page.evaluate(() => window.deviceTest.tray('reconnect'))
+  await expect(page.locator('#dialog-error')).toContainText('正在重连')
+  expect(await page.evaluate(() => window.deviceTest.maintenance)).toEqual([])
+  await page.evaluate(() => window.deviceTest.resumeStatus())
+  await expect(page.locator('#connect-screen')).toBeEnabled()
+  await expect.poll(() => page.evaluate(() => window.deviceTest.panels)).toEqual(['A'])
+  expect(await page.evaluate(() => window.deviceTest.maintenance)).toEqual([
+    { kind: 'reconnect', serial: 'A' },
+  ])
 })
 
 test('screen settings skip a replacement phone and reconnect only on explicit changes', async ({

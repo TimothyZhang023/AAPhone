@@ -1,7 +1,6 @@
 import { screenMode, type ScreenMode } from '../remote/display.mjs'
 import { call, desktop } from './api'
-import type { Devices } from './device'
-import { error } from './ui'
+import type { DeviceConnection } from './connection'
 
 export type Preferences = {
   lanPort: number
@@ -21,12 +20,21 @@ type Settings = {
   logProblem: boolean
 }
 
+export type SaveResult =
+  | { status: 'saved' | 'next-connection' | 'reconnect-requested' }
+  | { status: 'reconnect-failed'; error: unknown }
+
 export class AppPreferences {
   private mode: ScreenMode = 'keep'
   private saving = false
-  readonly ready = desktop ? this.initialize().catch(error) : Promise.resolve()
+  readonly ready: Promise<void>
 
-  constructor(private readonly devices: Pick<Devices, 'current' | 'reconnect'>) {}
+  constructor(
+    private readonly connection: Pick<DeviceConnection, 'current' | 'reconnect'>,
+    reportError: (error: unknown) => void,
+  ) {
+    this.ready = desktop ? this.initialize().catch(reportError) : Promise.resolve()
+  }
 
   get screen() {
     return this.mode
@@ -61,7 +69,7 @@ export class AppPreferences {
   }
 
   // Both the staged settings and quick selectors commit before reconnecting.
-  async save(change: Preferences | ScreenMode, target: string | null) {
+  async save(change: Preferences | ScreenMode, target: string | null): Promise<SaveResult> {
     if (this.saving) throw new Error('正在保存设置，请稍候')
     this.saving = true
     try {
@@ -72,16 +80,14 @@ export class AppPreferences {
           : change
       const next = screenMode(preferences.screenOnConnect)
       await call('save_app_settings', { preferences })
-      if (next === this.mode) return { message: '设置已保存' }
+      if (next === this.mode) return { status: 'saved' }
       this.mode = next
-      if (!target || target !== this.devices.current)
-        return { message: '设置已保存，下次连接手机时生效' }
+      if (!target || target !== this.connection.current) return { status: 'next-connection' }
       try {
-        await this.devices.reconnect(target, false)
-        return { message: '设置已保存，已请求重连当前手机' }
-      } catch (e) {
-        const reason = e instanceof Error ? e.message : String(e)
-        return { message: '设置已保存，重连失败，请手动重连当前手机。' + reason, warning: true }
+        await this.connection.reconnect(target)
+        return { status: 'reconnect-requested' }
+      } catch (error) {
+        return { status: 'reconnect-failed', error }
       }
     } finally {
       this.saving = false

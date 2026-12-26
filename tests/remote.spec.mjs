@@ -2,23 +2,18 @@ import { test, expect } from '@playwright/test'
 import { avcFixture } from './avc-fixture.mjs'
 import { hevcFixture } from './hevc-fixture.mjs'
 import { fileURLToPath } from 'node:url'
+import { readdirSync } from 'node:fs'
 
 const origin = 'https://remote.invalid:8843'
+// Static files only, with the same public directory as the embedded site.
 const assets = new Map([
   ['/', 'remote/index.html'],
-  ['/remote.mjs', 'remote/remote.mjs'],
-  ['/audio.mjs', 'remote/audio.mjs'],
-  ['/input.mjs', 'remote/input.mjs'],
-  ['/display.mjs', 'remote/display.mjs'],
-  ['/resources.mjs', 'remote/resources.mjs'],
-  ['/mse.mjs', 'remote/mse.mjs'],
-  ['/remote.css', 'remote/remote.css'],
-  ['/workspace.css', 'remote/workspace.css'],
-  ['/layout.mjs', 'remote/layout.mjs'],
-  ['/theme.css', 'remote/theme.css'],
-  ['/app.webmanifest', 'remote/app.webmanifest'],
   ['/icon.png', 'src-tauri/icons/icon.png'],
+  ['/app.webmanifest', 'remote/app.webmanifest'],
 ])
+for (const name of readdirSync(new URL('../remote/', import.meta.url))) {
+  if (/^[a-z-]+\.(mjs|css)$/.test(name)) assets.set('/' + name, 'remote/' + name)
+}
 
 // Static page, mocked network boundary. Never connect to an ADB server, real LAN or phone here.
 async function fixture(
@@ -224,6 +219,26 @@ async function fixture(
   }
 }
 
+test('the login card fits portrait and landscape without a display setting', async ({ page }) => {
+  const { actions, requests } = await fixture(page)
+  await expect(page.locator('#login-form select')).toHaveCount(1)
+  await expect(page.locator('#login-theme')).toBeVisible()
+  await expect(page.locator('#login-form')).not.toContainText('连接时手机屏幕')
+  for (const [width, height] of [
+    [320, 568],
+    [390, 844],
+    [568, 320],
+    [844, 390],
+  ]) {
+    await page.setViewportSize({ width, height })
+    await expect(page.locator('#connect')).toBeInViewport({ ratio: 1 })
+    await expect(page.locator('#password')).toBeInViewport({ ratio: 1 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+  }
+  expect(actions).toEqual([])
+  expect(requests.streams).toEqual([])
+})
+
 test('mobile password autofill survives the initial session check and clears on logout', async ({
   page,
 }) => {
@@ -403,15 +418,16 @@ test('panel control requires a connected phone and survives video changes until 
     ws.send('ready')
   })
   const { login, actions, setOnline } = await fixture(page, { live: true })
-  await expect(page.locator('#login-screen')).toHaveValue('keep')
-  await page.selectOption('#login-screen', 'off')
+  await expect(page.locator('#login-form')).not.toContainText('连接时手机屏幕')
   setOnline(false)
   await login(false)
   await expect(page.locator('#state')).toHaveText('等待重连')
   expect(panels).toEqual([])
-  setOnline(true)
   await page.click('#more')
-  await expect(page.locator('#connect-screen')).toHaveValue('off')
+  await expect(page.locator('#connect-screen')).toHaveValue('keep')
+  await page.selectOption('#connect-screen', 'off')
+  expect(panels).toEqual([])
+  setOnline(true)
   await page.selectOption('#stream-mode', 'jpeg')
   await expect(page.locator('#display')).toBeVisible()
   await expect.poll(() => panels).toEqual(['open'])
@@ -423,10 +439,11 @@ test('panel control requires a connected phone and survives video changes until 
   await page.click('#logout')
   await expect.poll(() => panels).toEqual(['closed'])
   await page.reload()
-  await expect(page.locator('#login-screen')).toHaveValue('wake')
+  await expect(page.locator('#login-form')).not.toContainText('连接时手机屏幕')
   await login()
+  await expect(page.locator('#connect-screen')).toHaveValue('wake')
   await expect(page.locator('#display')).toBeVisible()
-  expect(actions).toEqual([{ op: 'key', key: 'wake' }])
+  await expect.poll(() => actions).toEqual([{ op: 'key', key: 'wake' }])
   expect(panels).toEqual(['closed'])
 })
 
@@ -443,14 +460,16 @@ test('panel-only mode can be cancelled with wake without changing the saved pref
     })
     ws.send('ready')
   })
+  await page.addInitScript(() => localStorage.setItem('aaphone.screenOnConnect', 'off'))
   const { login, actions } = await fixture(page, { live: true })
-  await page.selectOption('#login-screen', 'off')
-  await expect(page.locator('#login-screen')).toBeInViewport({ ratio: 1 })
-  expect((await page.locator('#login-screen').boundingBox()).width).toBeGreaterThan(145)
+  expect(opened).toBe(0)
   await login()
   await expect(page.locator('#display')).toBeVisible()
   await page.click('#more')
   await page.click('#sections [data-section=device]')
+  await expect(page.locator('#connect-screen')).toHaveValue('off')
+  await expect(page.locator('#connect-screen')).toBeVisible()
+  expect((await page.locator('#connect-screen').boundingBox()).width).toBeGreaterThan(145)
   await page.click('[data-key="wake"]')
   await expect.poll(() => released).toBe(true)
   await page.click('#more')
@@ -461,10 +480,19 @@ test('panel-only mode can be cancelled with wake without changing the saved pref
   expect(actions).toEqual([{ op: 'key', key: 'wake' }])
 })
 
+// Exercise server rejection independently of browser codec availability.
+// The server returns "unavailable" before the first encoded packet arrives.
+async function unavailableDirectStream(page) {
+  await page.addInitScript(() => {
+    window.VideoDecoder ??= class {}
+  })
+  return fixture(page, { live: true })
+}
+
 test('direct mode never selects a conversion or screenshot after a failure or retry', async ({
   page,
 }) => {
-  const { login, requests } = await fixture(page, { live: true })
+  const { login, requests } = await unavailableDirectStream(page)
   await expect(page.locator('#remember')).not.toBeChecked()
   await page.check('#remember')
   await login(false)
@@ -518,12 +546,7 @@ test('resolution and bitrate stay together in settings and sync with the full-sc
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 560 })
-  // This case exercises request settings even on WebKit builds without a
-  // video decoder. The mocked server returns "unavailable" before decoding.
-  await page.addInitScript(() => {
-    window.VideoDecoder ??= class {}
-  })
-  const { login, requests } = await fixture(page, { live: true })
+  const { login, requests } = await unavailableDirectStream(page)
   await login(false)
   await expect(page.locator('#recovery')).toBeVisible()
   await page.click('#open-settings')
@@ -692,7 +715,7 @@ test('HEVC uses the selected codec and bitrate and maps the entire aligned pictu
 test('temporary downscaling requires explicit consent and cannot override fixed choices', async ({
   page,
 }) => {
-  const { login, requests } = await fixture(page, { live: true })
+  const { login, requests } = await unavailableDirectStream(page)
   await login(false)
   await expect(page.locator('#recovery')).toBeVisible()
   await page.click('#open-settings')
@@ -938,7 +961,7 @@ test('a slow decoder waits for a new keyframe on the same connection and reports
 })
 
 test('unavailable HEVC offers explicit H.264 recovery and never selects JPEG', async ({ page }) => {
-  const { login, requests } = await fixture(page, { live: true })
+  const { login, requests } = await unavailableDirectStream(page)
   await login(false)
   await expect(page.locator('#recovery')).toBeVisible()
   await expect(page.locator('#use-avc')).toBeHidden()
@@ -975,8 +998,8 @@ test('without H.264 support login still wakes once without opening a video socke
     delete window.MediaSource
     delete window.ManagedMediaSource
   })
+  await page.addInitScript(() => localStorage.setItem('aaphone.screenOnConnect', 'wake'))
   const { login, requests, actions } = await fixture(page)
-  await page.selectOption('#login-screen', 'wake')
   await login(false)
   await expect(page.locator('#hint')).toContainText('不支持 H.264')
   await expect.poll(() => actions).toEqual([{ op: 'key', key: 'wake' }])

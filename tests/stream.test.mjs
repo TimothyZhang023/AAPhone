@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { openStream } from '../remote/stream.mjs'
 import { hevcFixture } from './hevc-fixture.mjs'
 import {
   presentedFrames,
@@ -329,4 +330,66 @@ test('stalled MediaSource discards unappended predictions and resumes on a conti
     if (original === undefined) delete globalThis.window
     else globalThis.window = original
   }
+})
+
+test('JPEG decoding drops queued frames on close and only paints the latest waiting frame', async (t) => {
+  const sockets = [],
+    drawn = [],
+    released = [],
+    pending = []
+  const callbacks = {
+    rate: { received() {} },
+    draw: (image) => drawn.push(image.id),
+    unavailable: assert.fail,
+    reconnect: assert.fail,
+  }
+  const options = { jpeg: true, fps: 60, size: 0 }
+  class Socket {
+    constructor() {
+      sockets.push(this)
+    }
+    close() {
+      this.closed = true
+    }
+    receive(size) {
+      this.onmessage({ data: new ArrayBuffer(size) })
+    }
+  }
+  t.mock.property(globalThis, 'WebSocket', Socket)
+  globalThis.location = { host: 'remote.invalid' }
+  // Give each synthetic packet a distinct length so the selected frame is observable.
+  globalThis.createImageBitmap = (blob) =>
+    new Promise((resolve) => {
+      const id = blob.size
+      pending.push(() => resolve({ id, close: () => released.push(id) }))
+    })
+  t.after(() => {
+    delete globalThis.location
+    delete globalThis.createImageBitmap
+  })
+
+  const old = openStream(options, callbacks)
+  t.after(() => old.close())
+  sockets[0].receive(20)
+  sockets[0].receive(21)
+  old.close()
+  assert.equal(sockets[0].closed, true)
+  assert.equal(sockets[0].onmessage, null)
+  const active = openStream(options, callbacks)
+  t.after(() => active.close())
+  sockets[1].receive(30)
+  sockets[1].receive(31)
+  sockets[1].receive(32)
+  pending[0]()
+  await Promise.resolve()
+  assert.deepEqual(drawn, [])
+  assert.deepEqual(released, [20])
+  assert.equal(pending.length, 2)
+  pending[1]()
+  await Promise.resolve()
+  pending[2]()
+  await Promise.resolve()
+  assert.equal(pending.length, 3)
+  assert.deepEqual(drawn, [30, 32])
+  assert.deepEqual(released, [20, 30, 32])
 })

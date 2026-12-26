@@ -7,7 +7,6 @@ import {
   close,
   el,
   error,
-  field,
   foot,
   icon,
   input,
@@ -31,14 +30,22 @@ import {
 import { resourcePanel } from '../remote/resources.mjs'
 import { Preview } from './preview'
 import { AppPreferences } from './preferences'
-import { connectScreen, screenFields } from './screen'
+import { screenFields } from './screen'
+import { connectScreen, DeviceConnection } from './connection'
+import { connectionDialog } from './connection-dialog'
 import { pluginSetup, settings } from './settings'
 
 export class Devices {
   private resources = resourcePanel($('resources'))
-  private state?: Status
+  private readonly connection = new DeviceConnection(() => {
+    this.detailsAt = 0
+    return this.refresh()
+  })
+  private get state() {
+    return this.connection.state
+  }
   private info?: Info
-  readonly preferences = new AppPreferences(this)
+  readonly preferences = new AppPreferences(this.connection, error)
   private preview = new Preview(
     (value) => this.inputDialog(value),
     () => screenFields(this),
@@ -47,8 +54,6 @@ export class Devices {
   private infoId = 0
   private detailsAt = 0
   private rendered = ''
-  private maintaining = false
-  private reapplyScreen = false
   onRefresh?: (revision?: Status['inboxRevision']) => Promise<void>
   get version() {
     return this.state?.version ?? '—'
@@ -57,10 +62,10 @@ export class Devices {
     return this.state?.adb ?? '未找到'
   }
   get current() {
-    return this.state?.active ?? null
+    return this.connection.current
   }
   get selected() {
-    return this.state?.selected ?? this.current
+    return this.connection.selected
   }
   get receiver() {
     return this.state?.receiver
@@ -111,7 +116,6 @@ export class Devices {
   async refresh(manual = false) {
     // A selection made during a poll must be followed by a fresh read.
     if (this.reading) await this.reading
-    if (this.maintaining) return
     if (!this.reading)
       this.reading = this.readStatus(manual).finally(() => {
         this.reading = undefined
@@ -132,21 +136,10 @@ export class Devices {
       const visible = !document.hidden && !document.body.classList.contains('focus')
       const showDevice = visible && document.body.classList.contains('with-panel')
       if (!this.state) await this.preferences.ready
-      const next = await call<Status>('status', { resources: showDevice })
-      if (this.maintaining) return
+      const update = await this.connection.poll(showDevice)
+      if (!update) return
+      const { next, changed, connected } = update
       this.resources(next.active && !next.minimized ? next.resources : null)
-      // A fast USB reconnect can replace the transport without an offline poll.
-      const connected =
-        next.active &&
-        (this.reapplyScreen ||
-          next.active !== this.current ||
-          next.activeTransportId !== this.state?.activeTransportId)
-          ? next.active
-          : null
-      this.reapplyScreen = false
-      const changed =
-        next.active !== this.current || next.selected !== this.state?.selected || !this.state
-      this.state = next
       if (connected) {
         void connectScreen(connected, this.preferences.screen).catch((e) => {
           if (this.current === connected) error('未能设置手机屏幕 · ' + String(e))
@@ -274,212 +267,18 @@ export class Devices {
     }
   }
 
-  async reconnect(serial = this.selected, announce = true) {
-    if (!serial) throw new Error('请先选择一台手机')
-    if (serial !== this.selected) throw new Error('目标手机已切换，请重新选择')
-    await this.maintenance({ kind: 'reconnect', serial }, announce)
+  async reconnect(serial = this.selected) {
+    await this.connection.reconnect(serial)
+    toast('已请求重新连接当前手机')
   }
 
   async restartAdb() {
-    await this.maintenance({ kind: 'restart_server' })
-  }
-
-  private async maintenance(
-    action: { kind: 'reconnect'; serial: string } | { kind: 'restart_server' },
-    announce = true,
-  ) {
-    if (this.maintaining) throw new Error('正在重连，请稍候')
-    this.maintaining = true
-    try {
-      await this.reading
-      await call('adb_maintenance', { action })
-      // A restarted server can reuse IDs. Older ADB versions may not supply IDs.
-      this.reapplyScreen = action.kind === 'restart_server' || this.state?.activeTransportId == null
-      if (announce) toast(action.kind === 'reconnect' ? '已请求重新连接当前手机' : '本机 ADB 服务已重启')
-    } finally {
-      this.maintaining = false
-      this.detailsAt = 0
-      await this.refresh()
-    }
+    await this.connection.restartAdb()
+    toast('本机 ADB 服务已重启')
   }
 
   connectDialog(wireless = false) {
-    const active = show('连接设备')
-    const tabs = el('div', 'tabs')
-    const usb = button(
-      '设备列表',
-      () => this.connectDialog(false),
-      wireless ? 'tab' : 'tab active',
-      'Cable',
-    )
-    const wifi = button(
-      '无线调试',
-      () => this.connectDialog(true),
-      wireless ? 'tab active' : 'tab',
-      'Wifi',
-    )
-    tabs.append(usb, wifi)
-    body.append(tabs)
-    if (!wireless) {
-      const list = el('div', 'choice-list')
-      for (const d of this.state?.devices ?? []) {
-        const row = button(
-          '',
-          async () => {
-            await call('select_device', { serial: d.serial })
-            await this.refresh()
-            if (active()) close()
-          },
-          'choice',
-        )
-        row.disabled = d.state !== 'device'
-        const text = el('div', 'device-copy')
-        text.append(
-          el('strong', '', d.model),
-          el('small', '', d.serial + ' · ' + transports[d.transport]),
-        )
-        row.append(icon(d.transport === 'wireless' ? 'Wifi' : 'Smartphone'), text)
-        if (d.state !== 'device')
-          row.append(el('small', '', d.state === 'unauthorized' ? '等待授权' : d.state))
-        else row.append(icon(d.serial === this.current ? 'Check' : 'ChevronRight'))
-        list.append(row)
-      }
-      if (!list.childElementCount)
-        list.append(
-          note(
-            '未检测到设备。使用支持数据传输的 USB 线连接手机，打开开发者选项中的 USB 调试，然后在手机上允许连接。',
-            'callout',
-          ),
-        )
-      if (this.state?.selected)
-        list.append(
-          button(
-            '恢复自动选择',
-            async () => {
-              await call('select_device', { serial: null })
-              await this.refresh()
-              if (active()) close()
-            },
-            'btn flat',
-            'RefreshCw',
-          ),
-        )
-      body.append(
-        list,
-        note('自动选择只在一台设备在线时生效。手动选定后会等待该设备重连。'),
-        ...screenFields(this),
-        ...(this.state?.supportsDrop
-          ? [note('连接后可将文件拖入桌面窗口，普通文件保存到手机「下载」，APK 自动安装。')]
-          : []),
-      )
-      const serial = this.selected
-      foot.append(
-        button('连接设置', () => settings(this, 'network'), 'btn flat', 'Settings2'),
-        ...(serial
-          ? [
-              button(
-                '重连当前手机',
-                async () => {
-                  await this.reconnect(serial)
-                  if (active()) close()
-                },
-                'btn',
-                'Cable',
-              ),
-            ]
-          : []),
-        button(
-          '刷新列表',
-          async () => {
-            await this.refresh()
-            if (active()) this.connectDialog(false)
-          },
-          'btn',
-          'RefreshCw',
-        ),
-      )
-      return
-    }
-    const address = input('IP 地址和连接端口', this.state?.wireless ?? '')
-    const remember = check('记住此连接地址，断线后自动重试', !!this.state?.wireless)
-    const found = el('div', 'candidates')
-    body.append(
-      note('在手机的「开发者选项 → 无线调试」中查看地址。首次使用请先配对。'),
-      field('连接地址', address),
-      found,
-      remember.holder,
-      ...screenFields(this),
-    )
-    void call<string[]>('wireless_devices')
-      .then((devices) => {
-        if (!active() || !devices.length) return
-        for (const d of devices)
-          found.append(
-            button(
-              d,
-              () => {
-                address.value = d
-              },
-              'tag',
-              'Wifi',
-            ),
-          )
-      })
-      .catch(() => {})
-    const details = el('details')
-    details.append(el('summary', '', '首次连接 · 使用配对码'))
-    const pairAddress = input('IP 地址和配对端口')
-    const code = input('六位配对码', '', 'password')
-    code.maxLength = 6
-    code.inputMode = 'numeric'
-    details.append(
-      note('点手机上的「使用配对码配对设备」。配对端口通常与连接端口不同。'),
-      field('配对地址', pairAddress),
-      field('配对码', code),
-      button(
-        '配对',
-        async () => {
-          const value = code.value
-          code.value = ''
-          await call('pair', { address: pairAddress.value, code: value })
-          if (active()) {
-            details.open = false
-            address.focus()
-          }
-          toast('配对成功，请填写连接端口')
-        },
-        'btn',
-        'Check',
-      ),
-    )
-    body.append(details)
-    if (this.state?.wireless)
-      foot.append(
-        button(
-          '停止自动重连',
-          async () => {
-            await call('forget_wireless')
-            await this.refresh()
-            if (active()) this.connectDialog(true)
-          },
-          'btn flat',
-        ),
-      )
-    const connect = button(
-      '连接',
-      async () => {
-        await call('connect', { address: address.value, remember: remember.control.checked })
-        await this.refresh()
-        if (active()) close()
-        toast('无线设备已连接')
-      },
-      'btn primary',
-      'Wifi',
-    )
-    address.onkeydown = (e) => {
-      if (e.key === 'Enter') connect.click()
-    }
-    foot.append(connect)
+    connectionDialog(this, this.connection, wireless)
   }
 
   async capture() {

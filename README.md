@@ -57,7 +57,7 @@ Windows 启动时保持原有宽度，高度自动填满当前显示器的可用
 
 屏幕选项有变化且保存成功时，AAPhone 会通过 ADB 重连当前手机一次，投屏会短暂中断。没有在线手机时，设置在下次连接时生效。取消、保存失败、只调整画质或更改其他设置都不会触发重连。
 
-网页端可在登录页、电脑网页的「手机屏幕与方向」或手机网页的「⋯ → 手机控制」中选择。每个浏览器单独记住选择，下次连接时生效。网页设置不会重连电脑的 ADB。
+登录后，在电脑网页的「手机屏幕与方向」或手机网页的「⋯ → 手机控制」中设置「连接时手机屏幕」。每个浏览器单独记住选择，下次连接时自动应用。网页登录页无需重复选择，调整网页设置不会重连电脑的 ADB。
 
 - **保持原状**（默认）不主动改变屏幕状态。
 - **点亮屏幕**会唤醒手机，仍需自行解锁。
@@ -215,4 +215,4 @@ Linux 和 macOS 构建见[开发说明](docs/development.md#github-actions)，�
 | `plugins/aaphone-dots/`         | 账号侧任务委派技能，不包含本地程序或连接凭据    |
 | `scripts/`、`tests/`            | 构建、安装、插件检查及集成测试                  |
 
-开发与联调见 [开发说明](docs/development.md)，工具参数与通知示例见 [MCP 接口](docs/mcp.md)。仓库中的 scrcpy 服务端固定为 [5.0.1](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1)，对应 [Apache 2.0 许可](crates/core/assets/scrcpy-LICENSE.txt)。桌面投屏使用 WebCodecs 解码，ADB 连接和控制通道由本机 Rust 管理。
+开发与联调见 [开发说明](docs/development.md)，桌面功能规划见 [Tauri 能力评估](docs/tauri.md)，工具参数与通知示例见 [MCP 接口](docs/mcp.md)。仓库中的 scrcpy 服务端固定为 [5.0.1](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1)，对应 [Apache 2.0 许可](crates/core/assets/scrcpy-LICENSE.txt)。桌面投屏使用 WebCodecs 解码，ADB 连接和控制通道由本机 Rust 管理。
