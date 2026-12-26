@@ -1,4 +1,13 @@
 {
+  "portableDocs": [
+    "README.md",
+    "docs/guide.md",
+    "docs/architecture.md",
+    "docs/development.md",
+    "docs/mcp.md",
+    "docs/tauri.md",
+    "crates/core/assets/scrcpy-LICENSE.txt"
+  ],
   "local": [
     "plugin.json",
     "mcp.json",

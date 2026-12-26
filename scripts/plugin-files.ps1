@@ -4,3 +4,4 @@ $localPluginFiles = @($files.local | ForEach-Object {
     if ($_ -eq 'bin/aaphone-mcp') { "$_.exe" } else { $_ }
 })
 $dotsPluginFiles = @($files.dots)
+$portableDocs = @($files.portableDocs)

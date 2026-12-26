@@ -55,12 +55,22 @@ version=$(node -p 'require("./package.json").version')
 name="AAPhone-$os-$arch"
 package="$work/$name"
 out="$PWD/out/$os-$arch"
-mkdir -p "$package/scripts" "$package/docs" "$out"
-cp README.md out/THIRD-PARTY.txt "$package/"
+mkdir -p "$package/scripts" "$out"
+cp out/THIRD-PARTY.txt "$package/"
 cp src-tauri/resources/aaphone.apk "$package/AAPhone.apk"
-cp docs/{development,mcp}.md "$package/docs/"
 cp scripts/{install-plugin.mjs,plugin-files.json,check-codex.mjs,check-phone.mjs} "$package/scripts/"
-node --input-type=module -e 'import {stagePlugin} from "./scripts/install-plugin.mjs"; stagePlugin(process.argv[1], process.argv[2])' "$package" "$release/aaphone-mcp"
+node --input-type=module - "$package" "$release/aaphone-mcp" <<'NODE'
+import { copyFileSync, mkdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { stagePlugin } from './scripts/install-plugin.mjs'
+const [folder, binary] = process.argv.slice(2)
+for (const file of JSON.parse(readFileSync('scripts/plugin-files.json', 'utf8')).portableDocs) {
+  const dest = join(folder, file)
+  mkdirSync(dirname(dest), { recursive: true })
+  copyFileSync(file, dest)
+}
+stagePlugin(folder, binary)
+NODE
 plugin="$package/plugins/aaphone/bin/aaphone-mcp"
 test -x "$plugin"
 if [[ "$os" == linux ]]; then

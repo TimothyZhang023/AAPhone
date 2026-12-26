@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
+import { posix } from 'node:path'
 import { createHash } from 'node:crypto'
 
 const read = (path) => readFileSync(path, 'utf8')
@@ -49,6 +50,35 @@ test('isolated Dots skill and native skill match their directories and invocatio
   }
   const dotsFiles = json('scripts/plugin-files.json').dots.join('\n')
   assert.doesNotMatch(dotsFiles, /\.exe|mcp\.json|\.apk|\.mjs|\.sqlite/)
+})
+
+test('portable documentation includes all local links and their target sections', () => {
+  const { portableDocs } = json('scripts/plugin-files.json')
+  const contents = new Map(portableDocs.map((file) => [file, read(file)]))
+  assert.equal(contents.size, portableDocs.length)
+  assert.ok(contents.has('README.md'))
+  for (const name of readdirSync('docs').filter((file) => file.endsWith('.md'))) {
+    assert.ok(contents.has('docs/' + name), 'Not in the portable package: ' + name)
+  }
+  for (const [file, source] of contents) {
+    if (!file.endsWith('.md')) continue
+    for (const [, url] of source.matchAll(/\]\(([^)\s]+)\)/g)) {
+      if (url.startsWith('https://')) continue
+      const [relative, anchor] = decodeURIComponent(url).split('#')
+      const target = relative ? posix.join(posix.dirname(file), relative) : file
+      const destination = contents.get(target)
+      assert.ok(destination, file + ' links outside the portable package: ' + url)
+      if (!anchor) continue
+      const sections = Array.from(destination.matchAll(/^#{1,6} (.+)$/gm), ([, title]) =>
+        title
+          .trim()
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}_ -]/gu, '')
+          .replaceAll(' ', '-'),
+      )
+      assert.ok(sections.includes(anchor), file + ' links to a missing section: ' + url)
+    }
+  }
 })
 
 test('desktop permissions cover only local event subscriptions and theme changes', () => {

@@ -36,10 +36,6 @@ function Write-ReleaseArchive {
 $portable = [ordered]@{
     'AAPhone.exe' = "$out/AAPhone.exe"
     'AAPhone.apk' = "$out/AAPhone.apk"
-    'README.md' = "$root/README.md"
-    'docs/development.md' = "$root/docs/development.md"
-    'docs/mcp.md' = "$root/docs/mcp.md"
-    'crates/core/assets/scrcpy-LICENSE.txt' = "$root/crates/core/assets/scrcpy-LICENSE.txt"
     'THIRD-PARTY.txt' = "$out/THIRD-PARTY.txt"
     'scripts/install-plugin.ps1' = "$root/scripts/install-plugin.ps1"
     'scripts/plugin-files.ps1' = "$root/scripts/plugin-files.ps1"
@@ -47,6 +43,9 @@ $portable = [ordered]@{
     'scripts/check-phone.mjs' = "$root/scripts/check-phone.mjs"
     'scripts/check-codex.mjs' = "$root/scripts/check-codex.mjs"
     '.agents/plugins/marketplace.json' = "$root/.agents/plugins/marketplace.json"
+}
+foreach ($name in $portableDocs) {
+    $portable[$name] = "$root/$name"
 }
 $local = [ordered]@{}
 foreach ($name in $localPluginFiles) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -39,6 +39,12 @@ test('MCP advertises typed Android tools and a single subscribable resource', as
   assert.equal(hello.capabilities.resources.subscribe, true)
   const { tools } = await client.request('tools/list')
   const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
+  const guide = await readFile(new URL('../docs/mcp.md', import.meta.url), 'utf8')
+  const documented = Array.from(
+    guide.matchAll(/^\|\s*`((?:android|notifications)_\w+)`\s*\|/gm),
+    ([, name]) => name,
+  )
+  assert.deepEqual(documented.sort(), Object.keys(byName).sort(), 'Document each advertised tool once')
   assert.deepEqual(
     Object.keys(byName).sort(),
     [

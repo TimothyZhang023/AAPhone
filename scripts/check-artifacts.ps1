@@ -48,11 +48,7 @@ function Assert-ReleaseArchive {
     }
 }
 
-$portable = $bundled + @(
-    'README.md'
-    'docs/development.md'
-    'docs/mcp.md'
-    'crates/core/assets/scrcpy-LICENSE.txt'
+$portable = $bundled + $portableDocs + @(
     'scripts/install-plugin.ps1'
     'scripts/plugin-files.ps1'
     'scripts/plugin-files.json'
