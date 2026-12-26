@@ -13,6 +13,44 @@ export function videoChunk(config, bytes, key, timestamp) {
   return { type: key ? 'key' : 'delta', timestamp, data, transfer: [data.buffer] }
 }
 
+// A cold hardware decoder may still be opening its GPU device while
+// packets arrive. Keep the short steady-state limit once output catches up.
+// Extra room is bounded by source rate, wall time and compressed bytes.
+export class DecodeQueue {
+  constructor(fps, steady) {
+    this.steady = steady
+    this.initial = Math.max(steady, fps)
+    this.reset()
+  }
+
+  reset(bytes = 0) {
+    this.until = performance.now() + 1000
+    this.bytes = bytes
+    this.first = true
+  }
+
+  output(depth) {
+    if (!this.until) return
+    if (depth <= this.steady / 2) {
+      this.until = 0
+    } else if (this.first) {
+      // The first decoded frame can arrive with a substantial backlog.
+      // Give it one bounded chance to drain, never a sliding deadline.
+      const now = performance.now()
+      this.until = now < this.until ? now + 700 : 0
+      this.first = false
+    }
+  }
+
+  full(depth, size) {
+    if (this.until) {
+      this.bytes += size
+      if (this.bytes > 6 * 1024 * 1024 || performance.now() >= this.until) this.until = 0
+    }
+    return depth >= (this.until ? this.initial : this.steady)
+  }
+}
+
 // Minimal ISO BMFF writer for the single AVC or HEVC track emitted by scrcpy.
 // The phone encoder is configured with no B-frames. Samples arrive in decode
 // order and DTS equals PTS. Never decode pixels or run another encoder here.
@@ -224,6 +262,33 @@ export function initialization(config, width, height) {
   )
 }
 
+// One sample per fragment. The box layout, track and trun flags never change.
+// Build the header once. Patch only the per-frame integers in the final buffer.
+const fragmentHeader = (() => {
+  const mfhd = full('mfhd', 0, zeros(4))
+  const tfhd = full('tfhd', 0x020000, u32(1))
+  const tfdt = full('tfdt', 0x01000000, zeros(8))
+  const trun = full('trun', 0x701, u32(1), zeros(16))
+  const moof = box('moof', mfhd, box('traf', tfhd, tfdt, trun))
+  const header = concat(moof, box('mdat'))
+  const decodeTime = moof.length - trun.length - 8
+  const sampleFields = moof.length - 12
+  new DataView(header.buffer).setUint32(sampleFields - 4, header.length)
+  return (key, sequence, dts, duration, size) => {
+    const sample = zeros(header.length + size)
+    sample.set(header)
+    const view = new DataView(sample.buffer)
+    view.setUint32(8 + mfhd.length - 4, sequence)
+    view.setUint32(decodeTime, Math.floor(dts / 2 ** 32))
+    view.setUint32(decodeTime + 4, dts)
+    view.setUint32(sampleFields, duration)
+    view.setUint32(sampleFields + 4, size)
+    view.setUint32(sampleFields + 8, key ? 0x02000000 : 0x01010000)
+    view.setUint32(moof.length, size + 8)
+    return sample
+  }
+})()
+
 export function fragment(bytes, key, sequence, dts, duration, type = 'avc1') {
   let parts = units(bytes)
   if (type === 'hvc1') {
@@ -231,29 +296,9 @@ export function fragment(bytes, key, sequence, dts, duration, type = 'avc1') {
     if (!parts.length || parts.some((n) => n.length < 2)) throw Error('缺少 H.265 图像')
   }
   const size = parts.reduce((n, part) => n + 4 + part.length, 0)
-  const trun = full(
-    'trun',
-    0x701,
-    u32(1),
-    u32(0),
-    u32(duration),
-    u32(size),
-    u32(key ? 0x02000000 : 0x01010000),
-  )
-  const tfdt = full('tfdt', 0x01000000, u32(Math.floor(dts / 2 ** 32)), u32(dts))
-  const moof = box(
-    'moof',
-    full('mfhd', 0, u32(sequence)),
-    box('traf', full('tfhd', 0x020000, u32(1)), tfdt, trun),
-  )
-  // trun is the final box. Its data_offset points beyond the mdat header.
-  new DataView(moof.buffer).setUint32(moof.length - trun.length + 16, moof.length + 8)
-  const sample = zeros(moof.length + 8 + size)
-  sample.set(moof)
-  sample.set(u32(size + 8), moof.length)
-  sample.set(text('mdat'), moof.length + 4)
+  const sample = fragmentHeader(key, sequence, dts, duration, size)
   const view = new DataView(sample.buffer)
-  let offset = moof.length + 8
+  let offset = sample.length - size
   for (const part of parts) {
     view.setUint32(offset, part.length)
     sample.set(part, offset + 4)

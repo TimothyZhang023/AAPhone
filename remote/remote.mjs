@@ -9,7 +9,14 @@ import {
   streamSummary,
   targetMbps,
 } from './display.mjs'
-import { configuration, mediaSource, playVideo, videoChunk, videoTimestamp } from './mse.mjs'
+import {
+  configuration,
+  DecodeQueue,
+  mediaSource,
+  playVideo,
+  videoChunk,
+  videoTimestamp,
+} from './mse.mjs'
 import { bindPhoneInput } from './input.mjs'
 import { resourcePanel, watchResources } from './resources.mjs'
 import { bindSound } from './audio.mjs'
@@ -227,7 +234,10 @@ function present(w, h, mode, player = false, frames = 1) {
   }
   rate.tick(frames, player ? native : undefined)
   resizing = false
-  if (native.hidden === player) native.hidden = !player
+  if (native.hidden === player) {
+    native.hidden = !player
+    if (mode === 'live') describeLive(w, h, player)
+  }
   if (!w || !h || w > 8192 || h > 8192) throw Error('画面尺寸异常')
   if (canvas.width !== w || canvas.height !== h || canvas.hidden) {
     const adapt =
@@ -463,7 +473,7 @@ function describeMode() {
         : '手动码率保持固定。')
 }
 describeMode()
-async function start(usePlayer = false) {
+async function start() {
   sound.switching()
   const id = reset('正在连接手机…')
   if (document.hidden) return
@@ -480,7 +490,7 @@ async function start(usePlayer = false) {
     connectPhone()
     if (mode.value === 'still') return snapshot(id)
     const jpeg = mode.value === 'jpeg'
-    const player = usePlayer || typeof VideoDecoder !== 'function'
+    const player = typeof VideoDecoder !== 'function'
     if (!jpeg && player && !mediaSource())
       return unavailable('此浏览器不支持 ' + codecName() + ' 直传。请手动选择其他传输模式。')
     live(id, jpeg, player)
@@ -502,7 +512,7 @@ function live(id, jpeg, player) {
   let rendering = false,
     queued
   const fps = Number(fpsLimit.value)
-  const maxPending = Math.max(3, Math.ceil(fps * 0.08))
+  const queue = new DecodeQueue(fps, Math.max(3, Math.ceil(fps * 0.08)))
   // A decoder with a single frame in flight can output a steady 60 FPS
   // while always trailing the newest packet. Suppress only bursts closer
   // than half the requested frame interval. Always draw the final frame.
@@ -582,12 +592,23 @@ function live(id, jpeg, player) {
   }
   function decoderFailed() {
     if (id !== generation) return
-    // Both paths consume the same codec. Never request JPEG or
-    // screenshots automatically, even on a codec error or network timeout.
-    if (!player && mediaSource()) void start(true)
-    else fail('浏览器未能解码 ' + name)
+    // Both decoders use the same byte stream. Retain the socket, audio,
+    // rate controller and Android capture when switching to MSE.
+    if (!player && config && mediaSource()) {
+      const waiting = needKey
+      player = true
+      try {
+        configure(config)
+        if (!waiting) resync()
+        return
+      } catch {
+        // A browser can support MediaSource but reject this codec/profile.
+      }
+    }
+    fail('浏览器未能解码 ' + name)
   }
   function configure(bytes) {
+    config = undefined
     const params = configuration(bytes, format)
     closeDecoder()
     config = bytes
@@ -606,10 +627,13 @@ function live(id, jpeg, player) {
       )
       return
     }
+    queue.reset(bytes.byteLength)
     const current = new VideoDecoder({
       output(frame) {
         try {
           if (id !== generation || decoder !== current) return
+          queue.output(current.decodeQueueSize)
+          if (newestTimestamp - frame.timestamp > 100000) return
           const now = performance.now()
           if (frame.timestamp < newestTimestamp && now - lastDraw < burstInterval) return
           draw(frame, frame.displayWidth, frame.displayHeight, 'live')
@@ -662,7 +686,7 @@ function live(id, jpeg, player) {
       if (decoder.push(bytes, key, timestamp) === false) resync()
       return
     }
-    if (decoder && decoder.decodeQueueSize >= maxPending) {
+    if (decoder && queue.full(decoder.decodeQueueSize, bytes.byteLength)) {
       closeDecoder()
       if (!key) return resync()
     }

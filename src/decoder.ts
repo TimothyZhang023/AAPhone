@@ -1,4 +1,4 @@
-import { configuration, playVideo, videoChunk, videoTimestamp } from '../remote/mse.mjs'
+import { configuration, DecodeQueue, playVideo, videoChunk, videoTimestamp } from '../remote/mse.mjs'
 
 type Output = {
   draw: (frame: VideoFrame | HTMLVideoElement, frames: number) => void
@@ -14,8 +14,11 @@ export class DesktopDecoder {
   private needKey = true
   private config?: Uint8Array<ArrayBuffer>
   private pending?: VideoFrame
-  private animation?: number
-  private readonly limit: number
+  private drawTimer?: number
+  private lastDraw = 0
+  private lastTimestamp?: number
+  private newestTimestamp = 0
+  private readonly queue: DecodeQueue
   private received = 0
   private decoded = 0
   private merged = 0
@@ -25,11 +28,11 @@ export class DesktopDecoder {
   constructor(
     private format: 'h264' | 'h265',
     private fps: number,
-    readonly acceleration: HardwareAcceleration,
+    public acceleration: HardwareAcceleration,
     private output: Output,
-    readonly media?: HTMLVideoElement,
+    public media?: HTMLVideoElement,
   ) {
-    this.limit = Math.max(4, Math.ceil(fps * 0.12))
+    this.queue = new DecodeQueue(fps, Math.max(4, Math.ceil(fps * 0.12)))
   }
 
   report(now: number) {
@@ -41,21 +44,49 @@ export class DesktopDecoder {
 
   private present(frame: VideoFrame) {
     this.decoded++
+    // Startup may release many reference frames at once. Keep decoding
+    // the whole chain, but do not display pictures far behind its tip.
+    if (this.newestTimestamp - frame.timestamp > 100000) {
+      frame.close()
+      this.merged++
+      return
+    }
     if (this.pending) {
       this.pending.close()
       this.merged++
+      this.pending = frame
+      return
+    }
+    // Submit regular frames directly. Smooth early arrivals using the
+    // source timestamps, without adding a full display tick of latency.
+    // Never postpone a pending deadline or queue more than one frame.
+    if (this.lastTimestamp !== undefined) {
+      const interval = (frame.timestamp - this.lastTimestamp) / 1000
+      const due = this.lastDraw + Math.min(15, interval * 0.9) - performance.now()
+      if (due <= 0) return this.draw(frame)
+      this.drawTimer = window.setTimeout(this.flush, Math.min(10, due))
+    } else {
+      // The initial decoder burst can contain several frames in one task.
+      this.drawTimer = window.setTimeout(this.flush, 0)
     }
     this.pending = frame
-    this.animation ??= requestAnimationFrame(() => {
-      this.animation = undefined
-      const latest = this.pending!
-      this.pending = undefined
-      try {
-        this.output.draw(latest, 1)
-      } finally {
-        latest.close()
-      }
-    })
+  }
+
+  private flush = () => {
+    this.drawTimer = undefined
+    const latest = this.pending
+    this.pending = undefined
+    if (latest) this.draw(latest)
+  }
+
+  private draw(frame: VideoFrame) {
+    this.lastDraw = performance.now()
+    this.lastTimestamp = frame.timestamp
+    try {
+      this.output.draw(frame, 1)
+    } finally {
+      frame.close()
+    }
   }
 
   private close() {
@@ -63,8 +94,9 @@ export class DesktopDecoder {
     this.player = undefined
     this.needKey = true
     if (this.media) this.media.hidden = true
-    if (this.animation !== undefined) cancelAnimationFrame(this.animation)
-    this.animation = undefined
+    window.clearTimeout(this.drawTimer)
+    this.drawTimer = undefined
+    this.lastTimestamp = undefined
     this.pending?.close()
     this.pending = undefined
     const old = this.current
@@ -77,13 +109,45 @@ export class DesktopDecoder {
     this.config = undefined
   }
 
-  push(header: DataView, data: Uint8Array<ArrayBuffer>, width: number, height: number) {
-    const flags = header.getUint8(0)
-    if (flags & 0x40) {
-      this.close()
-      this.config = data
-      return
+  // Rust returns one access unit. On a format change it prepends the original
+  // session and configuration records. Keep only the small config beyond
+  // this read, so a large IDR does not pin the entire IPC response in memory.
+  accept(raw: ArrayBuffer, width: number, height: number, resize: (w: number, h: number) => void) {
+    let header = new DataView(raw)
+    let offset = 0
+    let received = 0
+    if (header.getUint8(0) & 0x80) {
+      width = header.getUint32(4)
+      height = header.getUint32(8)
+      const config = new DataView(raw, 12, 12)
+      const size = config.getUint32(8)
+      offset = 24 + size
+      if (!(config.getUint8(0) & 0x40) || !size || offset + 12 >= raw.byteLength)
+        throw Error('无效的视频配置')
+      this.reset()
+      resize(width, height)
+      this.config = new Uint8Array(raw, 24, size).slice()
+      received = size
+      header = new DataView(raw, offset)
     }
+    const bytes = new Uint8Array(raw, offset + 12)
+    const length = bytes.byteLength
+    if (header.getUint8(0) & 0xc0 || header.getUint32(8) !== length || !length)
+      throw Error('无效的视频包')
+    // EncodedVideoChunk may detach the response, so count bytes before push.
+    this.push(header, bytes, width, height)
+    return received + length
+  }
+
+  switchBackend(acceleration: HardwareAcceleration, media?: HTMLVideoElement) {
+    this.close()
+    this.acceleration = acceleration
+    this.media = media
+    this.output.resync()
+  }
+
+  private push(header: DataView, data: Uint8Array<ArrayBuffer>, width: number, height: number) {
+    const flags = header.getUint8(0)
     this.received++
     if (!this.config) return
     const key = !!(flags & 0x20)
@@ -114,7 +178,7 @@ export class DesktopDecoder {
       }
       return
     }
-    if (this.current && this.current.decodeQueueSize >= this.limit) {
+    if (this.current && this.queue.full(this.current.decodeQueueSize, data.byteLength)) {
       this.close()
       if (!key) return this.output.resync()
     }
@@ -122,14 +186,17 @@ export class DesktopDecoder {
       if (!key) return
       const decoder = new VideoDecoder({
         output: (frame) => {
-          if (this.current === decoder) this.present(frame)
-          else frame.close()
+          if (this.current === decoder) {
+            this.queue.output(decoder.decodeQueueSize)
+            this.present(frame)
+          } else frame.close()
         },
         error: (reason) => {
           if (this.current === decoder) this.output.error(reason)
         },
       })
       this.current = decoder
+      this.queue.reset(data.byteLength + this.config.byteLength)
       decoder.configure({
         codec: configuration(this.config, this.format).codec,
         codedWidth: width,
@@ -138,7 +205,8 @@ export class DesktopDecoder {
         optimizeForLatency: true,
       })
     }
-    const chunk = videoChunk(this.config, data, key, videoTimestamp(header))
+    this.newestTimestamp = videoTimestamp(header)
+    const chunk = videoChunk(this.config, data, key, this.newestTimestamp)
     this.current.decode(new EncodedVideoChunk(chunk))
   }
 }

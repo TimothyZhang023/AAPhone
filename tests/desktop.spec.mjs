@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { avcFixture } from './avc-fixture.mjs'
 
 // Only Tauri's IPC boundary is replaced. The actual UI, display settings and event handlers run.
 async function open(page, serials = ['A']) {
@@ -53,10 +54,14 @@ async function open(page, serials = ['A']) {
       },
       shares: [],
       inbox: [],
+      recentCalls: 0,
+      historyVersion: 0,
+      polls: 0,
       cleared: [],
       error: false,
       notify(title, body = '提醒内容', pkg = 'app.calendar', redacted = false) {
         const id = (this.inbox[0]?.id ?? 0) + 1
+        this.historyVersion++
         this.inbox.unshift({
           id,
           title,
@@ -112,7 +117,9 @@ async function open(page, serials = ['A']) {
             })
           case 'status':
             state.wantsResources = params.resources
+            state.polls++
             return {
+              inboxRevision: [1, state.historyVersion, null],
               resources: active && params.resources ? state.resources : null,
               active,
               minimized: !!state.minimized,
@@ -178,19 +185,59 @@ async function open(page, serials = ['A']) {
             state.fps = params.options.fps
             state.streams++
             state.size = params.options.size
+            state.flexible = params.flexible
             if (window.testVideo) {
-              window.testVideo.channel = params.frames
-              return { bitrate: 13500000, fps: params.options.fps }
+              const queue = []
+              let waiting
+              let prefix = new Uint8Array()
+              window.testVideo.reader = {
+                id: params.id,
+                read() {
+                  if (waiting) throw Error('Concurrent read')
+                  if (queue.length) return queue.shift()
+                  return new Promise((resolve, reject) => {
+                    waiting = { resolve, reject }
+                  })
+                },
+                send(packet) {
+                  const joined = new Uint8Array(prefix.length + packet.length)
+                  joined.set(prefix)
+                  joined.set(packet, prefix.length)
+                  if (packet[0] & 0xc0) {
+                    prefix = joined
+                    return
+                  }
+                  prefix = new Uint8Array()
+                  const buf = joined.buffer
+                  if (!waiting) queue.push(buf)
+                  else {
+                    const { resolve } = waiting
+                    waiting = undefined
+                    resolve(buf)
+                  }
+                },
+                close() {
+                  waiting?.reject(new Error('closed'))
+                  waiting = undefined
+                },
+              }
+              return {
+                bitrate: 13500000,
+                fps: params.options.fps,
+                sharedSize: !!window.testVideo.shared,
+              }
             }
-            if (window.disconnectPreview) {
-              params.frames.onmessage(new ArrayBuffer(0))
-              return
-            }
+            if (window.disconnectPreview) return { bitrate: 13500000, fps: params.options.fps }
             throw new Error('Test unsupported WebCodecs')
+          case 'mirror_frame':
+            if (window.disconnectPreview) throw new Error('test disconnection')
+            if (params.id !== window.testVideo?.reader?.id) throw new Error('stale session')
+            return window.testVideo.reader.read()
           case 'mirror_resync':
             window.testVideo.resync.push(params)
             return
           case 'mirror_stop':
+            if (params.id === window.testVideo?.reader?.id) window.testVideo.reader.close()
             return
           case 'screen':
             state.snapshots++
@@ -202,6 +249,7 @@ async function open(page, serials = ['A']) {
             state.panels.push(params.serial)
             return
           case 'recent': {
+            state.recentCalls++
             if (state.error) throw new Error('test failure')
             const q = params.query
             const rows = state.inbox.filter(
@@ -225,6 +273,7 @@ async function open(page, serials = ['A']) {
           }
           case 'clear_notifications':
             state.cleared.push(params.serial)
+            state.historyVersion++
             state.inbox = []
             return 1
           case 'diagnostics':
@@ -384,74 +433,15 @@ test('desktop plays the same H.264 stream via MSE when WebCodecs decoding is una
     window.testVideo = { resync: [] }
   })
   await open(page)
-  const available = await page.evaluate(
-    async () =>
-      !!window.VideoEncoder &&
-      !!window.MediaSource &&
-      (
-        await VideoEncoder.isConfigSupported({
-          codec: 'avc1.42001f',
-          width: 128,
-          height: 256,
-          bitrate: 160000,
-          framerate: 30,
-          avc: { format: 'annexb' },
-        })
-      ).supported,
-  )
-  test.skip(!available, 'The test runner has no H.264 encoder or MSE')
-  await page.waitForFunction(() => window.testVideo.channel)
-  await page.evaluate(async () => {
-    const width = 128,
-      height = 256
-    const send = (flags, data = new Uint8Array(), timestamp = 0) => {
-      const raw = new Uint8Array(12 + data.length)
-      const view = new DataView(raw.buffer)
-      view.setBigUint64(0, BigInt(timestamp))
-      raw[0] = flags
-      if (flags === 0x80) {
-        view.setUint32(4, width)
-        view.setUint32(8, height)
-      }
-      raw.set(data, 12)
-      window.testVideo.channel.onmessage(raw.buffer)
-    }
-    const canvas = new OffscreenCanvas(width, height)
-    const context = canvas.getContext('2d')
-    let failed
-    const encoder = new VideoEncoder({
-      output(chunk) {
-        const data = new Uint8Array(chunk.byteLength)
-        chunk.copyTo(data)
-        if (chunk.timestamp === 0) send(0x40, data)
-        send(chunk.type === 'key' ? 0x20 : 0, data, chunk.timestamp)
-      },
-      error(e) {
-        failed = e
-      },
-    })
-    encoder.configure({
-      codec: 'avc1.42001f',
-      width,
-      height,
-      framerate: 30,
-      bitrate: 160000,
-      latencyMode: 'realtime',
-      avc: { format: 'annexb' },
-    })
-    send(0x80)
-    for (let i = 0; i < 12; i++) {
-      context.fillStyle = 'rgb(30,160,' + i * 12 + ')'
-      context.fillRect(0, 0, width, height)
-      const frame = new VideoFrame(canvas, { timestamp: i * 33333 })
-      encoder.encode(frame, { keyFrame: i % 4 === 0 })
-      frame.close()
+  const packets = await avcFixture(page)
+  test.skip(!packets, 'The test runner has no H.264 encoder or MSE')
+  await page.waitForFunction(() => window.testVideo.reader)
+  await page.evaluate(async (packets) => {
+    for (const packet of packets) {
+      window.testVideo.reader.send(Uint8Array.from(packet))
       await new Promise((resolve) => setTimeout(resolve, 26))
     }
-    await encoder.flush()
-    encoder.close()
-    if (failed) throw failed
-  })
+  }, packets)
   await expect(page.locator('#stream-label')).toHaveText('USB 直传')
   await expect(page.locator('#stream-label')).toHaveAttribute('title', /MSE/)
   await expect(page.locator('#media-display')).toBeVisible()
@@ -749,6 +739,35 @@ test('desktop keeps direct mode until the user explicitly selects screenshots', 
   await expect(page.locator('#stream-label')).toHaveText('直传失败')
 })
 
+test('window resolution follows settled physical size, never caps FPS or overrides manual quality', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.testVideo = { resync: [] }
+  })
+  await page.setViewportSize({ width: 1260, height: 690 })
+  await open(page)
+  const streams = () => page.evaluate(() => window.deviceTest.streams)
+  const encoding = () => page.evaluate(() => window.deviceTest.encoding)
+  await page.selectOption('#quality', 'window')
+  await expect.poll(encoding).toMatchObject({ size: 720, fps: 60 })
+  const n = await streams()
+  for (const height of [900, 1400, 1000]) await page.setViewportSize({ width: 1260, height })
+  await expect.poll(encoding).toMatchObject({ size: 1080, fps: 60 })
+  expect(await streams()).toBe(n + 1)
+  await page.setViewportSize({ width: 1260, height: 1400 })
+  await page.selectOption('#quality', '0')
+  await page.waitForTimeout(1050)
+  expect(await encoding()).toMatchObject({ size: 0, fps: 60 })
+  expect(await streams()).toBe(n + 2)
+  expect(await page.evaluate(() => window.deviceTest.flexible)).toBe(false)
+  await page.click('#pause')
+  await page.click('#pause')
+  await expect.poll(streams).toBe(n + 3)
+  await page.click('#pause')
+  await expect(page.locator('#veil')).toContainText('已暂停')
+})
+
 test('desktop changes codec, rate and resolution separately without enabling screenshots', async ({
   page,
 }) => {
@@ -760,12 +779,14 @@ test('desktop changes codec, rate and resolution separately without enabling scr
     await expect(page.locator('#stream-label')).toHaveText('直传失败')
   }
   await expect.poll(encoding).toEqual({ size: 1600, fps: 60, codec: 'h264', mbps: 0 })
+  expect(await page.evaluate(() => window.deviceTest.flexible)).toBe(true)
   await choose('#stream-mode', 'h265')
   await expect(page.locator('#veil')).toContainText('切回 H.264')
   await choose('#bitrate', '8')
   await choose('#fps-limit', '30')
   await page.selectOption('#quality', '1080')
   await expect.poll(encoding).toEqual({ size: 1080, fps: 30, codec: 'h265', mbps: 8 })
+  expect(await page.evaluate(() => window.deviceTest.flexible)).toBe(false)
   await page.click('#display-settings')
   await expect(page.locator('#bitrate option').first()).toHaveText('自动 · 6 Mbps')
   await expect(page.locator('#bitrate')).toHaveValue('8')
@@ -793,10 +814,11 @@ test('desktop keeps the newest frame, recovers from backlog and retries hardware
           header.setUint32(8, 64)
         }
         packet.set(data, 12)
-        video.channel.onmessage(packet.buffer)
+        if (!(flags & 0x80)) header.setUint32(8, data.length)
+        video.reader.send(packet)
       },
       start() {
-        video.send(0x80)
+        video.send(0x80, 0, [])
         video.send(0x40, 0, [0, 0, 1, 0x67, 0x64, 0, 0x29, 0, 0, 1, 0x68, 0x8a])
         video.send(0x20, 1)
       },
@@ -828,11 +850,10 @@ test('desktop keeps the newest frame, recovers from backlog and retries hardware
     }
   })
   await open(page)
-  await page.waitForFunction(() => window.testVideo.channel)
+  await page.waitForFunction(() => window.testVideo.reader)
   await page.evaluate(() => {
     const video = window.testVideo
     video.start()
-    video.decoder.decodeQueueSize = 1
     video.send(0x20, 2)
     video.send(0, 3)
   })
@@ -858,8 +879,10 @@ test('desktop keeps the newest frame, recovers from backlog and retries hardware
     { serial: 'A', id: expect.any(Number) },
   ])
   await page.evaluate(() => window.testVideo.decoder.callbacks.error(new Error('hardware unavailable')))
-  await page.waitForFunction(() => window.deviceTest.streams === 2)
-  await page.evaluate(() => window.testVideo.start())
+  await page.waitForFunction(() => window.testVideo.resync.length === 2)
+  expect(await page.evaluate(() => window.deviceTest.streams)).toBe(1)
+  await page.evaluate(() => window.testVideo.send(0x20, 7))
+  await expect.poll(() => page.evaluate(() => window.testVideo.draws.at(-1))).toBe(7)
   await expect(page.locator('#stream-label')).toHaveText('USB 直传')
   expect(await page.evaluate(() => window.testVideo.configs.at(-1).hardwareAcceleration)).toBe(
     'no-preference',
@@ -1012,6 +1035,38 @@ test('manual screenshot preview maps gestures, pause, navigation, Unicode and ap
     { op: 'text', text: '中文', paste: true },
     { op: 'launch', package: 'app.calendar' },
   ])
+})
+
+test('unchanged status skips history IPC but a new notification and manual refresh are immediate', async ({
+  page,
+}) => {
+  await open(page)
+  await page.waitForFunction(() => window.deviceTest.recentCalls === 1)
+  const nextPoll = async () => {
+    const before = await page.evaluate(() => {
+      const n = window.deviceTest.polls
+      document.dispatchEvent(new Event('visibilitychange'))
+      return n
+    })
+    await page.waitForFunction((n) => window.deviceTest.polls > n, before)
+  }
+  const reads = () => page.evaluate(() => window.deviceTest.recentCalls)
+  await nextPoll()
+  await nextPoll()
+  expect(await reads()).toBe(1)
+  await page.evaluate(() => window.deviceTest.notify('测试更新'))
+  await nextPoll()
+  await expect(page.locator('#timeline')).toContainText('测试更新')
+  expect(await reads()).toBe(2)
+  await page.click('#refresh')
+  await expect.poll(reads).toBeGreaterThan(2)
+  await page.evaluate(() => {
+    window.deviceTest.historyVersion++
+    window.deviceTest.inbox = []
+    window.deviceTest.receiver.state = 'permission'
+  })
+  await nextPoll()
+  await expect(page.locator('#timeline')).toContainText('需要通知访问权限')
 })
 
 test('notification search renders literal text, recovers after errors and confirms clearing', async ({

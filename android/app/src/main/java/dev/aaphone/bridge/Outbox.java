@@ -14,6 +14,10 @@ final class Outbox extends SQLiteOpenHelper {
   private static final Executor IO = Executors.newSingleThreadExecutor();
   private static Outbox instance;
 
+  // All writes go through this process and this monitor. Unknown on startup
+  // so unacknowledged rows survive a process restart. Never cache a payload.
+  private boolean knownEmpty;
+
   static void execute(Runnable work) {
     IO.execute(work);
   }
@@ -65,23 +69,25 @@ final class Outbox extends SQLiteOpenHelper {
     } finally {
       db.endTransaction();
     }
+    knownEmpty = false;
     notifyAll();
   }
 
   synchronized String peek() throws InterruptedException {
-    SQLiteDatabase db = getWritableDatabase();
-    prune(db);
-    String first = first(db);
-    if (first == null) {
-      wait(3000);
-      first = first(db);
-    }
-    return first;
+    String next = first();
+    if (next != null) return next;
+    wait(3000);
+    return first();
   }
 
-  private String first(SQLiteDatabase db) {
+  private String first() {
+    if (knownEmpty) return null;
+    SQLiteDatabase db = getWritableDatabase();
+    prune(db);
     try (Cursor row = db.rawQuery("SELECT payload FROM queue ORDER BY seq LIMIT 1", null)) {
-      return row.moveToFirst() ? row.getString(0) : null;
+      if (row.moveToFirst()) return row.getString(0);
+      knownEmpty = true;
+      return null;
     }
   }
 
@@ -91,15 +97,19 @@ final class Outbox extends SQLiteOpenHelper {
 
   synchronized void clear() {
     getWritableDatabase().delete("queue", null, null);
+    knownEmpty = true;
     notifyAll();
   }
 
   synchronized long count() {
+    if (knownEmpty) return 0;
     SQLiteDatabase db = getWritableDatabase();
     prune(db);
     try (Cursor row = db.rawQuery("SELECT count(*) FROM queue", null)) {
       row.moveToFirst();
-      return row.getLong(0);
+      long size = row.getLong(0);
+      knownEmpty = size == 0;
+      return size;
     }
   }
 }

@@ -43,8 +43,11 @@ pub async fn status(
     let active = selected(&devices, settings.selected.as_deref()).ok();
     let serial = active.map(|d| d.serial.as_str());
     mirror.retain_display(serial).await;
+    let visible = !minimized && resources == Some(true);
+    // The history cache is optional. Failure must not interrupt a preview.
+    let inbox_revision = visible.then(|| host.db.inbox_revision().ok()).flatten();
     let resources = match active {
-        Some(device) if !minimized && resources == Some(true) => host.adb.resources(device).await,
+        Some(device) if visible => host.adb.resources(device).await,
         _ => None,
     };
     let receiver = host.db.link().map_err(message)?;
@@ -55,7 +58,7 @@ pub async fn status(
     );
     Ok(
         json!({"devices":devices,"selected":settings.selected,"active":serial,"wireless":settings.wireless,
-        "supportsDrop":cfg!(windows),"minimized":minimized,"resources":resources,"reconfigurePreview":mirror.reconfigure(),
+        "inboxRevision":inbox_revision,"supportsDrop":cfg!(windows),"minimized":minimized,"resources":resources,"reconfigurePreview":mirror.reconfigure(),
         "receiver":receiver,"adb":host.adb.path(),"error":error,"version":env!("CARGO_PKG_VERSION")}),
     )
 }

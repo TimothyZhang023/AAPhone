@@ -1,4 +1,3 @@
-import { Channel } from '@tauri-apps/api/core'
 import { DesktopDecoder } from './decoder'
 import { mediaSource } from '../remote/mse.mjs'
 import {
@@ -42,6 +41,17 @@ const streamLabel = $('stream-label')
 const veil = $('veil')
 const reconnectDelays = [3000, 10000, 30000]
 
+// Select by the visible phone area in physical pixels, including monitor
+// scaling. A small dead band avoids toggling encoders at a size boundary.
+function windowPreset(edge: number, previous?: number) {
+  const current = previous === 0 ? Infinity : previous
+  return (
+    [720, 1080, 1600, 1920].find(
+      (size) => edge <= size * (current === undefined ? 1 : size < current ? 0.94 : 1.06),
+    ) ?? 0
+  )
+}
+
 export class Preview {
   private serial: string | null = null
   private route = 'ADB'
@@ -56,7 +66,7 @@ export class Preview {
   private minimized = false
   private codec: 'h264' | 'h265' = 'h264'
   private mbps = 0
-  private effective?: { bitrate: number; fps: number }
+  private effective?: { bitrate: number; fps: number; sharedSize?: boolean }
   private still = false
   private decoder?: DesktopDecoder
   private timer?: number
@@ -64,6 +74,13 @@ export class Preview {
   private input: ReturnType<typeof bindPhoneInput>
   private touches = Promise.resolve()
   private lastSize = [9, 20]
+  private visibleEdge = 0
+  private windowLimit?: number
+  private resizeTimer?: number
+
+  private get sizeLimit() {
+    return quality.value === 'window' ? (this.windowLimit ?? 1600) : Number(quality.value)
+  }
 
   constructor(compose: (text: string) => void) {
     new ResizeObserver(() => this.fit()).observe(viewport)
@@ -85,6 +102,7 @@ export class Preview {
     bind('retry-stream', () => this.start())
     quality.onchange = () => {
       this.resolutions.set(this.route, quality.value)
+      this.windowLimit = undefined
       if (this.serial && this.mode !== 'paused') void this.start()
     }
     bind('display-settings', () => this.settings())
@@ -116,7 +134,7 @@ export class Preview {
     mode.value = this.still ? 'still' : this.codec === 'h265' ? 'h265' : 'direct'
     const bitrate = el('select', 'field')
     bitrate.id = 'bitrate'
-    bitrateMenu(bitrate, Number(quality.value), this.maxFps, this.mbps)
+    bitrateMenu(bitrate, this.sizeLimit, this.maxFps, this.mbps)
     bitrate.disabled = this.still
     const fps = el('select', 'field')
     fps.id = 'fps-limit'
@@ -151,9 +169,11 @@ export class Preview {
       field('传输模式', mode),
       field('目标码率', bitrate),
       field('帧率上限', fps),
-      ...(this.route === 'USB' && !this.still
-        ? [note('USB 默认优先帧率，最长边 1600 px、上限 60 FPS。可在主窗口选择原画。')]
-        : []),
+      ...(!this.still && quality.value === 'window'
+        ? [note('随窗口按实际显示像素选择分辨率。缩小窗口可减少手机编码量，帧率上限不变。')]
+        : this.route === 'USB' && !this.still
+          ? [note('USB 默认 1600 px、60 FPS。选择「随窗口」可减少小窗口的编码量，也可手动选择原画。')]
+          : []),
       details,
       note(
         this.still
@@ -227,13 +247,14 @@ export class Preview {
       return
     }
     quality.value = this.resolutions.get(this.route) ?? (this.route === 'USB' ? '1600' : '0')
+    this.windowLimit = undefined
     this.size(9, 20)
     void this.start()
   }
 
   // Wait for both the browser gesture and the last queued Up to finish.
-  // Ignore stale status replies if this preview was paused or replaced.
-  followRemote(id: number) {
+  // Ignore stale status and resize events after pause or replacement.
+  restartWhenIdle(id: number) {
     const idle = () =>
       this.id === id &&
       (this.mode === 'live' || this.mode === 'starting') &&
@@ -249,6 +270,7 @@ export class Preview {
 
   private stop() {
     this.effective = undefined
+    window.clearTimeout(this.resizeTimer)
     this.rate.reset()
     this.input.reset()
     const id = this.id++
@@ -308,10 +330,12 @@ export class Preview {
             this.codec,
             canvas.width,
             canvas.height,
-            Number(quality.value),
+            this.sizeLimit,
             this.maxFps,
             this.effective ? this.effective.bitrate / 1_000_000 : this.mbps,
           ) +
+          (quality.value === 'window' ? ' · 随窗口' : '') +
+          (this.effective?.sharedSize ? ' · 复用网页视频' : '') +
           (this.effective && this.effective.fps < this.maxFps
             ? ' · 远程优先，本机上限 ' + this.effective.fps + ' FPS'
             : '')
@@ -353,6 +377,27 @@ export class Preview {
       '--corner',
       Math.max(12, Math.min(30, Math.min(width, height) * scale * 0.072)) + 'px',
     )
+    this.visibleEdge = Math.round(Math.max(width, height) * scale * window.devicePixelRatio)
+    this.followWindow()
+  }
+
+  private followWindow() {
+    window.clearTimeout(this.resizeTimer)
+    if (
+      !this.visibleEdge ||
+      quality.value !== 'window' ||
+      this.still ||
+      this.windowLimit == null ||
+      windowPreset(this.visibleEdge, this.windowLimit) === this.windowLimit
+    )
+      return
+    // Do not restart the encoder during a resize drag or a phone gesture.
+    const id = this.id
+    this.resizeTimer = window.setTimeout(() => {
+      if (id !== this.id || (this.mode !== 'live' && this.mode !== 'starting')) return
+      if (this.input.active) return this.followWindow()
+      this.restartWhenIdle(id)
+    }, 850)
   }
 
   private async start(
@@ -369,6 +414,11 @@ export class Preview {
       return
     }
     this.indicate('starting', '启动投屏中')
+    if (quality.value === 'window') {
+      this.fit()
+      window.clearTimeout(this.resizeTimer)
+      if (this.visibleEdge) this.windowLimit = windowPreset(this.visibleEdge, this.windowLimit)
+    }
     streamLabel.title = ''
     if (this.still) return this.snapshot(serial, id)
     let liveSince = 0
@@ -397,14 +447,19 @@ export class Preview {
       const options = {
         codec: this.codec,
         mbps: this.mbps,
-        size: Number(quality.value),
+        size: this.sizeLimit,
         fps: this.maxFps,
       }
       const decoderError = (reason: unknown) => {
         if (this.id !== id) return
-        if (!player && acceleration === 'prefer-hardware') void this.start(attempt, 'no-preference')
-        else if (!player && mediaSource()) void this.start(attempt, 'no-preference', true)
-        else failed(reason)
+        // Retry the decoder without tearing down the Android encoder,
+        // ADB tunnel, display lease or active touch controller.
+        if (player || !this.decoder) return failed(reason)
+        if (acceleration === 'prefer-hardware') acceleration = 'no-preference'
+        else if (mediaSource()) player = true
+        else return failed(reason)
+        this.decoder.switchBackend(acceleration, player ? media : undefined)
+        this.updateDetails()
       }
       const expectFrame = () => {
         window.clearTimeout(this.timer)
@@ -442,40 +497,43 @@ export class Preview {
         player ? media : undefined,
       )
       this.decoder = decoder
-      const frames = new Channel<ArrayBuffer>((raw) => {
-        if (id !== this.id) return
-        if (raw.byteLength < 12) {
-          failed(new Error('投屏连接中断'), true)
-          return
-        }
-        const header = new DataView(raw)
-        const flags = header.getUint8(0)
-        if (flags & 0x80) {
-          decoder.reset()
-          expectFrame()
-          this.size(header.getUint32(4), header.getUint32(8))
-          return
-        }
-        const data = new Uint8Array(raw, 12)
-        this.rate.received(data.byteLength)
+      const effective = await call<{ bitrate: number; fps: number; sharedSize?: boolean }>(
+        'mirror_start',
+        {
+          serial,
+          id,
+          options,
+          flexible: !this.resolutions.has(this.route) || quality.value === 'window',
+        },
+      )
+      if (this.id !== id) {
+        await call('mirror_stop', { id })
+        return
+      }
+      this.effective = effective
+      this.updateDetails()
+      expectFrame()
+      const resize = (width: number, height: number) => {
+        expectFrame()
+        this.size(width, height)
+      }
+      // Pull the next frame as soon as decode has been queued, independently
+      // of the display refresh. A frozen WebView cannot build a second queue.
+      const request = { serial, id }
+      while (this.id === id) {
+        let raw: ArrayBuffer
         try {
-          decoder.push(header, data, canvas.width, canvas.height)
+          raw = await call<ArrayBuffer>('mirror_frame', request)
+        } catch (err) {
+          failed(err, true)
+          return
+        }
+        if (this.id !== id) return
+        try {
+          this.rate.received(decoder.accept(raw, canvas.width, canvas.height, resize))
         } catch (error) {
           decoderError(error)
         }
-      })
-      const effective = await call<{ bitrate: number; fps: number }>('mirror_start', {
-        serial,
-        id,
-        options,
-        frames,
-      })
-      if (this.id !== id) {
-        await call('mirror_stop', { id })
-      } else {
-        this.effective = effective
-        this.updateDetails()
-        if (this.mode === 'starting') expectFrame()
       }
     } catch (e) {
       failed(e)

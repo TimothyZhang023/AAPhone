@@ -11,12 +11,44 @@ import {
 import assert from 'node:assert/strict'
 import {
   configuration,
+  DecodeQueue,
   initialization,
   fragment,
   playVideo,
   videoChunk,
   videoTimestamp,
 } from '../remote/mse.mjs'
+
+test('decoder startup grace ends on catch-up and respects time, byte and frame bounds', (t) => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const queue = new DecodeQueue(60, 8)
+  assert.equal(queue.full(8, 4096), false)
+  queue.output(19)
+  assert.equal(queue.full(59, 4096), false)
+  assert.equal(queue.full(60, 4096), true)
+  queue.output(4)
+  assert.equal(queue.full(8, 1), true)
+  assert.equal(queue.full(7, 1), false)
+  queue.reset()
+  assert.equal(queue.full(8, 6 * 1024 * 1024), false)
+  assert.equal(queue.full(8, 1), true)
+  queue.reset()
+  now += 1000
+  assert.equal(queue.full(8, 10), true)
+  queue.reset()
+  now += 900
+  queue.output(39)
+  now += 600
+  assert.equal(queue.full(21, 4096), false)
+  queue.output(18)
+  now += 100
+  assert.equal(queue.full(8, 4096), true)
+  queue.reset()
+  now += 1100
+  queue.output(18)
+  assert.equal(queue.full(8, 4096), true)
+})
 
 test('video timing drops only the flag bits and transfers the original delta buffer', () => {
   const bytes = new Uint8Array(15)

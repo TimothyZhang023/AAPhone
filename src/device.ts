@@ -43,7 +43,7 @@ export class Devices {
   private detailsAt = 0
   private rendered = ''
   private maintaining = false
-  onRefresh?: () => Promise<void>
+  onRefresh?: (revision?: Status['inboxRevision']) => Promise<void>
   get version() {
     return this.state?.version ?? '—'
   }
@@ -144,7 +144,7 @@ export class Devices {
         this.detailsAt = 0
         this.enable(!!next.active)
       } else if (next.reconfigurePreview != null) {
-        this.preview.followRemote(next.reconfigurePreview)
+        this.preview.restartWhenIdle(next.reconfigurePreview)
       }
       this.render(next)
       if (
@@ -164,7 +164,7 @@ export class Devices {
             if (manual) error(e)
           })
       }
-      if (visible && !next.minimized) await this.onRefresh?.()
+      if (visible && !next.minimized) await this.onRefresh?.(manual ? undefined : next.inboxRevision)
       if (manual) toast(next.error ?? '已刷新 · ' + next.devices.length + ' 台设备', !!next.error)
     } catch (e) {
       this.resources(null)

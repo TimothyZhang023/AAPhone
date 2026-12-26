@@ -1,4 +1,4 @@
-import { call, desktop, type Query, type Item, type Page } from './api'
+import { call, desktop, type Query, type Item, type Page, type Status } from './api'
 import { Devices } from './device'
 import {
   $,
@@ -69,6 +69,7 @@ export class Inbox {
   private filters: Filters = { ...initial }
   private timer?: number
   private digest = ''
+  private lastPoll?: string
   private requestId = 0
   private hasReceipt = false
 
@@ -101,9 +102,24 @@ export class Inbox {
     }
   }
 
-  async update() {
-    const id = ++this.requestId
+  async update(revision?: Status['inboxRevision']) {
     const query = this.query
+    // Manual refresh, searches and sliding time windows always read a fresh
+    // page. Only memoize the last successful automatic poll.
+    const poll =
+      revision && !query.since_ms
+        ? JSON.stringify([
+            revision,
+            query,
+            new Date().toDateString(),
+            this.devices.current,
+            this.devices.live,
+            this.devices.receiver?.state,
+          ])
+        : undefined
+    if (poll && poll === this.lastPoll) return
+    this.lastPoll = undefined
+    const id = ++this.requestId
     const { pkg, hours, hide, all } = this.filters
     const label = [
       pkg,
@@ -130,6 +146,7 @@ export class Inbox {
       return
     }
     if (id !== this.requestId) return
+    this.lastPoll = poll
     clear.disabled = !page.items.length
     const digest = JSON.stringify([
       page.items.map((i) => i.id),

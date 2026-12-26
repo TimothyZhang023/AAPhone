@@ -7,6 +7,7 @@ export type Device = {
   transport: 'usb' | 'wireless'
 }
 export type Status = {
+  inboxRevision?: [number, number, number | null] | null
   supportsDrop?: boolean
   resources?: PhoneResources | null
   minimized?: boolean

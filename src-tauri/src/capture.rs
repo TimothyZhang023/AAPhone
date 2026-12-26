@@ -158,6 +158,21 @@ impl Frame {
         self.data[0] & 0x20 != 0
     }
 
+    /// One binary IPC response per video frame. The configuration and session
+    /// belong to the first keyframe only. A normal frame can hand its owned
+    /// allocation straight to Tauri once the last broadcast receiver reads it.
+    pub fn into_desktop(self) -> Vec<u8> {
+        let Some(format) = self.format else {
+            return self.data.into();
+        };
+        let mut bytes =
+            Vec::with_capacity(format.session.len() + format.config.len() + self.data.len());
+        bytes.extend_from_slice(&format.session);
+        bytes.extend_from_slice(&format.config);
+        bytes.extend_from_slice(&self.data);
+        bytes
+    }
+
     pub fn packets(self) -> impl Iterator<Item = Bytes> {
         let (session, config) = match self.format {
             Some(f) => (Some(f.session.clone()), Some(f.config.clone())),
@@ -185,6 +200,18 @@ struct Cursor {
 }
 
 impl Cursor {
+    // Keep a single deadline even if the phone is producing deltas at 60 FPS.
+    // A late viewer often gets a natural keyframe during this grace period.
+    fn refresh_deadline(&self) -> Option<Instant> {
+        let delay = if self.tcp || self.current.is_none() {
+            100
+        } else {
+            260
+        };
+        self.waiting
+            .map(|since| since + Duration::from_millis(delay))
+    }
+
     fn wait_for_natural_key(&self, now: Instant) -> bool {
         self.tcp
             && self.large_start
@@ -200,6 +227,7 @@ impl Cursor {
                 self.skipped += 1;
                 return None;
             }
+            self.waiting = None;
             return Some(frame);
         };
         let changed = self
@@ -250,9 +278,30 @@ impl Cursor {
     }
 }
 
+/// Explicit resolution and bitrate selections are hard limits. Only an
+/// untouched desktop preset can reuse a larger web stream for the same phone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreviewPolicy {
+    Fixed,
+    AutoBitrate,
+    AutoSize,
+}
+
+impl PreviewPolicy {
+    fn accepts(self, requested: VideoConfig, other: VideoConfig) -> bool {
+        if self == Self::Fixed || !requested.same_format(other) || other.jpeg() {
+            return false;
+        }
+        requested.size() == other.size()
+            || (self == Self::AutoSize
+                && requested.size() != 0
+                && (other.size() == 0 || other.size() > requested.size()))
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Viewer {
-    Desktop { automatic: bool },
+    Desktop(PreviewPolicy),
     Direct,
 }
 
@@ -265,7 +314,7 @@ pub struct Feed {
 }
 impl Drop for Feed {
     fn drop(&mut self) {
-        if !matches!(self.viewer, Viewer::Desktop { .. }) {
+        if !matches!(self.viewer, Viewer::Desktop(_)) {
             self.publisher
                 .remote_viewers
                 .fetch_sub(1, Ordering::Relaxed);
@@ -308,17 +357,9 @@ impl Feed {
 
     pub async fn next_frame(&mut self) -> Result<Frame> {
         loop {
-            let packet = if let Some(since) = self.cursor.waiting {
+            let packet = if let Some(deadline) = self.cursor.refresh_deadline() {
                 // Drain whole frames, including any natural keyframe, first.
-                // TCP cannot repair a missing reference with retransmission.
-                // Keep one deadline across all skipped deltas in this chain.
-                let now = Instant::now();
-                let deadline = if self.cursor.tcp {
-                    since + Duration::from_millis(100)
-                } else {
-                    (now + Duration::from_millis(260)).min(since + Duration::from_millis(2500))
-                };
-                if now >= deadline && self.frames.is_empty() {
+                if Instant::now() >= deadline && self.frames.is_empty() {
                     self.refresh().await?;
                     continue;
                 }
@@ -360,6 +401,11 @@ impl Feed {
             return Ok(());
         }
         let mut input = self.publisher.control.lock().await;
+        // The controller may have been finishing a gesture. Check for a
+        // fresh keyframe again before interrupting every other viewer.
+        if !self.frames.is_empty() {
+            return Ok(());
+        }
         let now = Instant::now();
         // An encoder reset also touches fast subscribers of this publisher.
         // Coalesce simultaneous requests and limit keyframe storms.
@@ -381,7 +427,7 @@ impl Feed {
 // hardware encoder. If two browsers disagree, choose deterministically.
 fn for_desktop(
     requested: VideoConfig,
-    automatic: bool,
+    policy: PreviewPolicy,
     active: impl Iterator<Item = VideoConfig>,
 ) -> VideoConfig {
     let mut competing = false;
@@ -391,9 +437,8 @@ fn for_desktop(
             return requested;
         }
         competing |= other.full_rate();
-        if requested.can_preview(other, automatic)
-            && shared.is_none_or(|s| other.bitrate() > s.bitrate())
-        {
+        let rank = |v: VideoConfig| (v.size() == requested.size(), v.bitrate(), v.size());
+        if policy.accepts(requested, other) && shared.is_none_or(|s| rank(other) > rank(s)) {
             shared = Some(other);
         }
     }
@@ -412,11 +457,11 @@ fn desktop_config(
     sessions: &Sessions,
     serial: &str,
     requested: VideoConfig,
-    automatic: bool,
+    policy: PreviewPolicy,
 ) -> VideoConfig {
     for_desktop(
         requested,
-        automatic,
+        policy,
         sessions.iter().filter_map(|(k, weak)| {
             if k.serial != serial {
                 return None;
@@ -434,12 +479,12 @@ impl Pool {
         &self,
         serial: &str,
         requested: VideoConfig,
-        automatic: bool,
+        policy: PreviewPolicy,
         actual: VideoConfig,
     ) -> bool {
         self.sessions
             .try_lock()
-            .is_ok_and(|s| desktop_config(&s, serial, requested, automatic) != actual)
+            .is_ok_and(|s| desktop_config(&s, serial, requested, policy) != actual)
     }
 
     pub async fn subscribe(
@@ -447,9 +492,9 @@ impl Pool {
         adb: &Adb,
         serial: &str,
         config: VideoConfig,
-        automatic: bool,
+        policy: PreviewPolicy,
     ) -> Result<(Feed, Arc<Controller>)> {
-        self.acquire(adb, serial, config, Viewer::Desktop { automatic })
+        self.acquire(adb, serial, config, Viewer::Desktop(policy))
             .await
     }
 
@@ -471,26 +516,22 @@ impl Pool {
     ) -> Result<(Feed, Arc<Controller>)> {
         let mut sessions = self.sessions.lock().await;
         sessions.retain(|_, v| v.strong_count() > 0);
-        if let Viewer::Desktop { automatic } = viewer {
-            config = desktop_config(&sessions, serial, config, automatic);
+        if let Viewer::Desktop(policy) = viewer {
+            config = desktop_config(&sessions, serial, config, policy);
         }
         let jpeg = config.jpeg();
         let key = Key {
             serial: serial.to_owned(),
             config,
         };
-        let (publisher, frames) = if let Some(p) = sessions.get(&key).and_then(Weak::upgrade)
+        let (publisher, frames, waiting) = if let Some(p) =
+            sessions.get(&key).and_then(Weak::upgrade)
             && let Some(stream) = p.frames.upgrade()
         {
-            let frames = stream.subscribe();
-            // A late subscriber needs a fresh screen, even when the
-            // phone has stopped emitting updates on a static display.
-            {
-                let mut input = p.control.lock().await;
-                input.channel.reset_video().await?;
-                input.last_reset = Some(Instant::now());
-            }
-            (p, frames)
+            // Never reset the encoder while holding the pool lock. Wait for
+            // fresh output first, then share the normal recovery cooldown.
+            // This also gives static displays a deadline to produce a frame.
+            (p, stream.subscribe(), Some(Instant::now()))
         } else {
             let (video, control) = Video::with_config(adb, serial, config).await?;
             let converter = jpeg.then(Converter::new).transpose()?;
@@ -510,9 +551,9 @@ impl Pool {
                 }),
             });
             sessions.insert(key, Arc::downgrade(&publisher));
-            (publisher, frames)
+            (publisher, frames, None)
         };
-        if !matches!(viewer, Viewer::Desktop { .. }) {
+        if !matches!(viewer, Viewer::Desktop(_)) {
             publisher.remote_viewers.fetch_add(1, Ordering::Relaxed);
         }
         let controller = Arc::new(Controller {
@@ -525,6 +566,7 @@ impl Pool {
                 viewer,
                 frames,
                 cursor: Cursor {
+                    waiting,
                     tcp: matches!(viewer, Viewer::Direct),
                     low_rate_hevc: config.low_rate_hevc(),
                     ..Default::default()
@@ -630,7 +672,17 @@ mod tests {
         }
         .resolve(false)
         .unwrap();
-        let pick = |auto, set: &[VideoConfig]| for_desktop(full, auto, set.iter().copied());
+        let pick = |auto, set: &[VideoConfig]| {
+            for_desktop(
+                full,
+                if auto {
+                    PreviewPolicy::AutoBitrate
+                } else {
+                    PreviewPolicy::Fixed
+                },
+                set.iter().copied(),
+            )
+        };
         assert_eq!(pick(true, &[web]), web);
         assert_eq!(pick(true, &[web, lower]), web);
         assert_eq!(pick(true, &[lower, web]), web);
@@ -643,6 +695,39 @@ mod tests {
         }
         assert_eq!(web.fps(), 60);
         assert_eq!(web.bitrate(), 16_000_000);
+    }
+
+    #[test]
+    fn only_an_untouched_preset_can_follow_a_larger_remote_stream() {
+        use aaphone_core::mirror::{VideoCodec, VideoOptions};
+        let avc = |size| VideoOptions::avc(size, 60).resolve(false).unwrap();
+        let requested = avc(1600);
+        let native = avc(0);
+        let larger = avc(1920);
+        let exact = requested.for_bandwidth(8_000_000, false);
+        let hevc = VideoOptions {
+            codec: VideoCodec::H265,
+            ..VideoOptions::avc(1920, 60)
+        }
+        .resolve(false)
+        .unwrap();
+        let auto = PreviewPolicy::AutoSize;
+        let choose =
+            |streams: &[VideoConfig]| for_desktop(requested, auto, streams.iter().copied());
+        assert_eq!(choose(&[larger]), larger);
+        assert_eq!(choose(&[native]), native);
+        assert_eq!(choose(&[native, exact]), exact);
+        assert_eq!(choose(&[exact, native]), exact);
+        assert_eq!(choose(&[larger, requested]), requested);
+        assert!(!auto.accepts(native, requested));
+        assert!(!auto.accepts(requested, avc(1080)));
+        assert!(!auto.accepts(requested, hevc));
+        assert!(!auto.accepts(
+            requested,
+            VideoOptions::avc(1920, 30).resolve(false).unwrap()
+        ));
+        assert!(!PreviewPolicy::AutoBitrate.accepts(requested, native));
+        assert!(!PreviewPolicy::Fixed.accepts(requested, exact));
     }
 
     fn format(size: u8) -> Arc<Format> {
@@ -658,6 +743,53 @@ mod tests {
             format: format.cloned(),
             captured,
         }
+    }
+
+    #[test]
+    fn desktop_ipc_matches_wire_records_and_reuses_the_owned_delta_buffer() {
+        let at = Instant::now();
+        let mut cursor = Cursor::default();
+        let f = format(1);
+        let g = format(2);
+        for (encoding, header) in [(&f, true), (&f, false), (&g, true)] {
+            let key = cursor
+                .accept(frame(Some(encoding), 0x20, at), false, at)
+                .unwrap();
+            assert_eq!(key.format.is_some(), header);
+            let wire: Vec<u8> = key.clone().packets().flatten().collect();
+            assert_eq!(key.into_desktop(), wire);
+        }
+        let delta = cursor.accept(frame(Some(&g), 0, at), false, at).unwrap();
+        let allocation = delta.data.as_ptr();
+        let body = delta.into_desktop();
+        assert_eq!(body, [0]);
+        assert_eq!(body.as_ptr(), allocation);
+    }
+
+    #[test]
+    fn late_join_accepts_a_natural_key_and_never_extends_recovery_on_deltas() {
+        let at = Instant::now();
+        let mut c = Cursor {
+            waiting: Some(at),
+            ..Default::default()
+        };
+        let f = format(1);
+        for elapsed in [0, 16, 33, 50, 66, 83] {
+            let now = at + Duration::from_millis(elapsed);
+            assert!(c.accept(frame(Some(&f), 0, now), false, now).is_none());
+            assert_eq!(c.refresh_deadline(), Some(at + Duration::from_millis(100)));
+        }
+        let now = at + Duration::from_millis(95);
+        assert!(c.accept(frame(Some(&f), 0x20, now), false, now).is_some());
+        assert!(c.refresh_deadline().is_none());
+        c.waiting = Some(now);
+        assert_eq!(c.refresh_deadline(), Some(now + Duration::from_millis(260)));
+        let mut jpeg = Cursor {
+            waiting: Some(at),
+            ..Default::default()
+        };
+        assert!(jpeg.accept(frame(None, 0, now), false, now).is_some());
+        assert!(jpeg.refresh_deadline().is_none());
     }
 
     #[test]

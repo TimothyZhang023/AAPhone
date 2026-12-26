@@ -263,6 +263,10 @@ impl VideoConfig {
         self.bitrate
     }
 
+    pub fn size(self) -> u16 {
+        self.size
+    }
+
     pub fn fps(self) -> u16 {
         self.fps
     }
@@ -277,13 +281,9 @@ impl VideoConfig {
         self.codec == VideoCodec::H265 && self.bitrate <= 4_000_000
     }
 
-    /// Automatic previews may follow the bitrate of a compatible remote encoder.
-    pub fn can_preview(self, other: Self, automatic: bool) -> bool {
-        !other.jpeg
-            && self.codec == other.codec
-            && self.size == other.size
-            && self.fps == other.fps
-            && (automatic || self.bitrate == other.bitrate)
+    /// Sharing cannot change the decoder type or the requested frame rate.
+    pub fn same_format(self, other: Self) -> bool {
+        self.codec == other.codec && self.fps == other.fps && self.jpeg == other.jpeg
     }
 
     /// Keep the viewer's requested rate. Only an incompatible, extra

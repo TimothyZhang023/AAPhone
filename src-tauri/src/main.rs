@@ -107,6 +107,7 @@ fn main() {
             screen,
             save_screen,
             mirror_start,
+            mirror_frame,
             mirror_resync,
             mirror_stop,
             touch,

@@ -12,6 +12,7 @@ import android.service.notification.StatusBarNotification;
 import android.system.Os;
 import android.system.OsConstants;
 import android.util.Log;
+import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -173,7 +174,9 @@ public final class PhoneListener extends NotificationListenerService {
 
   private void serve(LocalSocket peer, int id) throws Exception {
     peer.setSoTimeout(10000);
-    InputStream input = peer.getInputStream();
+    // readLine bounds each reply to 64 bytes. Buffer the socket so an ACK
+    // does not require a separate kernel read for every character.
+    InputStream input = new BufferedInputStream(peer.getInputStream(), 128);
     OutputStream output = peer.getOutputStream();
     send(output, statusFrame("hello"));
     if (!"READY 1".equals(readLine(input))) return;

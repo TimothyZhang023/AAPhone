@@ -1,3 +1,9 @@
+export class DecodeQueue {
+  constructor(fps: number, steady: number)
+  reset(bytes?: number): void
+  output(depth: number): void
+  full(depth: number, size: number): boolean
+}
 export function videoTimestamp(header: DataView): number
 export function videoChunk(
   config: Uint8Array<ArrayBuffer>,

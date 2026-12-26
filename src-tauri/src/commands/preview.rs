@@ -1,7 +1,8 @@
-//! The desktop subscription owns its decoder session and display lease.
-//! A stale close, input or reset cannot act on a replacement preview.
+//! A desktop preview pulls one complete frame at a time. The shared capture
+//! ring stays in Rust, where lag and keyframe recovery can be handled before
+//! any stale packets are queued in the WebView.
 use super::{Reply, message};
-use crate::capture::{Controller, Pool};
+use crate::capture::{Controller, Feed, Pool, PreviewPolicy};
 use aaphone_core::{
     Host,
     android::{Action, Key},
@@ -9,29 +10,69 @@ use aaphone_core::{
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
-use tauri::{
-    State,
-    ipc::{Channel, Response},
-};
-use tokio::{
-    sync::{Mutex, Notify},
-    task::JoinHandle,
-};
+use tauri::{State, ipc::Response};
+use tokio::sync::{Mutex, Notify};
+use tokio_util::sync::CancellationToken;
+
+struct Reader {
+    feed: Mutex<Feed>,
+    resync: Notify,
+    ended: CancellationToken,
+}
+
+impl Reader {
+    async fn next(&self) -> Reply<Response> {
+        // Never let concurrent requests drain the same stream out of order.
+        let mut feed = self.feed.try_lock().map_err(|_| "已有读取中的画面")?;
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.ended.cancelled() => return Err("预览会话已结束".into()),
+                _ = self.resync.notified() => feed.resync(),
+                packet = feed.next_frame() => return packet
+                    .map(|frame| Response::new(frame.into_desktop()))
+                    .map_err(|_| {
+                        crate::logs::record(aaphone_core::preferences::LogLevel::Warn, "preview.stream_ended");
+                        "投屏连接中断".into()
+                    }),
+            }
+        }
+    }
+}
+
+struct Subscription {
+    control: Arc<Controller>,
+    reader: Arc<Reader>,
+}
+
+impl Subscription {
+    fn new(video: Feed, control: Arc<Controller>) -> Self {
+        Self {
+            control,
+            reader: Arc::new(Reader {
+                feed: Mutex::new(video),
+                resync: Notify::new(),
+                ended: CancellationToken::new(),
+            }),
+        }
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        // A static display may not emit another packet. Wake a blocked IPC
+        // read as soon as the window hides or the selected device changes.
+        self.reader.ended.cancel();
+    }
+}
 
 struct Running {
     serial: String,
     id: u32,
-    options: VideoOptions,
+    requested: VideoConfig,
     effective: VideoConfig,
-    control: Option<Arc<Controller>>,
-    resync: Arc<Notify>,
-    task: JoinHandle<()>,
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
+    policy: PreviewPolicy,
+    subscription: Option<Subscription>,
 }
 
 #[derive(Default)]
@@ -80,35 +121,38 @@ impl MirrorSlot {
     async fn controller(&self, serial: &str, id: Option<u32>) -> Option<Arc<Controller>> {
         let slot = self.running.lock().await;
         slot.as_ref()
-            .filter(|running| {
-                !running.task.is_finished()
-                    && running.serial == serial
-                    && id.is_none_or(|id| running.id == id)
-            })
-            .and_then(|running| running.control.clone())
+            .filter(|running| running.serial == serial && id.is_none_or(|id| running.id == id))
+            .and_then(|running| running.subscription.as_ref())
+            .map(|s| s.control.clone())
+    }
+
+    async fn reader(&self, serial: &str, id: u32) -> Option<Arc<Reader>> {
+        let slot = self.running.lock().await;
+        slot.as_ref()
+            .filter(|v| v.serial == serial && v.id == id)
+            .and_then(|v| v.subscription.as_ref())
+            .map(|s| s.reader.clone())
     }
 
     // WebView2 can freeze page timers before its visibilitychange delay
     // expires. Release both native resources even if JS never runs.
     pub async fn suspend(&self) {
         if let Some(running) = self.running.lock().await.as_mut() {
-            running.task.abort();
-            running.control.take();
+            running.subscription.take();
         }
     }
 
     pub(super) fn reconfigure(&self) -> Option<u32> {
         let slot = self.running.try_lock().ok()?;
         let running = slot.as_ref()?;
-        if running.control.is_none() {
+        if running.subscription.is_none() {
             return Some(running.id);
         }
-        let requested = running.options.resolve(false).ok()?;
         self.pool
             .desktop_changed(
                 &running.serial,
-                requested,
-                running.options.mbps == 0,
+                running.requested,
+                running.policy,
                 running.effective,
             )
             .then_some(running.id)
@@ -163,15 +207,22 @@ pub async fn mirror_start(
     serial: String,
     id: u32,
     options: VideoOptions,
-    frames: Channel<Response>,
+    flexible: Option<bool>,
 ) -> Reply<Value> {
     let config = options.resolve(false).map_err(message)?;
     let mut slot = mirror.running.lock().await;
     host.require_selected(&serial).await.map_err(message)?;
     slot.take();
-    let (mut video, control) = mirror
+    let policy = if options.mbps != 0 {
+        PreviewPolicy::Fixed
+    } else if flexible.unwrap_or(false) && options.size != 0 {
+        PreviewPolicy::AutoSize
+    } else {
+        PreviewPolicy::AutoBitrate
+    };
+    let (video, control) = mirror
         .pool
-        .subscribe(&host.adb, &serial, config, options.mbps == 0)
+        .subscribe(&host.adb, &serial, config, policy)
         .await
         .map_err(message)?;
     crate::logs::record(
@@ -179,48 +230,35 @@ pub async fn mirror_start(
         "preview.started",
     );
     let effective = video.config();
-    let resync = Arc::new(Notify::new());
-    let requested = resync.clone();
-    let task = tokio::spawn(async move {
-        loop {
-            let frame = tokio::select! {
-                _ = requested.notified() => {
-                    video.resync();
-                    continue;
-                }
-                result = video.next_frame() => match result {
-                    Ok(frame) => frame,
-                    Err(_) => {
-                        crate::logs::record(aaphone_core::preferences::LogLevel::Warn, "preview.stream_ended");
-                        break;
-                    }
-                }
-            };
-            for bytes in frame.packets() {
-                if frames.send(Response::new(Vec::<u8>::from(bytes))).is_err() {
-                    return;
-                }
-            }
-        }
-        let _ = frames.send(Response::new(Vec::<u8>::new()));
-    });
     *slot = Some(Running {
         serial,
         id,
-        options,
+        requested: config,
         effective,
-        control: Some(control),
-        resync,
-        task,
+        policy,
+        subscription: Some(Subscription::new(video, control)),
     });
-    Ok(json!({"bitrate":effective.bitrate(),"fps":effective.fps()}))
+    Ok(
+        json!({"bitrate":effective.bitrate(),"fps":effective.fps(),"sharedSize":effective.size() != config.size()}),
+    )
+}
+
+#[tauri::command]
+pub async fn mirror_frame(
+    mirror: State<'_, MirrorSlot>,
+    serial: String,
+    id: u32,
+) -> Reply<Response> {
+    // Release the session lock before waiting for video. Touch, resync and
+    // shutdown must also work when the phone is showing a static picture.
+    let reader = mirror.reader(&serial, id).await.ok_or("预览会话已结束")?;
+    reader.next().await
 }
 
 #[tauri::command]
 pub async fn mirror_resync(mirror: State<'_, MirrorSlot>, serial: String, id: u32) -> Reply<()> {
-    let slot = mirror.running.lock().await;
-    if let Some(running) = slot.as_ref().filter(|v| v.id == id && v.serial == serial) {
-        running.resync.notify_one();
+    if let Some(reader) = mirror.reader(&serial, id).await {
+        reader.resync.notify_one();
     }
     Ok(())
 }
@@ -266,7 +304,7 @@ mod tests {
         let config = VideoOptions::avc(720, 30).resolve(false)?;
         let (mut video, control) = mirror
             .pool
-            .subscribe(&host.adb, &serial, config, true)
+            .subscribe(&host.adb, &serial, config, PreviewPolicy::AutoBitrate)
             .await?;
         tokio::time::timeout(Duration::from_secs(10), video.next_frame()).await??;
         let (mut remote, _remote_control) = mirror.pool.viewer(&host.adb, &serial, config).await?;
@@ -286,11 +324,10 @@ mod tests {
         *mirror.running.lock().await = Some(Running {
             serial: serial.clone(),
             id: 7,
-            options: VideoOptions::avc(720, 30),
+            requested: config,
             effective: config,
-            resync: Arc::default(),
-            control: Some(control),
-            task: tokio::spawn(async move { while video.next_frame().await.is_ok() {} }),
+            policy: PreviewPolicy::AutoBitrate,
+            subscription: Some(Subscription::new(video, control)),
         });
         for selected in [Some(serial.clone()), None] {
             save_selection(&host, &mirror, selected)
@@ -300,7 +337,15 @@ mod tests {
         }
         mirror.close(6).await;
         assert!(mirror.controller(&serial, Some(7)).await.is_some());
+        assert!(mirror.reader("different", 7).await.is_none());
+        assert!(mirror.reader(&serial, 6).await.is_none());
+        let reader = mirror.reader(&serial, 7).await.unwrap();
+        let guard = reader.feed.lock().await;
+        assert!(reader.next().await.is_err());
+        drop(guard);
         mirror.suspend().await;
+        assert!(reader.ended.is_cancelled());
+        assert!(reader.next().await.is_err());
         assert!(mirror.controller(&serial, Some(7)).await.is_none());
         assert_eq!(mirror.reconfigure(), Some(7));
         mirror.retain_target(Some("other-phone")).await;

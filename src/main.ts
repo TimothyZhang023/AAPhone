@@ -21,7 +21,7 @@ const devices = new Devices()
 const inbox = new Inbox(devices)
 initLan(devices)
 initFileDrop(devices)
-devices.onRefresh = () => inbox.update()
+devices.onRefresh = (revision) => inbox.update(revision)
 if (desktop) {
   void listen<'settings' | 'show' | 'reconnect'>('desktop-action', ({ payload }) => {
     void run(async () => {

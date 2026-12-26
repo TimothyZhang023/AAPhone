@@ -279,6 +279,20 @@ impl Store {
         Ok(created)
     }
 
+    /// Compare only on this connection. SQLite data_version catches commits
+    /// by other receivers, total_changes catches local writes (including
+    /// clears), and the indexed lower bound changes as records expire.
+    pub fn inbox_revision(&self) -> Result<(i64, i64, Option<i64>)> {
+        Ok(self
+            .lock()?
+            .prepare_cached(
+                "SELECT data_version, total_changes(),
+             (SELECT min(received_at) FROM events WHERE received_at >= ?1)
+             FROM pragma_data_version",
+            )?
+            .query_row([now() - RETAIN], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)
+    }
+
     pub fn cursor(&self) -> Result<i64> {
         high_water(&*self.lock()?)
     }
@@ -317,7 +331,7 @@ impl Store {
             AND received_at>=?4 AND id>?5 AND (?6=0 OR redacted=0) AND (?8 IS NULL OR id<?8)
             ORDER BY id {order} LIMIT ?7");
         let mut items = tx
-            .prepare(&sql)?
+            .prepare_cached(&sql)?
             .query_map(
                 params![
                     q.serial,
@@ -408,6 +422,34 @@ mod tests {
         assert_eq!(loaded.wireless, phone.wireless);
         Ok(())
     }
+    #[test]
+    fn inbox_revision_tracks_local_external_and_expiring_rows() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let a = Store::open(dir.path())?;
+        let b = Store::open(dir.path())?;
+        let empty = a.inbox_revision()?;
+        assert_eq!(empty.2, None);
+        let _ = a.query(&Query::default())?;
+        assert_eq!(empty, a.inbox_revision()?);
+        a.record("A", sample("one"))?;
+        let local = a.inbox_revision()?;
+        assert_ne!(empty, local);
+        assert!(local.2.is_some());
+        b.record("B", sample("two"))?;
+        let remote = a.inbox_revision()?;
+        assert_ne!(local.0, remote.0);
+        let cursor = a.cursor()?;
+        b.clear(Some("B"))?;
+        assert_ne!(remote, a.inbox_revision()?);
+        assert_eq!(a.cursor()?, cursor);
+        a.lock()?.execute("UPDATE events SET received_at=1", [])?;
+        assert_eq!(a.inbox_revision()?.2, None);
+        let expired = a.inbox_revision()?;
+        a.clear(None)?;
+        assert_ne!(expired, a.inbox_revision()?);
+        Ok(())
+    }
+
     #[test]
     fn durable_dedupe_and_cursor() -> Result<()> {
         let dir = tempfile::tempdir()?;

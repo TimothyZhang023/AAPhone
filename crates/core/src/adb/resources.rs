@@ -5,7 +5,10 @@ use serde::Serialize;
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
-const PROBE: &str = "grep '^cpu' /proc/stat; head -n 4 /proc/meminfo";
+// Replace the disposable shell with one read-only command. Do not depend
+// on a particular ordering of the memory counters across Android kernels.
+const PROBE: &str =
+    "exec grep -hE '^(cpu[0-9]* |MemTotal:|MemAvailable:)' /proc/stat /proc/meminfo";
 const INTERVAL: Duration = Duration::from_millis(1500);
 const MAX_GAP: Duration = Duration::from_secs(8);
 

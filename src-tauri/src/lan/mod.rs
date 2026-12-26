@@ -470,7 +470,12 @@ mod tests {
             let config = aaphone_core::mirror::VideoOptions::avc(0, 60).resolve(false)?;
             let (mut feed, control) = app
                 .pool
-                .subscribe(&app.host.adb, &app.serial, config, true)
+                .subscribe(
+                    &app.host.adb,
+                    &app.serial,
+                    config,
+                    crate::capture::PreviewPolicy::AutoBitrate,
+                )
                 .await?;
             feed.next_frame().await?;
             let app = app.clone();
@@ -481,10 +486,10 @@ mod tests {
                     tokio::select! {
                         _ = app.shutdown.cancelled() => break,
                         _ = refresh.tick() => {
-                            if app.pool.desktop_changed(&app.serial, config, true, feed.config()) {
+                            if app.pool.desktop_changed(&app.serial, config, crate::capture::PreviewPolicy::AutoBitrate, feed.config()) {
                                 drop((feed, control));
                                 (feed, control) = app.pool
-                                    .subscribe(&app.host.adb, &app.serial, config, true)
+                                    .subscribe(&app.host.adb, &app.serial, config, crate::capture::PreviewPolicy::AutoBitrate)
                                     .await?;
                             }
                         }

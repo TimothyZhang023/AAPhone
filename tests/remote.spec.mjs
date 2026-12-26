@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { avcFixture } from './avc-fixture.mjs'
 import { hevcFixture } from './hevc-fixture.mjs'
 import { fileURLToPath } from 'node:url'
 
@@ -18,7 +19,7 @@ const assets = new Map([
 ])
 
 // Static page, mocked network boundary. Never connect to an ADB server, real LAN or phone here.
-async function fixture(page, { live = false, hevc = false, audio } = {}) {
+async function fixture(page, { live = false, hevc = false, avc = false, audio } = {}) {
   const actions = []
   const events = []
   const streams = []
@@ -33,14 +34,14 @@ async function fixture(page, { live = false, hevc = false, audio } = {}) {
     sync: 0,
   }
   let active
-  let hevcSocket
+  let videoSocket
   const sendFormat = async (width, height, beforeKey) => {
     const { csd, frame } = hevcFixture({ width, height })
     const session = Buffer.alloc(12)
     session[0] = 0x80
     session.writeUInt32BE(width, 4)
     session.writeUInt32BE(height, 8)
-    hevcSocket.send(session)
+    videoSocket.send(session)
     if (beforeKey) await beforeKey()
     for (const [flag, nal] of [
       [0x40, csd],
@@ -49,7 +50,7 @@ async function fixture(page, { live = false, hevc = false, audio } = {}) {
       const header = Buffer.alloc(12)
       header[0] = flag
       header.writeUInt32BE(nal.length, 8)
-      hevcSocket.send(Buffer.concat([header, nal]))
+      videoSocket.send(Buffer.concat([header, nal]))
     }
   }
   const jpeg = async (width, height, color = '#306657') => {
@@ -147,9 +148,13 @@ async function fixture(page, { live = false, hevc = false, audio } = {}) {
       const event = JSON.parse(raw)
       if (event.op !== 'prepare') events.push(event)
     })
+    if (avc) {
+      videoSocket = ws
+      return
+    }
     const size = Number(params.get('size'))
     if (hevc && params.get('codec') === 'h265') {
-      hevcSocket = ws
+      videoSocket = ws
       const [width, height] = size === 1080 ? [480, 1072] : [1072, 2400]
       await sendFormat(width, height)
       return
@@ -185,7 +190,7 @@ async function fixture(page, { live = false, hevc = false, audio } = {}) {
     streams,
     video,
     sendFormat,
-    sendVideo: (data) => hevcSocket.send(data),
+    sendVideo: (data) => videoSocket.send(data),
     login,
     revoke: () => {
       loggedIn = false
@@ -640,6 +645,41 @@ test('a one-frame decode delay keeps full cadence and only coalesces bursts', as
     window.frameAt(66668, 68)
   })
   expect(await page.evaluate(() => window.paints)).toEqual([0, 16667, 33334, 50001, 66668])
+})
+
+test('a WebCodecs failure switches to MSE on the same socket without a new session', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.VideoDecoder = class {
+      constructor({ error }) {
+        this.error = error
+      }
+      configure() {}
+      decode() {
+        this.error(new Error('Synthetic decoder failure'))
+      }
+      close() {
+        this.state = 'closed'
+      }
+    }
+  })
+  const { login, requests, sendVideo } = await fixture(page, { avc: true })
+  const packets = await avcFixture(page)
+  test.skip(!packets, 'The test runner has no H.264 encoder or MSE')
+  await login(false)
+  await expect.poll(() => requests.streams.length).toBe(1)
+  for (const packet of packets.slice(0, 3)) sendVideo(Buffer.from(packet))
+  await expect.poll(() => requests.sync).toBe(1)
+  // Only a keyframe is sent in response. There is no second config or header.
+  for (const packet of packets.slice(2)) {
+    sendVideo(Buffer.from(packet))
+    await new Promise((resolve) => setTimeout(resolve, 26))
+  }
+  await expect(page.locator('#native-video')).toBeVisible()
+  await expect(page.locator('#state')).toHaveAttribute('title', /原生播放器/)
+  expect(requests.streams).toEqual([{ size: '0', fps: '60' }])
+  expect(requests.screenshots).toBe(0)
 })
 
 test('a slow decoder waits for a new keyframe on the same connection and reports adaptive rate', async ({
