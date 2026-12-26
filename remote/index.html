@@ -5,56 +5,234 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#0d1315" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>AAPhone · 远程控制</title>
     <link rel="icon" href="/icon.png" />
     <link rel="apple-touch-icon" href="/icon.png" />
     <link rel="manifest" href="/app.webmanifest" />
+    <link rel="stylesheet" href="/theme.css" />
+    <link rel="stylesheet" href="/workspace.css" />
     <link rel="stylesheet" href="/remote.css" />
     <script type="module" src="/remote.mjs"></script>
   </head>
   <body>
+    <!-- Icons from Lucide
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+The MIT License (MIT) for icons derived from Feather
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
     <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
-      <symbol id="lock" viewBox="0 0 24 24">
-        <rect x="5" y="10" width="14" height="11" rx="3" />
-        <path d="M8 10V7a4 4 0 0 1 8 0v3M12 15v2" />
+      <symbol id="i-lock" viewBox="0 0 24 24">
+        <circle cx="12" cy="16" r="1" />
+        <rect x="3" y="10" width="18" height="12" rx="2" />
+        <path d="M7 10V7a5 5 0 0 1 10 0v3" />
       </symbol>
-      <symbol id="expand" viewBox="0 0 24 24">
-        <path d="M9 4H4v5M15 4h5v5M20 15v5h-5M9 20H4v-5" />
+      <symbol id="i-expand" viewBox="0 0 24 24">
+        <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+        <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+        <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+        <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
       </symbol>
-      <symbol id="shrink" viewBox="0 0 24 24">
-        <path d="M4 9h5V4M20 9h-5V4M9 20v-5H4M15 20v-5h5" />
+      <symbol id="i-shrink" viewBox="0 0 24 24">
+        <path d="M8 3v3a2 2 0 0 1-2 2H3" />
+        <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
+        <path d="M3 16h3a2 2 0 0 1 2 2v3" />
+        <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
       </symbol>
-      <symbol id="keyboard" viewBox="0 0 24 24">
-        <rect x="2" y="5" width="20" height="14" rx="3" />
-        <path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8" />
+      <symbol id="i-keyboard" viewBox="0 0 24 24">
+        <path d="M10 8h.01" />
+        <path d="M12 12h.01" />
+        <path d="M14 8h.01" />
+        <path d="M16 12h.01" />
+        <path d="M18 8h.01" />
+        <path d="M6 8h.01" />
+        <path d="M7 16h10" />
+        <path d="M8 12h.01" />
+        <rect width="20" height="16" x="2" y="4" rx="2" />
       </symbol>
-      <symbol id="power" viewBox="0 0 24 24"><path d="M12 2v10M6.5 5.6a9 9 0 1 0 11 0" /></symbol>
-      <symbol id="menu" viewBox="0 0 24 24">
-        <path stroke-width="3.5" d="M5 12h.01M12 12h.01M19 12h.01" />
+      <symbol id="i-power" viewBox="0 0 24 24">
+        <path d="M12 2v10" />
+        <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />
       </symbol>
-      <symbol id="speaker" viewBox="0 0 24 24">
-        <path d="M3 9v6h4l5 4V5L7 9zM16 8.5a5 5 0 0 1 0 7M19 5.5a9 9 0 0 1 0 13" />
+      <symbol id="i-menu" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="1" />
+        <circle cx="19" cy="12" r="1" />
+        <circle cx="5" cy="12" r="1" />
       </symbol>
-      <symbol id="quiet" viewBox="0 0 24 24">
-        <path d="M3 9v6h4l5 4V5L7 9zM16 10l5 5m0-5-5 5" />
+      <symbol id="i-speaker" viewBox="0 0 24 24">
+        <path
+          d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"
+        />
+        <path d="M16 9a5 5 0 0 1 0 6" />
+        <path d="M19.364 18.364a9 9 0 0 0 0-12.728" />
       </symbol>
-      <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7" /></symbol>
-      <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></symbol>
-      <symbol id="phone-icon" viewBox="0 0 24 24">
-        <rect x="5" y="2" width="14" height="20" rx="3" />
-        <path d="M11 18h2" />
+      <symbol id="i-quiet" viewBox="0 0 24 24">
+        <path
+          d="M11 4.702a.7.7 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.7.7 0 0 0 11 19.298z"
+        />
+        <path d="m16.5 14.5 5-5" />
+        <path d="m16.5 9.5 5 5" />
       </symbol>
-      <symbol id="bell" viewBox="0 0 24 24">
-        <path d="M18 8a6 6 0 1 0-12 0c0 5-2 6-3 9h18c-1-3-3-4-3-9M10 21h4" />
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M5 12h14" />
+        <path d="m12 5 7 7-7 7" />
       </symbol>
-      <symbol id="sun" viewBox="0 0 24 24">
+      <symbol id="i-close" viewBox="0 0 24 24">
+        <path d="M18 6 6 18" />
+        <path d="m6 6 12 12" />
+      </symbol>
+      <symbol id="i-phone-icon" viewBox="0 0 24 24">
+        <rect x="6" y="2" width="12" height="20" rx="2" ry="2" />
+        <path d="M12 18h.01" />
+      </symbol>
+      <symbol id="i-bell" viewBox="0 0 24 24">
+        <path d="M10.268 21a2 2 0 0 0 3.464 0" />
+        <path
+          d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"
+        />
+      </symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24">
         <circle cx="12" cy="12" r="4" />
-        <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1" />
+        <path d="M12 2v2" />
+        <path d="M12 20v2" />
+        <path d="m4.93 4.93 1.41 1.41" />
+        <path d="m17.66 17.66 1.41 1.41" />
+        <path d="M2 12h2" />
+        <path d="M20 12h2" />
+        <path d="m6.34 17.66-1.41 1.41" />
+        <path d="m19.07 4.93-1.41 1.41" />
       </symbol>
-      <symbol id="volume-low" viewBox="0 0 24 24">
-        <path d="M4 9v6h4l5 4V5L8 9zM16 8.5a5 5 0 0 1 0 7" />
+      <symbol id="i-volume-low" viewBox="0 0 24 24">
+        <path
+          d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"
+        />
+        <path d="M16 9a5 5 0 0 1 0 6" />
       </symbol>
-      <symbol id="restart" viewBox="0 0 24 24"><path d="M21 4v6h-6M21 10a9 9 0 1 0-.5 6" /></symbol>
+      <symbol id="i-restart" viewBox="0 0 24 24">
+        <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+        <path d="M21 3v5h-5" />
+      </symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24">
+        <path d="M14 17H5" />
+        <path d="M19 7h-9" />
+        <circle cx="17" cy="17" r="3" />
+        <circle cx="7" cy="7" r="3" />
+      </symbol>
+      <symbol id="i-reset" viewBox="0 0 24 24">
+        <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+        <path d="M21 3v5h-5" />
+        <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+        <path d="M8 16H3v5" />
+      </symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6" /></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-capture" viewBox="0 0 24 24">
+        <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+        <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+        <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+        <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+        <path d="M7 12h10" />
+      </symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24">
+        <rect x="14" y="3" width="5" height="18" rx="1" />
+        <rect x="5" y="3" width="5" height="18" rx="1" />
+      </symbol>
+      <symbol id="i-play" viewBox="0 0 24 24">
+        <path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" />
+      </symbol>
+      <symbol id="i-back" viewBox="0 0 24 24">
+        <path d="M13.73 4a2 2 0 0 0-3.46 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+      </symbol>
+      <symbol id="i-home" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" /></symbol>
+      <symbol id="i-recents" viewBox="0 0 24 24">
+        <rect width="18" height="18" x="3" y="3" rx="2" />
+      </symbol>
+      <symbol id="i-media" viewBox="0 0 24 24">
+        <path d="M16 5H3" />
+        <path d="M11 12H3" />
+        <path d="M11 19H3" />
+        <path d="M21 16V5" />
+        <circle cx="18" cy="16" r="3" />
+      </symbol>
+      <symbol id="i-collapse" viewBox="0 0 24 24">
+        <rect width="18" height="18" x="3" y="3" rx="2" />
+        <path d="M3 9h18" />
+        <path d="m9 16 3-3 3 3" />
+      </symbol>
+      <symbol id="i-logout" viewBox="0 0 24 24">
+        <path d="m16 17 5-5-5-5" />
+        <path d="M21 12H9" />
+        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+      </symbol>
+      <symbol id="i-full" viewBox="0 0 24 24">
+        <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+        <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+        <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+        <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+        <rect width="10" height="8" x="7" y="8" rx="1" />
+      </symbol>
+      <symbol id="i-battery" viewBox="0 0 24 24">
+        <path d="M10 10v4" />
+        <path d="M14 10v4" />
+        <path d="M22 14v-4" />
+        <path d="M6 10v4" />
+        <rect x="2" y="6" width="16" height="12" rx="2" />
+      </symbol>
+      <symbol id="i-charging" viewBox="0 0 24 24">
+        <path d="m11 7-3 5h4l-3 5" />
+        <path d="M14.856 6H16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.935" />
+        <path d="M22 14v-4" />
+        <path d="M5.14 18H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2.936" />
+      </symbol>
+      <symbol id="i-low" viewBox="0 0 24 24">
+        <path d="M22 14v-4" />
+        <path d="M6 14v-4" />
+        <rect x="2" y="6" width="16" height="12" rx="2" />
+      </symbol>
+      <symbol id="i-orientation" viewBox="0 0 24 24">
+        <path d="M20 9V7a2 2 0 0 0-2-2h-6" />
+        <path d="m15 2-3 3 3 3" />
+        <path d="M20 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2" />
+      </symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24">
+        <path
+          d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"
+        />
+      </symbol>
     </svg>
     <main id="login" hidden>
       <form id="login-form">
@@ -68,7 +246,7 @@
         <p>电脑端「局域网访问」可查看密码。</p>
         <label for="password">访问密码</label>
         <div class="pass">
-          <svg><use href="#lock" /></svg
+          <svg><use href="#i-lock" /></svg
           ><input
             id="password"
             name="password"
@@ -87,7 +265,7 @@
         <label class="toggle"><input type="checkbox" id="remember" />在此浏览器保持登录 30 天</label>
         <p role="alert" id="error" hidden></p>
         <button id="connect" class="primary" type="submit">
-          连接 <svg><use href="#arrow" /></svg>
+          连接 <svg><use href="#i-arrow" /></svg>
         </button>
       </form>
     </main>
@@ -96,98 +274,242 @@
         <canvas id="ambient" width="4" height="12"></canvas>
         <canvas id="ambient-next" width="4" height="12"></canvas>
       </div>
-      <header id="toolbar">
+      <header id="appbar" class="topbar">
         <div class="brand">
-          <img src="/icon.png" width="26" height="26" alt="AAPhone" />
-          <span class="wordmark">AAPhone</span>
-          <strong id="device">Android</strong>
+          <img src="/icon.png" width="32" height="32" alt="" /><strong>AAPhone</strong>
         </div>
-        <span class="status" id="state" role="status">连接中</span>
-        <span id="dimensions"></span>
-        <span id="metrics" role="group" aria-label="网络与投屏状态">
-          <span id="path"><span id="delivery">—</span> <span id="protocol"></span></span>
-          <span id="fps" title="实际显示帧率，画面静止时会降低">— FPS</span>
-          <span id="bandwidth" title="每秒收到的实际视频数据量，静止时可降至零">— Mbps</span>
-          <span id="rtt">— ms</span>
-        </span>
-        <div class="actions">
-          <label class="theme-picker" title="外观 · 自适应跟随系统"
-            ><select id="toolbar-theme" data-theme-menu aria-label="外观" autocomplete="off"></select
-          ></label>
-          <select id="quality" aria-label="投屏分辨率" title="投屏分辨率" autocomplete="off">
-            <option value="0" selected>原画</option>
-            <option value="1920">1920</option>
-            <option value="1600">1600</option>
-            <option value="1080">1080</option>
-            <option value="720">720</option>
-          </select>
-          <button title="输入文字" aria-label="输入文字" id="type">
-            <svg><use href="#keyboard" /></svg>
-          </button>
-          <button title="在此设备播放" aria-label="在此设备播放" id="sound">
-            <svg><use href="#quiet" /></svg>
-          </button>
-          <button title="全屏" aria-label="全屏" id="fullscreen">
-            <svg><use href="#expand" /></svg>
-          </button>
-          <button title="设置与控制" aria-label="设置与控制" id="more">
-            <svg><use href="#menu" /></svg>
-          </button>
-          <button id="leave" title="退出全屏" aria-label="退出全屏">
-            <svg><use href="#shrink" /></svg>
-          </button>
-        </div>
-      </header>
-      <aside id="quick">
-        <section>
-          <h2>当前设备</h2>
-          <div class="remote-device">
-            <svg><use href="#phone-icon" /></svg>
-            <div id="device-info"></div>
-          </div>
-        </section>
-        <section id="resources" aria-label="手机资源监控" hidden></section>
-        <section>
-          <h2>快捷操作</h2>
-          <div class="shortcuts">
-            <button data-shortcut="type">
-              <svg><use href="#keyboard" /></svg>输入文字
-            </button>
-            <button data-shortcut="notifications">
-              <svg><use href="#bell" /></svg>通知栏
-            </button>
-            <button data-shortcut="volume_down">
-              <svg><use href="#volume-low" /></svg>降低音量
-            </button>
-            <button data-shortcut="volume_up">
-              <svg><use href="#speaker" /></svg>提高音量
-            </button>
-            <button data-shortcut="wake">
-              <svg><use href="#sun" /></svg>唤醒屏幕
-            </button>
-            <button data-shortcut="sleep">
-              <svg><use href="#power" /></svg>手机休眠
-            </button>
-          </div>
-        </section>
-        <button data-shortcut="retry">
-          <svg><use href="#restart" /></svg>重新连接投屏
+        <span class="divider"></span>
+        <span id="connection" class="connection"
+          ><i class="lamp"></i><span id="connection-label">连接中</span></span
+        >
+        <span id="compact-device"></span>
+        <div class="spacer"></div>
+        <button
+          id="toggle-rail"
+          class="icon-btn framed"
+          aria-controls="quick"
+          aria-label="设备与快捷操作"
+          title="设备与快捷操作"
+          hidden
+        >
+          <svg aria-hidden="true"><use href="#i-phone-icon" /></svg>
         </button>
-      </aside>
-      <div id="view">
-        <div id="screen">
-          <video id="native-video" muted playsinline autoplay disableremoteplayback hidden></video>
-          <canvas id="display" tabindex="0" aria-label="手机画面，点击或拖动以操作" hidden></canvas>
-        </div>
-        <div id="waiting" role="status">
-          <div class="loader" id="loader"></div>
-          <span id="hint">正在连接手机…</span>
-          <div id="recovery" hidden>
-            <button id="use-avc" hidden>切回 H.264</button>
-            <button id="try-again">重试</button><button id="open-settings">打开设置</button>
+        <button
+          id="toggle-inspector"
+          class="icon-btn framed"
+          aria-controls="inspector"
+          aria-label="投屏设置"
+          title="投屏设置"
+          hidden
+        >
+          <svg aria-hidden="true"><use href="#i-settings" /></svg>
+        </button>
+        <label class="theme-picker" title="外观 · 自适应跟随系统">
+          <select id="toolbar-theme" data-theme-menu aria-label="外观" autocomplete="off"></select>
+        </label>
+        <button id="sign-out" class="btn flat">
+          <svg aria-hidden="true"><use href="#i-logout" /></svg>退出登录
+        </button>
+        <span id="full-slot"></span>
+      </header>
+      <main class="workspace">
+        <aside id="quick" class="rail">
+          <section id="summary" class="summary">
+            <div class="section-row">
+              <h2>当前设备</h2>
+              <button id="refresh" class="icon-btn small" title="刷新设备" aria-label="刷新设备">
+                <svg aria-hidden="true"><use href="#i-reset" /></svg>
+              </button>
+            </div>
+            <div class="device">
+              <span class="device-symbol"
+                ><svg aria-hidden="true"><use href="#i-phone-icon" /></svg
+              ></span>
+              <span class="device-copy"
+                ><strong id="device">Android</strong><small>局域网共享</small></span
+              >
+            </div>
+            <dl class="facts">
+              <div>
+                <dt>连接方式</dt>
+                <dd id="transport">—</dd>
+              </div>
+              <div>
+                <dt>系统版本</dt>
+                <dd id="android">—</dd>
+              </div>
+              <div>
+                <dt>分辨率</dt>
+                <dd id="device-size">—</dd>
+              </div>
+              <div>
+                <dt>手机电量</dt>
+                <dd id="battery">
+                  <svg aria-hidden="true"><use href="#i-battery" /></svg><span>—</span>
+                </dd>
+              </div>
+            </dl>
+          </section>
+          <section id="resources" aria-label="手机资源监控" hidden></section>
+          <section class="quick">
+            <h2>快捷操作</h2>
+            <div class="grid-actions">
+              <button data-shortcut="capture">
+                <svg aria-hidden="true"><use href="#i-capture" /></svg>截图
+              </button>
+              <button data-shortcut="type">
+                <svg aria-hidden="true"><use href="#i-keyboard" /></svg>输入文字
+              </button>
+              <button data-shortcut="play_pause">
+                <svg aria-hidden="true"><use href="#i-media" /></svg>播放 / 暂停
+              </button>
+              <button data-shortcut="mute">
+                <svg aria-hidden="true"><use href="#i-quiet" /></svg>静音
+              </button>
+              <button data-shortcut="notifications">
+                <svg aria-hidden="true"><use href="#i-bell" /></svg>通知栏
+              </button>
+              <button data-shortcut="collapse">
+                <svg aria-hidden="true"><use href="#i-collapse" /></svg>收起面板
+              </button>
+            </div>
+            <div class="hardware">
+              <button data-shortcut="volume_down" class="key" title="降低音量" aria-label="降低音量">
+                <svg aria-hidden="true"><use href="#i-volume-low" /></svg>
+              </button>
+              <button data-shortcut="volume_up" class="key" title="提高音量" aria-label="提高音量">
+                <svg aria-hidden="true"><use href="#i-speaker" /></svg>
+              </button>
+              <button data-shortcut="wake" class="key" title="唤醒手机" aria-label="唤醒手机">
+                <svg aria-hidden="true"><use href="#i-sun" /></svg>
+              </button>
+              <button data-shortcut="power" class="key" title="电源键" aria-label="电源键">
+                <svg aria-hidden="true"><use href="#i-power" /></svg>
+              </button>
+            </div>
+          </section>
+          <section class="companion">
+            <button class="companion-open" data-shortcut="companion">
+              <span class="app-logo"
+                ><svg aria-hidden="true"><use href="#i-phone-icon" /></svg
+              ></span>
+              <span class="device-copy"
+                ><strong>手机端应用</strong><small>在手机上打开 AAPhone</small></span
+              ><svg aria-hidden="true"><use href="#i-next" /></svg>
+            </button>
+          </section>
+        </aside>
+        <section class="stage">
+          <div id="toolbar" role="toolbar" aria-label="投屏工具">
+            <div id="stream-state" class="stream-state">
+              <i class="lamp"></i><span id="state" role="status">连接中</span
+              ><span id="dimensions"></span>
+              <span id="metrics" class="metrics" role="group" aria-label="网络与投屏状态">
+                <span id="path"><span id="delivery">—</span> <span id="protocol"></span></span>
+                <span id="fps" title="实际显示帧率，画面静止时会降低">— FPS</span>
+                <span id="bandwidth" title="每秒收到的实际视频数据量，静止时可降至零">— Mbps</span>
+                <span id="rtt">— ms</span>
+              </span>
+            </div>
+            <div class="spacer"></div>
+            <label class="quality" title="投屏分辨率 · 最长边上限">
+              <select id="quality" aria-label="投屏分辨率" autocomplete="off"></select
+              ><svg aria-hidden="true"><use href="#i-down" /></svg>
+            </label>
+            <button id="type" class="icon-btn" title="输入文字" aria-label="输入文字">
+              <svg aria-hidden="true"><use href="#i-keyboard" /></svg>
+            </button>
+            <button id="sound" class="icon-btn" title="在此设备播放" aria-label="在此设备播放">
+              <svg aria-hidden="true"><use href="#i-quiet" /></svg>
+            </button>
+            <button
+              class="icon-btn"
+              id="more"
+              title="设置与控制"
+              aria-label="设置与控制"
+              aria-haspopup="dialog"
+            >
+              <svg aria-hidden="true" class="desktop-icon"><use href="#i-settings" /></svg
+              ><svg aria-hidden="true" class="mobile-icon"><use href="#i-menu" /></svg>
+            </button>
+            <button id="pause" class="icon-btn" title="暂停投屏" aria-label="暂停投屏">
+              <svg aria-hidden="true"><use href="#i-pause" /></svg>
+            </button>
+            <button id="retry-stream" class="icon-btn" title="重新启动投屏" aria-label="重新启动投屏">
+              <svg aria-hidden="true"><use href="#i-restart" /></svg>
+            </button>
+            <button id="focus" class="icon-btn" title="专注模式" aria-label="专注模式">
+              <svg aria-hidden="true"><use href="#i-expand" /></svg>
+            </button>
+            <button id="fullscreen" class="btn primary" title="全屏" aria-label="全屏">
+              <svg aria-hidden="true"><use href="#i-full" /></svg><span>全屏</span>
+            </button>
+            <button id="leave" class="icon-btn" title="退出全屏" aria-label="退出全屏">
+              <svg aria-hidden="true"><use href="#i-shrink" /></svg>
+            </button>
           </div>
-        </div>
-      </div>
+          <div id="view" class="viewport">
+            <div id="frame">
+              <div id="screen">
+                <video id="native-video" muted playsinline autoplay disableremoteplayback hidden></video>
+                <canvas
+                  width="9"
+                  height="20"
+                  id="display"
+                  tabindex="0"
+                  aria-label="手机画面，点击或拖动以操作"
+                  hidden
+                ></canvas>
+              </div>
+              <div class="nav-keys" role="group" aria-label="安卓导航">
+                <button data-shortcut="back" aria-label="返回" title="返回">
+                  <svg aria-hidden="true" class="back"><use href="#i-back" /></svg></button
+                ><button data-shortcut="home" aria-label="主屏幕" title="主屏幕">
+                  <svg aria-hidden="true" class="home"><use href="#i-home" /></svg></button
+                ><button data-shortcut="recents" aria-label="最近任务" title="最近任务">
+                  <svg aria-hidden="true" class="recents"><use href="#i-recents" /></svg>
+                </button>
+              </div>
+            </div>
+            <div id="waiting" role="status">
+              <div class="loader" id="loader"></div>
+              <span id="hint">正在连接手机…</span>
+              <button class="btn primary" id="resume" hidden>
+                <svg aria-hidden="true"><use href="#i-play" /></svg>恢复投屏
+              </button>
+              <div id="recovery" hidden>
+                <button id="use-avc" hidden>切回 H.264</button>
+                <button id="try-again">重试</button><button id="open-settings">打开设置</button>
+              </div>
+            </div>
+          </div>
+          <button
+            id="handle"
+            title="点按显示工具栏，拖动调整位置"
+            aria-controls="toolbar"
+            aria-expanded="false"
+            aria-label="显示投屏工具栏"
+          >
+            <svg aria-hidden="true"><use href="#i-menu" /></svg>
+          </button>
+        </section>
+        <aside id="inspector" class="inbox" aria-label="投屏设置">
+          <div class="section-row">
+            <h2>投屏设置</h2>
+            <button id="all-settings" class="icon-btn small" title="设置与控制" aria-label="设置与控制">
+              <svg aria-hidden="true"><use href="#i-settings" /></svg>
+            </button>
+          </div>
+          <div id="dock"></div>
+          <button class="btn" id="screen-options">
+            <svg aria-hidden="true"><use href="#i-orientation" /></svg>手机屏幕与方向<svg
+              aria-hidden="true"
+            >
+              <use href="#i-next" />
+            </svg>
+          </button>
+        </aside>
+      </main>
     </section>
     <dialog id="tools" aria-labelledby="settings-title">
       <div class="title">
@@ -195,85 +517,149 @@
         <label class="theme-picker" title="外观 · 自适应跟随系统">
           <select id="theme" data-theme-menu aria-label="外观" autocomplete="off"></select>
         </label>
-        <button data-close>完成</button>
+        <button data-close autofocus>完成</button>
       </div>
-      <div class="preferences">
-        <label for="audio-output">声音输出</label>
-        <select id="audio-output" autocomplete="off">
-          <option value="remote" selected>此设备播放</option>
-          <option value="phone">Android 手机播放</option>
-        </select>
-      </div>
-      <div class="sound-row">
-        <span id="audio-info" role="status"></span>
-        <button id="audio-retry" hidden>开启声音</button>
-      </div>
-      <div class="preferences">
-        <label for="stream-mode">传输模式</label>
-        <select id="stream-mode" autocomplete="off">
-          <option value="direct" selected>H.264 直传</option>
-          <option value="h265">H.265 直传</option>
-          <option value="jpeg">JPEG 兼容模式</option>
-          <option value="still">截图模式</option>
-        </select>
-        <label for="resolution">分辨率</label>
-        <select id="resolution" autocomplete="off"></select>
-        <label for="bitrate">目标码率</label>
-        <select id="bitrate" autocomplete="off"></select>
-        <label for="fps-limit">帧率上限</label>
-        <select id="fps-limit" autocomplete="off">
-          <option value="60" selected>60 FPS</option>
-          <option value="30">30 FPS</option>
-          <option value="15">15 FPS</option>
-        </select>
-      </div>
-      <label class="toggle" id="adaptive-option">
-        <input type="checkbox" id="adaptive-size" autocomplete="off" />
-        弱网时允许降低分辨率
-      </label>
-      <p class="small" id="stream-details" role="status"></p>
-      <p class="small" id="link-details" hidden></p>
-      <p class="small" id="network-info" hidden></p>
-      <p class="small" id="mode-info"></p>
-      <div class="preferences screen-option">
-        <label for="connect-screen">连接时手机屏幕</label>
-        <select id="connect-screen" autocomplete="off"></select>
-      </div>
-      <p class="small">下次连接生效。仅关闭实体屏时仍可投屏操作，手机不会自动解锁。</p>
-      <div class="preferences">
-        <label for="rotation">手机方向</label>
-        <select id="rotation" disabled></select>
-      </div>
-      <div class="force">
-        <label class="toggle"><input type="checkbox" id="force-rotation" disabled />覆盖应用方向</label>
-        <button id="apply-rotation" disabled>应用</button>
-      </div>
-      <p class="small" id="rotation-status" role="status"></p>
       <div class="grid system-keys" role="group" aria-label="系统导航">
-        <button data-key="back">返回</button>
-        <button data-key="home">主屏幕</button>
-        <button data-key="recents">最近任务</button>
+        <button data-key="back">
+          <svg aria-hidden="true" class="back"><use href="#i-back" /></svg>返回</button
+        ><button data-key="home">
+          <svg aria-hidden="true" class="home"><use href="#i-home" /></svg>主屏幕</button
+        ><button data-key="recents">
+          <svg aria-hidden="true" class="recents"><use href="#i-recents" /></svg>最近任务
+        </button>
       </div>
-      <div class="grid">
-        <button data-key="wake">唤醒屏幕</button><button data-key="sleep">手机休眠</button>
-        <button data-key="volume_down">音量 −</button><button data-key="volume_up">音量 ＋</button>
-        <button data-op="notifications">通知栏</button><button data-op="companion">打开 AAPhone</button>
+      <div class="grid touch-tools">
+        <button id="capture">
+          <svg aria-hidden="true"><use href="#i-capture" /></svg>截图
+        </button>
+        <button id="compose">
+          <svg aria-hidden="true"><use href="#i-keyboard" /></svg>输入文字
+        </button>
+        <button id="hold">
+          <svg aria-hidden="true"><use href="#i-pause" /></svg><span>暂停投屏</span>
+        </button>
       </div>
-      <button id="retry">重新连接投屏</button>
-      <button id="logout">退出登录</button>
+      <div id="sections" role="group" aria-label="控制分组">
+        <button data-section="picture" aria-pressed="true">画面与声音</button>
+        <button data-section="device" aria-pressed="false">手机控制</button>
+        <button data-section="status" aria-pressed="false">连接状态</button>
+      </div>
+      <div id="phone-status" class="rail"></div>
+      <div id="sheet-slot">
+        <div id="stream-controls">
+          <div class="preferences video-options">
+            <label for="stream-mode">传输模式</label>
+            <select id="stream-mode" autocomplete="off">
+              <option value="direct" selected>H.264 直传</option>
+              <option value="h265">H.265 直传</option>
+              <option value="jpeg">JPEG 兼容模式</option>
+              <option value="still">截图模式</option>
+            </select>
+            <label for="resolution">分辨率</label>
+            <select id="resolution" autocomplete="off"></select>
+            <label for="bitrate">目标码率</label>
+            <select id="bitrate" autocomplete="off"></select>
+            <label for="fps-limit">帧率上限</label>
+            <select id="fps-limit" autocomplete="off">
+              <option value="60" selected>60 FPS</option>
+              <option value="30">30 FPS</option>
+              <option value="15">15 FPS</option>
+            </select>
+          </div>
+          <label class="toggle" id="adaptive-option">
+            <input type="checkbox" id="adaptive-size" autocomplete="off" />
+            弱网时允许降低分辨率
+          </label>
+          <div id="stream-info">
+            <h3 class="dock-title">投屏状态</h3>
+            <p class="small" id="stream-details" role="status"></p>
+            <p class="small" id="link-details" hidden></p>
+            <p class="small" id="network-info" hidden></p>
+            <p class="small" id="mode-info"></p>
+          </div>
+          <h3 class="dock-title">声音</h3>
+          <div class="preferences sound-options">
+            <label for="audio-output">声音输出</label>
+            <select id="audio-output" autocomplete="off">
+              <option value="remote" selected>此设备播放</option>
+              <option value="phone">Android 手机播放</option>
+            </select>
+          </div>
+          <div class="sound-row">
+            <span id="audio-info" role="status"></span>
+            <button id="audio-retry" hidden>开启声音</button>
+          </div>
+        </div>
+      </div>
+      <div id="device-controls">
+        <div class="preferences screen-option">
+          <label for="connect-screen">连接时手机屏幕</label>
+          <select id="connect-screen" autocomplete="off"></select>
+        </div>
+        <p class="small">下次连接生效。仅关闭实体屏时仍可投屏操作，手机不会自动解锁。</p>
+        <div class="preferences">
+          <label for="rotation">手机方向</label>
+          <select id="rotation" disabled></select>
+        </div>
+        <div class="force">
+          <label class="toggle"
+            ><input type="checkbox" id="force-rotation" disabled />覆盖应用方向</label
+          >
+          <button id="apply-rotation" disabled>应用</button>
+        </div>
+        <p class="small" id="rotation-status" role="status"></p>
+        <div class="grid phone-keys">
+          <button data-key="wake">
+            <svg aria-hidden="true"><use href="#i-sun" /></svg>唤醒屏幕</button
+          ><button data-key="sleep">
+            <svg aria-hidden="true"><use href="#i-moon" /></svg>手机休眠
+          </button>
+          <button data-key="volume_down">
+            <svg aria-hidden="true"><use href="#i-volume-low" /></svg>音量 −</button
+          ><button data-key="volume_up">
+            <svg aria-hidden="true"><use href="#i-speaker" /></svg>音量 ＋
+          </button>
+          <button data-op="notifications">
+            <svg aria-hidden="true"><use href="#i-bell" /></svg>通知栏</button
+          ><button data-op="collapse">
+            <svg aria-hidden="true"><use href="#i-collapse" /></svg>收起面板
+          </button>
+          <button data-key="play_pause">
+            <svg aria-hidden="true"><use href="#i-media" /></svg>播放 / 暂停</button
+          ><button data-key="mute">
+            <svg aria-hidden="true"><use href="#i-quiet" /></svg>静音
+          </button>
+          <button data-key="power">
+            <svg aria-hidden="true"><use href="#i-power" /></svg>电源键</button
+          ><button data-op="companion">
+            <svg aria-hidden="true"><use href="#i-phone-icon" /></svg>打开 AAPhone
+          </button>
+        </div>
+      </div>
+      <div class="grid session-actions">
+        <button id="retry">
+          <svg aria-hidden="true"><use href="#i-restart" /></svg>重新连接投屏
+        </button>
+        <button id="logout">
+          <svg aria-hidden="true"><use href="#i-logout" /></svg>退出登录
+        </button>
+      </div>
     </dialog>
-    <dialog id="composer">
+    <dialog id="composer" aria-label="输入到手机">
       <div class="title">
         <h2>输入到手机</h2>
         <button aria-label="关闭" data-close>
-          <svg><use href="#close" /></svg>
+          <svg><use href="#i-close" /></svg>
         </button>
       </div>
-      <p>
-        点选手机输入框后可直接用电脑键盘打字。中文、多行或长文本会替换手机剪贴板，按 Ctrl / ⌘ + Enter
-        确认写入。
+      <p id="input-hint">
+        <span>点选手机输入框后可直接用电脑键盘打字。</span>中文、多行或长文本会替换手机剪贴板。<span
+          >按 Ctrl / ⌘ + Enter 确认写入。</span
+        >
       </p>
       <textarea
+        aria-label="输入文字"
+        aria-describedby="input-hint"
         rows="3"
         id="text"
         placeholder="输入文字"

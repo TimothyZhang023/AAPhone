@@ -20,7 +20,7 @@ pub(super) async fn session(
     grant: Grant,
     codec: AudioCodec,
 ) {
-    let Ok(_permit) = app.audio.try_acquire() else {
+    let Ok(_permit) = app.pool.audio.try_lock() else {
         let _ = socket.send(Message::Text("busy".into())).await;
         return;
     };

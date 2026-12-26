@@ -13,13 +13,18 @@ const assets = new Map([
   ['/resources.mjs', 'remote/resources.mjs'],
   ['/mse.mjs', 'remote/mse.mjs'],
   ['/remote.css', 'remote/remote.css'],
+  ['/workspace.css', 'remote/workspace.css'],
+  ['/layout.mjs', 'remote/layout.mjs'],
   ['/theme.css', 'remote/theme.css'],
   ['/app.webmanifest', 'remote/app.webmanifest'],
   ['/icon.png', 'src-tauri/icons/icon.png'],
 ])
 
 // Static page, mocked network boundary. Never connect to an ADB server, real LAN or phone here.
-async function fixture(page, { live = false, hevc = false, avc = false, audio } = {}) {
+async function fixture(
+  page,
+  { live = false, hevc = false, avc = false, audio, nativeFullscreen = false } = {},
+) {
   const actions = []
   const events = []
   const streams = []
@@ -28,6 +33,7 @@ async function fixture(page, { live = false, hevc = false, avc = false, audio } 
   const requests = {
     screenshots: 0,
     resources: 0,
+    overviews: 0,
     streams: [],
     credentials: [],
     rotations: [],
@@ -107,9 +113,16 @@ async function fixture(page, { live = false, hevc = false, avc = false, audio } 
     if (path === '/api/status') {
       const monitor = new URL(req.url()).searchParams.get('resources') === 'true'
       if (monitor) requests.resources++
+      const overview = new URL(req.url()).searchParams.get('overview') === 'true'
+      if (overview) requests.overviews++
       return route.fulfill({
         json: {
           model: 'Android 本地测试设备',
+          transport: online ? 'usb' : null,
+          overview:
+            overview && online
+              ? { android: '15', width: 1080, height: 2400, battery: 52, charging: true }
+              : null,
           online,
           resources:
             monitor && online
@@ -164,12 +177,13 @@ async function fixture(page, { live = false, hevc = false, avc = false, audio } 
     active = ws
     ws.send(previews.get(size || 2400))
   })
-  await page.addInitScript(() => {
-    Object.defineProperty(document.documentElement || Element.prototype, 'requestFullscreen', {
-      value: undefined,
+  if (!nativeFullscreen)
+    await page.addInitScript(() => {
+      Object.defineProperty(document.documentElement || Element.prototype, 'requestFullscreen', {
+        value: undefined,
+      })
+      Object.defineProperty(Element.prototype, 'webkitRequestFullscreen', { value: undefined })
     })
-    Object.defineProperty(Element.prototype, 'webkitRequestFullscreen', { value: undefined })
-  })
   await page.goto(origin)
   await expect(page.locator('#login')).toBeVisible()
   const login = async (select = true) => {
@@ -217,7 +231,11 @@ test('web theme follows the system, persists and leaves active video and shortcu
   const count = streams.length
   await expect(page.locator('#quick')).toBeVisible()
   const rect = await page.locator('#display').boundingBox()
-  expect(rect.height).toBeGreaterThan(730)
+  // Both PC clients use the same 58px header, 48px stage tools and 54px frame allowance.
+  expect(rect.height).toBe(830 - 58 - 48 - 54)
+  const nav = await page.locator('.nav-keys').boundingBox()
+  expect(nav.width).toBe(rect.width)
+  expect(nav.y).toBeCloseTo(rect.y + rect.height, 0)
   expect(rect.x).toBeGreaterThan((await page.locator('#quick').boundingBox()).width)
   await page.selectOption('#toolbar-theme', 'auto')
   await page.emulateMedia({ colorScheme: 'dark' })
@@ -233,8 +251,17 @@ test('web theme follows the system, persists and leaves active video and shortcu
   await expect.poll(() => actions).toEqual([{ op: 'key', key: 'volume_down' }])
   await video(2400, 1080)
   await expect(page.locator('#quick')).toBeHidden()
-  await expect(page.locator('#toolbar #device')).toBeVisible()
+  await expect(page.locator('#appbar #compact-device')).toContainText('Android 本地测试设备')
+  await page.click('#toggle-rail')
+  await expect(page.locator('#quick')).toBeVisible()
+  await page.click('#toggle-inspector')
+  await expect(page.locator('#dock #resolution')).toBeVisible()
+  await page.click('#toggle-rail')
+  await expect(page.locator('#quick')).toBeHidden()
+  await expect(page.locator('#dock #resolution')).toBeVisible()
   await video(1080, 2400)
+  await expect(page.locator('#toggle-inspector')).toBeHidden()
+  await expect(page.locator('#toggle-rail')).toBeHidden()
   await page.click('#fullscreen')
   await expect(page.locator('#quick')).toBeHidden()
   await page.click('#leave')
@@ -325,6 +352,7 @@ test('panel-only mode can be cancelled with wake without changing the saved pref
   await login()
   await expect(page.locator('#display')).toBeVisible()
   await page.click('#more')
+  await page.click('#sections [data-section=device]')
   await page.click('[data-key="wake"]')
   await expect.poll(() => released).toBe(true)
   await page.click('#more')
@@ -392,6 +420,11 @@ test('resolution and bitrate stay together in settings and sync with the full-sc
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 560 })
+  // This case exercises request settings even on WebKit builds without a
+  // video decoder. The mocked server returns "unavailable" before decoding.
+  await page.addInitScript(() => {
+    window.VideoDecoder ??= class {}
+  })
   const { login, requests } = await fixture(page, { live: true })
   await login(false)
   await expect(page.locator('#recovery')).toBeVisible()
@@ -406,10 +439,11 @@ test('resolution and bitrate stay together in settings and sync with the full-sc
   }
   await expect(resolution.locator('option')).toHaveText([
     '原画',
-    '最长边 1920 px',
-    '最长边 1600 px',
-    '最长边 1080 px',
+    '随窗口',
     '最长边 720 px',
+    '最长边 1080 px',
+    '最长边 1600 px',
+    '最长边 1920 px',
   ])
   await resolution.selectOption('1600')
   await expect.poll(() => requests.streams.at(-1)).toEqual({ size: '1600', fps: '60' })
@@ -865,7 +899,9 @@ test('mobile remote handles unavailable WebCodecs/WSS, full window, rotation and
   const first = await display.boundingBox()
   await page.click('#fullscreen')
   await expect(page.locator('#leave')).toBeVisible()
-  await expect.poll(async () => (await display.boundingBox()).height).toBeGreaterThan(first.height)
+  // This aspect already has room for the entire picture and a side strip.
+  expect(first.height).toBeCloseTo(568, 0)
+  await expect.poll(async () => (await display.boundingBox()).height).toBeCloseTo(568, 0)
   await display.click()
   await expect.poll(() => actions.length).toBe(1)
   expect(actions[0].op).toBe('tap')
@@ -911,7 +947,10 @@ test('the remote waits for its original device and never replays taps on reconne
 async function assertLayout(page) {
   const canvas = page.locator('#display')
   await expect(canvas).toBeInViewport({ ratio: 0.99 })
-  await expect(page.locator('#remote [data-key]')).toHaveCount(0)
+  const framed = await page.locator('#remote.pc').count()
+  const nav = page.locator('#remote .nav-keys')
+  if (framed) await expect(nav).toBeVisible()
+  else await expect(nav).toBeHidden()
   const rect = await canvas.boundingBox()
   const picture = await page.locator('#screen').boundingBox()
   expect(rect).toEqual(picture)
@@ -966,7 +1005,23 @@ test('fullscreen blends the backdrop across rotations and clears both samples on
   expect(await colors()).toEqual(Array(2).fill([0, 0, 0, 0]))
 })
 
-test('narrow mobile headers fit audio, metrics and the fullscreen controls', async ({ browser }) => {
+async function revealToolbar(page) {
+  if ((await page.locator('#handle').isVisible()) && !(await page.locator('#toolbar').isVisible()))
+    await page.click('#handle')
+  await expect(page.locator('#toolbar')).toBeVisible()
+}
+function outside(b, rect) {
+  return (
+    b.y + b.height <= rect.y + 0.5 ||
+    b.y >= rect.y + rect.height - 0.5 ||
+    b.x >= rect.x + rect.width - 0.5 ||
+    b.x + b.width <= rect.x + 0.5
+  )
+}
+
+test('compact phone controls fit with a 44px hit area and fill the display in fullscreen', async ({
+  browser,
+}) => {
   const page = await browser.newPage({
     hasTouch: true,
     isMobile: true,
@@ -978,18 +1033,28 @@ test('narrow mobile headers fit audio, metrics and the fullscreen controls', asy
     await expect(page.locator('#display')).toBeVisible()
     for (const full of [false, true]) {
       if (full) await page.locator('#fullscreen').tap()
-      for (const width of [370, 375, 390, 414, 430]) {
+      for (const width of [320, 340, 370, 375, 390, 414, 430]) {
         await page.setViewportSize({ width, height: Math.round(width * 2.165) })
+        if (full) {
+          await expect(page.locator('#handle')).toBeVisible()
+          await expect
+            .poll(async () => (await page.locator('#display').boundingBox()).height)
+            .toBeCloseTo(Math.round(width * 2.165), 0)
+          await revealToolbar(page)
+        }
+        await expect.poll(async () => (await page.locator('.stage').boundingBox()).width).toBe(width)
+        await page.locator('#bandwidth').evaluate((n) => {
+          n.textContent = '48.2 Mbps'
+        })
         let boundary = 0
-        for (const id of [
-          'metrics',
-          'quality',
-          'sound',
-          ...(full ? ['more', 'leave'] : ['fullscreen', 'more']),
-        ]) {
-          const control = page.locator('#' + id)
+        for (const id of ['metrics', 'quality', 'sound', 'more', full ? 'leave' : 'fullscreen']) {
+          const control = page.locator(id === 'quality' ? '.quality' : '#' + id)
           await expect(control).toBeInViewport({ ratio: 1 })
           const rect = await control.boundingBox()
+          if (id !== 'metrics') {
+            expect(rect.width).toBeGreaterThanOrEqual(44)
+            expect(rect.height).toBeGreaterThanOrEqual(44)
+          }
           expect(rect.x).toBeGreaterThanOrEqual(boundary - 0.5)
           boundary = rect.x + rect.width
         }
@@ -1000,7 +1065,7 @@ test('narrow mobile headers fit audio, metrics and the fullscreen controls', asy
   }
 })
 
-test('Home Screen fullscreen uses reachable height and keeps controls off the picture', async ({
+test('Home Screen fills the reachable safe area and never sacrifices pixels for controls', async ({
   browser,
 }) => {
   const page = await browser.newPage({
@@ -1044,10 +1109,7 @@ test('Home Screen fullscreen uses reachable height and keeps controls off the pi
       const width = w - side * 2
       const height = h - top - bottom
       const aspect = cw / ch
-      const largest = Math.max(
-        Math.min(width - 44, height * aspect),
-        Math.min(width, (height - 44) * aspect),
-      )
+      const largest = Math.min(width, height * aspect)
       expect(rect.width).toBeCloseTo(largest, 0)
       expect(rect.y + rect.height).toBeLessThanOrEqual(h - bottom + 1)
       expect(rect.x).toBeGreaterThanOrEqual(side - 0.5)
@@ -1056,21 +1118,30 @@ test('Home Screen fullscreen uses reachable height and keeps controls off the pi
         expect(rect.height).toBeCloseTo(860, 0)
         expect(rect.y + rect.height).toBeCloseTo(h - bottom, 0)
       }
-      for (const selector of [
-        '#more',
-        '#leave',
-        '#sound',
-        '#quality',
-        '#fps',
-        '#bandwidth',
-        '#rtt',
-        '#path',
-      ]) {
-        const control = await page.locator(selector).boundingBox()
-        expect(
-          control.x >= rect.x + rect.width - 0.5 || control.y + control.height <= rect.y + 0.5,
-        ).toBeTruthy()
-        expect(control.x + control.width).toBeLessThanOrEqual(w - side + 0.5)
+      if (width - largest >= 44 || height - largest / aspect >= 44) {
+        await expect(page.locator('#handle')).toBeHidden()
+        for (const selector of [
+          '#more',
+          '#leave',
+          '#sound',
+          '#quality',
+          '#fps',
+          '#bandwidth',
+          '#rtt',
+          '#path',
+        ]) {
+          const control = await page.locator(selector).boundingBox()
+          expect(outside(control, rect), selector).toBeTruthy()
+          expect(control.x + control.width).toBeLessThanOrEqual(w - side + 0.5)
+          expect(control.y + control.height).toBeLessThanOrEqual(h - bottom + 0.5)
+        }
+      } else {
+        await expect(page.locator('#toolbar')).toBeHidden()
+        const handle = await page.locator('#handle').boundingBox()
+        expect(handle.x).toBeGreaterThan(side)
+        expect(handle.y).toBeGreaterThan(top)
+        expect(handle.x + handle.width).toBeLessThan(w - side)
+        expect(handle.y + handle.height).toBeLessThan(h - bottom)
       }
       for (const [x, y] of [
         [0.01, 0.01],
@@ -1091,6 +1162,7 @@ test('Home Screen fullscreen uses reachable height and keeps controls off the pi
     await page.setViewportSize({ width: 440, height: 894 })
     await expect.poll(viewportHeight).toBe(894)
     await assertLayout(page)
+    await revealToolbar(page)
     for (const key of ['back', 'home', 'recents']) {
       await page.locator('#more').tap()
       await page.locator('#tools [data-key="' + key + '"]').tap()
@@ -1125,9 +1197,10 @@ test('native resolution, quality and edge coordinates track the full picture acr
     [320, 568, true],
   ]) {
     await page.setViewportSize({ width: w, height: h })
-    if (full !== (await page.locator('#leave').isVisible()))
+    if (full !== !!(await page.locator('body.full').count())) {
+      if (!full) await revealToolbar(page)
       await page.click(full ? '#fullscreen' : '#leave')
-    await expect(page.locator('#quality')).toBeInViewport()
+    }
     for (const [cw, ch] of [
       [1080, 2400],
       [2400, 1080],
@@ -1135,19 +1208,24 @@ test('native resolution, quality and edge coordinates track the full picture acr
       await video(cw, ch)
       const { rect, dims } = await assertLayout(page)
       expect(dims).toEqual([cw, ch])
-      for (const id of ['#fps', '#bandwidth', '#rtt', '#path', '#more']) {
-        const label = page.locator(id)
-        await expect(label).toBeInViewport({ ratio: 1 })
-        const b = await label.boundingBox()
-        expect(
-          b.y + b.height <= rect.y + 1 || b.x >= rect.x + rect.width - 1 || b.x + b.width <= rect.x + 1,
-        ).toBeTruthy()
+      if (full) {
+        expect(rect.width).toBeCloseTo(Math.min(w, (h * cw) / ch), 0)
+        expect(rect.height).toBeCloseTo(Math.min(h, (w * ch) / cw), 0)
+      }
+      if (await page.locator('#handle').isVisible()) {
+        expect(full).toBe(true)
+        await expect(page.locator('#handle')).toBeInViewport({ ratio: 1 })
+        await expect(page.locator('#toolbar')).toBeHidden()
+      } else {
+        for (const id of ['#fps', '#bandwidth', '#rtt', '#path', '#more', '#quality']) {
+          const label = page.locator(id)
+          await expect(label).toBeInViewport({ ratio: 1 })
+          expect(outside(await label.boundingBox(), rect), id).toBeTruthy()
+        }
       }
       if (w === 320 && full && cw < ch) {
-        // In the narrow side rail, a custom arrow replaces the native select indicator.
-        const shortcut = page.locator('.aside.compact #quality')
-        await expect(shortcut).toBeInViewport({ ratio: 1 })
-        await expect(shortcut).not.toHaveCSS('background-image', 'none')
+        await expect(page.locator('.aside.compact #quality')).toBeInViewport({ ratio: 1 })
+        await expect(page.locator('.aside.compact .quality svg')).toBeInViewport({ ratio: 1 })
       }
       for (const [px, py] of [
         [0.03, 0.03],
@@ -1168,6 +1246,7 @@ test('native resolution, quality and edge coordinates track the full picture acr
     }
   }
   for (const size of ['1920', '1600', '1080', '720', '0']) {
+    await revealToolbar(page)
     await page.selectOption('#quality', size)
     await expect(page.locator('#state')).toHaveAttribute('data-mode', 'jpeg')
     const { rect, dims } = await assertLayout(page)
@@ -1178,6 +1257,7 @@ test('native resolution, quality and edge coordinates track the full picture acr
     expect(Math.abs(events.at(-1).y / dims[1] - 0.7)).toBeLessThan(0.02)
   }
   expect(streams).toEqual(['0', '1920', '1600', '1080', '720', '0'])
+  await revealToolbar(page)
   for (const key of ['back', 'home', 'recents']) {
     await page.click('#more')
     await page.click('#tools [data-key="' + key + '"]')
@@ -1274,6 +1354,29 @@ test('desktop typing stays ordered, honors IME confirmation and isolates menus, 
   expect(events.length).toBe(14)
 })
 
+// Chromium supports native touch drags via CDP. Other engines still exercise
+// actual hit testing, pointer capture, bounds and the same forwarding path.
+async function dragPointer(page, points) {
+  const context = page.context()
+  if (context.browser().browserType().name() !== 'chromium') {
+    await page.mouse.move(...points[0])
+    await page.mouse.down()
+    for (const [x, y] of points.slice(1)) await page.mouse.move(x, y)
+    return page.mouse.up()
+  }
+  const session = await context.newCDPSession(page)
+  try {
+    for (const [i, [x, y]] of points.entries())
+      await session.send('Input.dispatchTouchEvent', {
+        type: i === 0 ? 'touchStart' : 'touchMove',
+        touchPoints: [{ x, y }],
+      })
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  } finally {
+    await session.detach()
+  }
+}
+
 test('fullscreen swipes can begin on every Android gesture edge without hitting the toolbar', async ({
   browser,
 }) => {
@@ -1290,19 +1393,16 @@ test('fullscreen swipes can begin on every Android gesture edge without hitting 
     await expect.poll(async () => (await page.locator('#display').boundingBox()).height).toBe(763)
     const { rect } = await assertLayout(page)
     expect(rect.y).toBe(47)
-    const session = await page.context().newCDPSession(page)
     for (const [x, y, dx, dy] of [
       [rect.width / 2, rect.height - 1, 0, -160],
       [1, rect.height / 2, 115, 0],
       [rect.width - 1, rect.height / 2, -115, 0],
     ]) {
       const offset = events.length
-      for (const i of [0, 1, 2, 3]) {
-        await session.send('Input.dispatchTouchEvent', {
-          type: i === 0 ? 'touchStart' : i === 3 ? 'touchEnd' : 'touchMove',
-          touchPoints: i === 3 ? [] : [{ x: rect.x + x + (dx * i) / 2, y: rect.y + y + (dy * i) / 2 }],
-        })
-      }
+      await dragPointer(
+        page,
+        [0, 0.5, 1].map((t) => [rect.x + x + dx * t, rect.y + y + dy * t]),
+      )
       await expect.poll(() => events.slice(offset).at(-1)?.action).toBe('up')
       const gesture = events.slice(offset)
       expect(gesture[0]).toMatchObject({ action: 'down', width: 1080, height: 2400 })
@@ -1712,6 +1812,39 @@ test('the audio socket falls back independently and a busy output never interrup
   await expect(page.locator('#audio-info')).toHaveAttribute('data-mode', 'phone')
 })
 
+test('a suspended audio clock leaves the speaker on the phone and keeps video usable', async ({
+  page,
+}) => {
+  // Some browsers expose Web Audio even without a usable output device.
+  await page.addInitScript(() => {
+    window.AudioContext = class {
+      state = 'suspended'
+      async resume() {}
+      async close() {}
+    }
+  })
+  let attempts = 0
+  const { login, streams } = await fixture(page, {
+    live: true,
+    audio: (ws) => {
+      attempts++
+      ws.close()
+    },
+  })
+  await login()
+  const info = page.locator('#audio-info')
+  await expect(info).toHaveAttribute('data-mode', 'blocked')
+  await page.click('#more')
+  await page.click('#audio-retry')
+  await expect(info).toHaveAttribute('data-mode', 'blocked')
+  await page.selectOption('#audio-output', 'phone')
+  await expect(info).toHaveAttribute('data-mode', 'phone')
+  await page.click('#tools [data-close]')
+  await expect(page.locator('#display')).toBeVisible()
+  expect(streams).toEqual(['0'])
+  expect(attempts).toBe(0)
+})
+
 test('a browser without Web Audio never takes over the phone speaker', async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(window, 'AudioContext', { value: undefined })
@@ -1727,6 +1860,380 @@ test('a browser without Web Audio never takes over the phone speaker', async ({ 
   })
   await f.login()
   await expect(page.locator('#audio-info')).toHaveAttribute('data-mode', 'unsupported')
+  await expect(page.locator('#audio-output')).toHaveValue('phone')
+  await expect(page.locator('#audio-output')).toBeDisabled()
+  await page.click('#sound')
+  await expect(page.locator('#toast')).toContainText('声音留在手机上')
   await expect(page.locator('#display')).toBeVisible()
   expect(connections).toBe(0)
+})
+
+test('PC controls use the shared phone frame and the scoped read-only overview', async ({ page }) => {
+  const { login, requests, actions, streams } = await fixture(page, { live: true })
+  await login()
+  await expect(page.locator('#display')).toBeVisible()
+  await expect(page.locator('#android')).toHaveText('Android 15')
+  await expect(page.locator('#device-size')).toHaveText('1080 × 2400')
+  await expect(page.locator('#transport')).toHaveText('USB')
+  await expect(page.locator('#battery')).toHaveText('52%')
+  await expect(page.locator('#battery use')).toHaveAttribute('href', '#i-charging')
+  await expect(page.locator('#connection-label')).toHaveText('已连接')
+  await expect(page.locator('#dock #stream-mode')).toHaveValue('jpeg')
+  expect(requests.overviews).toBe(1)
+  await page.click('#refresh')
+  await expect.poll(() => requests.overviews).toBe(2)
+  await expect(page.locator('#refresh')).toBeEnabled()
+  for (const key of [
+    'back',
+    'home',
+    'recents',
+    'play_pause',
+    'mute',
+    'volume_up',
+    'power',
+    'notifications',
+    'collapse',
+    'companion',
+  ]) {
+    await page.click('[data-shortcut="' + key + '"]')
+  }
+  await expect
+    .poll(() => actions)
+    .toEqual([
+      ...['back', 'home', 'recents', 'play_pause', 'mute', 'volume_up', 'power'].map((key) => ({
+        op: 'key',
+        key,
+      })),
+      { op: 'notifications' },
+      { op: 'collapse' },
+      { op: 'companion' },
+    ])
+  await page.click('[data-shortcut="type"]')
+  await expect(page.locator('#text')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#composer')).toBeHidden()
+  expect(requests.screenshots).toBe(0)
+  const download = page.waitForEvent('download')
+  await page.click('[data-shortcut="capture"]')
+  const item = await download
+  expect(item.suggestedFilename()).toMatch(/^AAPhone-.*\.png$/)
+  expect(await item.failure()).toBeNull()
+  expect(requests.screenshots).toBe(1)
+  const original = await page.locator('#display').boundingBox()
+  await page.click('#focus')
+  await expect(page.locator('#appbar')).toBeHidden()
+  await expect(page.locator('#quick')).toBeHidden()
+  await expect(page.locator('#inspector')).toBeHidden()
+  await expect(page.locator('.nav-keys')).toBeVisible()
+  await expect
+    .poll(async () => (await page.locator('#display').boundingBox()).height)
+    .toBeGreaterThan(original.height)
+  await page.click('#more')
+  await expect(page.locator('#tools #resolution')).toHaveValue('0')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#tools')).toBeHidden()
+  await expect(page.locator('#quick')).toBeHidden()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#quick')).toBeVisible()
+  await expect(page.locator('#dock #resolution')).toBeVisible()
+  expect(streams).toEqual(['0'])
+  await page.selectOption('#dock #resolution', '1080')
+  await expect(page.locator('#quality')).toHaveValue('1080')
+  await expect(page.locator('#dimensions')).toHaveText('486 × 1080')
+  await page.click('#screen-options')
+  await expect(page.locator('#connect-screen')).toBeInViewport({ ratio: 1 })
+  await page.click('#tools [data-close]')
+  await page.click('#sign-out')
+  await expect(page.locator('#login')).toBeVisible()
+  await expect(page.locator('#battery')).toHaveText('—')
+  await expect(page.locator('#device')).toHaveText('Android')
+})
+
+test('a user pause stops video, persists across layout, settings and visibility until resume', async ({
+  page,
+}) => {
+  const { login, streams, requests } = await fixture(page, { live: true })
+  await login()
+  await expect(page.locator('#display')).toBeVisible()
+  await page.click('#pause')
+  await expect(page.locator('#state')).toHaveAttribute('data-mode', 'paused')
+  await expect(page.locator('#display')).toBeHidden()
+  await expect(page.locator('#pause')).toHaveAccessibleName('恢复投屏')
+  const polls = requests.resources
+  await page.selectOption('#quality', '720')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.click('#more')
+  await page.selectOption('#fps-limit', '30')
+  await page.click('#tools [data-close]')
+  await page.evaluate(() => {
+    for (const hidden of [true, false]) {
+      Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    delete document.hidden
+  })
+  await page.waitForTimeout(2150)
+  expect(requests.resources).toBe(polls)
+  expect(streams).toEqual(['0'])
+  await page.click('#resume')
+  await expect(page.locator('#display')).toBeVisible()
+  expect(streams).toEqual(['0', '720'])
+  expect(requests.streams.at(-1)).toMatchObject({ size: '720', fps: '30' })
+  await page.click('#more')
+  await page.click('#hold')
+  await expect(page.locator('#resume')).toBeVisible()
+  await page.setViewportSize({ width: 1260, height: 830 })
+  await page.click('#retry-stream')
+  await expect(page.locator('#display')).toBeVisible()
+  expect(streams).toEqual(['0', '720', '720'])
+})
+
+test('follow window waits for idle and never sends a named size or changes a manual choice', async ({
+  page,
+}) => {
+  const { login, streams, requests } = await fixture(page, { live: true })
+  await login()
+  await expect(page.locator('#display')).toBeVisible()
+  await page.selectOption('#quality', 'window')
+  await expect(page.locator('#dimensions')).toHaveText('324 × 720')
+  await expect(page.locator('#resolution')).toHaveValue('window')
+  expect(streams).toEqual(['0', '720'])
+  for (const height of [930, 1330, 1000]) await page.setViewportSize({ width: 1260, height })
+  await expect(page.locator('#dimensions')).toHaveText('486 × 1080')
+  expect(streams).toEqual(['0', '720', '1080'])
+  await page.setViewportSize({ width: 1260, height: 1430 })
+  await page.locator('#display').hover()
+  await page.mouse.down()
+  await page.waitForTimeout(1100)
+  expect(streams).toEqual(['0', '720', '1080'])
+  await page.mouse.up()
+  await expect(page.locator('#dimensions')).toHaveText('720 × 1600')
+  await page.setViewportSize({ width: 1260, height: 690 })
+  await page.selectOption('#quality', '0')
+  await expect(page.locator('#dimensions')).toHaveText('1080 × 2400')
+  await page.waitForTimeout(1000)
+  expect(streams).toEqual(['0', '720', '1080', '1600', '0'])
+  expect(requests.streams.every((q) => q.fps === '60')).toBe(true)
+  await expect(page.locator('#bitrate option').first()).not.toContainText('NaN')
+})
+
+test('fullscreen handle moves without sending a touch and gives access to controls and exit', async ({
+  browser,
+}) => {
+  const page = await browser.newPage({
+    isMobile: true,
+    hasTouch: true,
+    viewport: { width: 390, height: 844 },
+  })
+  try {
+    const { login, events, streams } = await fixture(page, { live: true })
+    await login()
+    await page.tap('#fullscreen')
+    const button = page.locator('#handle')
+    await expect(button).toBeVisible()
+    await expect(page.locator('#toolbar')).toBeHidden()
+    const box = await button.boundingBox()
+    await dragPointer(page, [
+      [box.x + 22, box.y + 22],
+      [185, 345],
+      [38, 577],
+    ])
+    await expect.poll(async () => (await button.boundingBox()).x).toBeLessThan(50)
+    await expect(page.locator('#toolbar')).toBeHidden()
+    await button.tap()
+    await expect(button).toHaveAttribute('aria-expanded', 'true')
+    await page.tap('#more')
+    await page.tap('#compose')
+    await expect(page.locator('#text')).toBeFocused()
+    await page.tap('#composer [data-close]')
+    expect(events).toEqual([])
+    await page.touchscreen.tap(box.x + 22, box.y + 22)
+    await expect.poll(() => events.length).toBe(2)
+    await expect(page.locator('#toolbar')).toBeHidden()
+    await button.tap()
+    await page.tap('#leave')
+    await expect(page.locator('#fullscreen')).toBeVisible()
+    await expect(button).toBeHidden()
+    expect(streams).toEqual(['0'])
+  } finally {
+    await page.close()
+  }
+})
+
+test('a real fullscreenchange restores the desktop without reopening the stream', async ({ page }) => {
+  const { login, streams } = await fixture(page, { live: true, nativeFullscreen: true })
+  await login()
+  await expect(page.locator('#display')).toBeVisible()
+  await page.click('#fullscreen')
+  await expect
+    .poll(() => page.evaluate(() => document.fullscreenElement === document.documentElement))
+    .toBe(true)
+  await expect(page.locator('#appbar')).toBeHidden()
+  await page.evaluate(() => document.exitFullscreen())
+  await expect(page.locator('#appbar')).toBeVisible()
+  await expect(page.locator('#dock #stream-mode')).toHaveValue('jpeg')
+  expect(streams).toEqual(['0'])
+})
+
+test('mobile status borrows the same facts and meters only while visible and cancels on close', async ({
+  browser,
+}) => {
+  const page = await browser.newPage({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 390, height: 844 },
+  })
+  try {
+    const { login, requests, streams } = await fixture(page, { live: true })
+    await login()
+    await expect(page.locator('#display')).toBeVisible()
+    await page.tap('#more')
+    await expect(page.locator('#sections [data-section=picture]')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    await expect(page.locator('#resolution')).toBeInViewport({ ratio: 1 })
+    await expect(page.locator('#phone-status')).toBeHidden()
+    expect(requests.resources).toBe(0)
+    expect(requests.overviews).toBe(0)
+    expect(requests.rotations).toEqual([])
+    await page.tap('#sections [data-section=status]')
+    await expect(page.locator('#phone-status #resources')).toContainText('37%')
+    await expect(page.locator('#phone-status #android')).toHaveText('Android 15')
+    await expect(page.locator('#stream-info')).toBeVisible()
+    await expect(page.locator('#phone-status #resources progress')).toHaveCount(2)
+    expect(requests.overviews).toBe(1)
+    await page.tap('#sections [data-section=device]')
+    await expect(page.locator('#phone-status')).toBeHidden()
+    await expect(page.locator('#rotation')).toHaveValue('portrait')
+    const count = requests.resources
+    await page.waitForTimeout(2100)
+    expect(requests.resources).toBe(count)
+    await page.tap('#sections [data-section=status]')
+    await expect(page.locator('#phone-status #resources')).toBeVisible()
+    expect(requests.overviews).toBe(1)
+    await page.tap('#tools [data-close]')
+    await expect(page.locator('#quick #resources')).toBeHidden()
+    const closed = requests.resources
+    await page.waitForTimeout(2100)
+    expect(requests.resources).toBe(closed)
+    await page.tap('#more')
+    await expect(page.locator('#sections [data-section=picture]')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    await page.touchscreen.tap(100, 90)
+    await expect(page.locator('#tools')).toBeHidden()
+    expect(streams).toEqual(['0'])
+  } finally {
+    await page.close()
+  }
+})
+
+test('the dock and compact sheet share a single form across rotations, resizes and sign-out', async ({
+  page,
+}) => {
+  const { login, video, streams, requests } = await fixture(page, { live: true })
+  await login()
+  await expect(page.locator('#display')).toBeVisible()
+  const mode = page.locator('#stream-mode')
+  const original = await mode.elementHandle()
+  await page.selectOption('#dock #fps-limit', '30')
+  await page.selectOption('#quality', '1080')
+  await expect(page.locator('#dimensions')).toHaveText('486 × 1080')
+  const count = streams.length
+  for (const [width, height, panel, dock] of [
+    [1260, 830, true, true],
+    [840, 670, true, false],
+    [880, 600, true, true],
+    [1366, 768, true, true],
+    [390, 844, false, false],
+    [1440, 900, true, true],
+  ]) {
+    await page.setViewportSize({ width, height })
+    await expect(page.locator('#inspector')).toHaveCount(1)
+    await expect.poll(() => page.locator('#inspector').isVisible()).toBe(dock)
+    await expect.poll(() => page.locator('#quick').isVisible()).toBe(panel)
+    await expect(page.locator('#stream-controls')).toHaveCount(1)
+    await expect(page.locator('#resolution')).toHaveValue('1080')
+    await expect(page.locator('#fps-limit')).toHaveValue('30')
+  }
+  await page.click('#more')
+  await page.setViewportSize({ width: 375, height: 812 })
+  await expect(page.locator('#sections')).toBeVisible()
+  await page.click('#sections [data-section=status]')
+  await expect(page.locator('#phone-status #resources')).toBeVisible()
+  await page.setViewportSize({ width: 1260, height: 830 })
+  await expect(page.locator('#quick #resources')).toBeVisible()
+  await expect(page.locator('#tools #stream-mode')).toBeVisible()
+  await page.click('#tools [data-close]')
+  await expect(page.locator('#dock #stream-mode')).toBeVisible()
+  await video(2400, 1080)
+  await expect(page.locator('#quick')).toBeHidden()
+  await expect(page.locator('#inspector')).toBeHidden()
+  await video(1080, 2400)
+  await expect(page.locator('#dock #stream-mode')).toBeVisible()
+  expect(await original.evaluate((n) => n === document.getElementById('stream-mode'))).toBe(true)
+  expect(streams.length).toBe(count)
+  expect(requests.streams.at(-1)).toMatchObject({ size: '1080', fps: '30' })
+})
+
+test('the mobile editor keeps text and confirmation above a floating keyboard in fullscreen', async ({
+  browser,
+}) => {
+  const page = await browser.newPage({
+    isMobile: true,
+    hasTouch: true,
+    viewport: { width: 390, height: 844 },
+  })
+  try {
+    const { login, streams, actions, events } = await fixture(page, { live: true })
+    await login()
+    await page.tap('#fullscreen')
+    await revealToolbar(page)
+    await page.tap('#more')
+    await page.tap('#compose')
+    const editor = page.locator('#text')
+    await expect(editor).toBeFocused()
+    await editor.fill('模拟输入')
+    const keyboard = async (top, height) => {
+      await page.evaluate(
+        ([offsetTop, height]) => {
+          Object.defineProperties(window.visualViewport, {
+            offsetTop: { configurable: true, value: offsetTop },
+            height: { configurable: true, value: height },
+          })
+          window.visualViewport.dispatchEvent(new Event('resize'))
+        },
+        [top, height],
+      )
+      for (const selector of ['#write', '#text', '#composer [data-close]', '#input-hint']) {
+        await expect
+          .poll(
+            async () => {
+              const box = await page.locator(selector).boundingBox()
+              return !!box && box.y >= top - 1 && box.y + box.height <= top + height + 1
+            },
+            { message: selector + ' must stay in the visible viewport' },
+          )
+          .toBe(true)
+      }
+      await expect(editor).toHaveValue('模拟输入')
+      await expect(page.locator('#write')).toContainText('替换手机剪贴板')
+      await expect(page.locator('#input-hint')).not.toContainText('Ctrl', { useInnerText: true })
+    }
+    await keyboard(0, 440)
+    await keyboard(67, 376)
+    await page.setViewportSize({ width: 844, height: 390 })
+    await keyboard(0, 158)
+    await keyboard(35, 180)
+    await page.tap('#composer [data-close]')
+    await expect(page.locator('#composer')).toBeHidden()
+    await expect(page.locator('body')).toHaveClass(/full/)
+    expect(streams).toEqual(['0'])
+    expect(actions).toEqual([])
+    expect(events).toEqual([])
+  } finally {
+    await page.close()
+  }
 })

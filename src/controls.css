@@ -1,138 +1,3 @@
-button,
-input,
-textarea,
-select {
-  font: inherit;
-  color: inherit;
-}
-button {
-  border: none;
-  background: transparent;
-  padding: 0;
-  cursor: pointer;
-  transition:
-    color 0.14s,
-    background-color 0.14s,
-    border-color 0.14s;
-}
-button:disabled {
-  cursor: default;
-  opacity: 0.48;
-}
-button:focus-visible,
-a:focus-visible {
-  outline: 2px solid var(--green);
-  outline-offset: 3px;
-}
-button:active:not(:disabled) {
-  transform: translateY(1px);
-}
-button svg {
-  pointer-events: none;
-}
-input::placeholder,
-textarea::placeholder {
-  color: var(--faint);
-}
-::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
-}
-::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 5px;
-}
-::selection {
-  background: var(--highlight);
-}
-.btn,
-.icon-btn,
-.tag {
-  display: inline-flex;
-  justify-content: center;
-  align-items: center;
-  gap: 7px;
-  flex: none;
-  min-height: 36px;
-  padding: 0 14px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.btn svg,
-.icon-btn svg {
-  height: 17px;
-  width: 17px;
-}
-.btn:hover:not(:disabled),
-.icon-btn:hover:not(:disabled),
-.tag:hover:not(:disabled) {
-  background-color: var(--tint);
-  border-color: var(--highlight);
-}
-.btn.primary {
-  background: var(--accent);
-  color: var(--primary-text);
-  border-color: var(--accent);
-  box-shadow: 0 1px 2px #06473519;
-}
-.btn.primary:hover:not(:disabled) {
-  background: var(--primary-hover);
-  border-color: var(--primary-hover);
-}
-.btn.destructive {
-  color: white;
-  background: #b93838;
-  border-color: #b93838;
-}
-.btn.destructive:hover:not(:disabled) {
-  background: #a52c2c;
-  border-color: #a52c2c;
-}
-.icon-btn,
-.btn.flat {
-  min-height: 0;
-  height: 35px;
-  min-width: 35px;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  box-shadow: none;
-}
-.btn.flat {
-  padding: 0 10px;
-}
-.icon-btn {
-  padding: 0;
-}
-.icon-btn.framed {
-  border: 1px solid var(--line);
-  height: 36px;
-}
-.icon-btn.small {
-  min-width: 28px;
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  color: var(--muted);
-}
-.icon-btn.small svg {
-  width: 16px;
-  height: 16px;
-}
-.icon-btn.busy svg,
-.spin {
-  animation: spin 1.15s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 dialog {
   background: var(--surface);
   width: min(448px, 92vw);
@@ -474,4 +339,17 @@ details > * + * {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+.audio-status {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+.audio-status .hint {
+  margin: 0;
+}
+.audio-status #audio-retry {
+  color: var(--accent);
 }

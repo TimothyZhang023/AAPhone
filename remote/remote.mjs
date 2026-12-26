@@ -1,5 +1,7 @@
 import {
   bindTheme,
+  resolutionMenu,
+  windowPreset,
   bitrateMenu,
   frameRate,
   linkStats,
@@ -17,6 +19,7 @@ import {
   videoChunk,
   videoTimestamp,
 } from './mse.mjs'
+import { bindLayout } from './layout.mjs'
 import { bindPhoneInput } from './input.mjs'
 import { resourcePanel, watchResources } from './resources.mjs'
 import { bindSound } from './audio.mjs'
@@ -29,17 +32,73 @@ const link = linkStats($('delivery'), $('protocol'), $('rtt'), $('link-details')
 const rate = frameRate($('fps'), $('bandwidth'), link.render)
 const details = $('stream-details')
 const network = $('network-info')
-const monitor = watchResources(resourcePanel($('resources')), async () => {
-  const data = await (await api('status?resources=true')).json()
+let lastOverview = -Infinity
+const fields = ['transport', 'android', 'device-size']
+function updateDevice(data) {
+  const online = !!data?.online
+  $('connection').classList.toggle('online', online)
+  $('connection-label').textContent = online ? '已连接' : '等待重连'
+  document.querySelector('#summary .device').classList.toggle('online', online)
+  $('device').textContent = $('compact-device').textContent = data?.model || 'Android'
+  $('device').title = $('device').textContent
+  for (const button of document.querySelectorAll(
+    '[data-shortcut],[data-key],[data-op],#compose,#type,#capture',
+  ))
+    button.disabled = !online
+  if (!online) {
+    lastOverview = -Infinity
+    for (const id of fields) $(id).textContent = '—'
+    $('battery').querySelector('span').textContent = '—'
+    $('battery').querySelector('svg').setAttribute('hidden', '')
+    return
+  }
+  $('transport').textContent = { usb: 'USB', wireless: '无线调试' }[data.transport] ?? '局域网'
+  const info = data.overview
+  if (!info) return
+  lastOverview = performance.now()
+  $('android').textContent = info.android ? 'Android ' + info.android : '—'
+  $('device-size').textContent = info.width && info.height ? info.width + ' × ' + info.height : '—'
+  const battery = $('battery')
+  battery.querySelector('span').textContent = info.battery == null ? '—' : info.battery + '%'
+  battery.querySelector('svg').toggleAttribute('hidden', info.battery == null)
+  battery
+    .querySelector('use')
+    .setAttribute('href', '#i-' + (info.charging ? 'charging' : info.battery < 20 ? 'low' : 'battery'))
+  battery.title = info.charging ? '充电中' : ''
+}
+async function statusWithDetails(manual = false) {
+  const id = generation
+  const overview = manual || performance.now() - lastOverview >= 15000
+  const query = manual ? 'overview=true' : 'resources=true' + (overview ? '&overview=true' : '')
+  const data = await (await api('status?' + query)).json()
+  if (id !== generation || remote.hidden || !layout.showStats()) return null
+  if (overview) {
+    if (!data.overview) lastOverview = performance.now()
+    updateDevice(data)
+  }
+  if (manual)
+    toast(!data.online ? '手机已断开' : data.overview ? '设备信息已刷新' : '暂时无法读取设备信息')
   return data.online ? data.resources : null
-})
+}
+const monitor = watchResources(resourcePanel($('resources')), statusWithDetails)
+$('refresh').onclick = async () => {
+  const b = $('refresh')
+  b.disabled = true
+  b.classList.add('busy')
+  try {
+    await statusWithDetails(true)
+  } catch (e) {
+    if (!remote.hidden) toast(e.message)
+  } finally {
+    b.disabled = false
+    b.classList.remove('busy')
+  }
+}
 let effectiveMbps = 0
 const quality = $('quality')
 const resolution = $('resolution')
-// The toolbar and settings dialog share the same long-edge limits.
-for (const { value, text } of quality.options) {
-  resolution.add(new Option(value === '0' ? text : '最长边 ' + value + ' px', value))
-}
+resolutionMenu(quality)
+resolutionMenu(resolution, 'detail')
 let resizing = false
 const ctx = canvas.getContext('2d', { alpha: false })
 const login = $('login'),
@@ -65,6 +124,7 @@ function toast(message) {
 function state(label, mode = 'waiting') {
   $('state').textContent = label
   $('state').dataset.mode = mode
+  $('stream-state').classList.toggle('online', ['live', 'jpeg', 'still'].includes(mode))
 }
 const screen = screenPreference(toast)
 screen.bind($('login-screen'), $('connect-screen'))
@@ -112,12 +172,47 @@ const sound = bindSound({
   shortcut: $('sound'),
   toast,
 })
-// Some iOS Home Screen launches report 100dvh shorter than the area the
-// document can actually paint. Use the large viewport only in standalone
-// mode, keeping the lower edge reachable for Android gestures.
-const installed = navigator.standalone || matchMedia('(display-mode: standalone)').matches
-const view = $('view')
-const screenBox = $('screen')
+let visibleEdge = 0,
+  windowLimit,
+  resizeTimer,
+  paused = false
+const sizeLimit = () => (quality.value === 'window' ? (windowLimit ?? 1600) : Number(quality.value))
+function followWindow(edge) {
+  visibleEdge = edge
+  clearTimeout(resizeTimer)
+  if (
+    !edge ||
+    windowLimit == null ||
+    quality.value !== 'window' ||
+    mode.value === 'still' ||
+    windowPreset(edge, windowLimit) === windowLimit ||
+    paused ||
+    document.hidden ||
+    remote.hidden
+  )
+    return
+  const id = generation
+  resizeTimer = setTimeout(async () => {
+    if (id !== generation || canvas.hidden || !ws) return
+    await pending
+    if (id !== generation || canvas.hidden) return
+    if (input.active) return followWindow(visibleEdge)
+    // Recheck after the gesture queue drains. A manual selection always wins.
+    if (quality.value === 'window' && windowPreset(visibleEdge, windowLimit) !== windowLimit)
+      applyStreamSettings()
+  }, 850)
+}
+const layout = bindLayout({
+  monitor,
+  cancel: () => input.cancel(),
+  changed: (enabled) => {
+    focus = enabled
+    if (enabled) tint()
+    else clearTint()
+  },
+  resized: followWindow,
+  readRotation: () => void refreshRotation(),
+})
 const backdrop = $('backdrop')
 const ambient = $('ambient').getContext('2d')
 const alternate = $('ambient-next').getContext('2d')
@@ -161,67 +256,12 @@ function clearTint() {
   nextTint = 0
 }
 
-function fit() {
-  if (!canvas.width || !canvas.height || remote.hidden) return
-  const aspect = canvas.width / canvas.height
-  const padding = getComputedStyle(remote)
-  const w = remote.clientWidth - parseFloat(padding.paddingLeft) - parseFloat(padding.paddingRight)
-  const h = remote.clientHeight - parseFloat(padding.paddingTop) - parseFloat(padding.paddingBottom)
-  // Pick the layout that fits the largest complete picture inside the
-  // safe area. The horizontal toolbar and compact rail are both 44px.
-  const rail = parseFloat(padding.getPropertyValue('--rail'))
-  const gap = w - h * aspect
-  // Only use spare horizontal space. Rotating the phone must never shrink
-  // the picture to make room for desktop shortcuts.
-  const panel = !focus && w >= 1000 && h >= 600 && gap >= 300
-  if (panel !== remote.classList.contains('with-panel')) {
-    remote.classList.toggle('with-panel', panel)
-    monitor(panel && !canvas.hidden)
-    if (panel) $('device-info').append($('device'), $('dimensions'))
-    else {
-      document.querySelector('#toolbar .brand').append($('device'))
-      $('state').after($('dimensions'))
-    }
-  }
-  const aside = focus && h >= 265 && w - rail >= (h - rail) * aspect
-  const compact = aside && gap < 190
-  // Use the existing letterbox first. Only shift the picture by the part
-  // of the rail that would otherwise cover the right edge.
-  const reserve = compact ? Math.max(0, Math.min(rail, 2 * rail - gap)) : 0
-  remote.classList.toggle('aside', aside)
-  remote.classList.toggle('compact', compact)
-  remote.style.setProperty('--reserve', reserve + 'px')
-  const area = view.getBoundingClientRect()
-  const space = parseFloat(padding.getPropertyValue('--frame-space')) || 0
-  const width = Math.max(1, Math.min(area.width, (area.height - space) * aspect))
-  screenBox.style.width = width + 'px'
-  screenBox.style.height = width / aspect + 'px'
-}
-let layoutFrame
-function viewportChanged() {
-  cancelAnimationFrame(layoutFrame)
-  layoutFrame = requestAnimationFrame(() => {
-    if (installed) {
-      const available = window.innerHeight
-      const large = document.documentElement.getBoundingClientRect().height
-      const reachable = large > available && document.elementFromPoint(window.innerWidth / 2, large - 1)
-      remote.style.setProperty('--app-height', (reachable ? large : available) + 'px')
-    }
-    fit()
-  })
-}
-document.documentElement.classList.toggle('installed', !!installed)
-new ResizeObserver(fit).observe(view)
-window.addEventListener('resize', viewportChanged)
-window.addEventListener('pageshow', viewportChanged)
-window.visualViewport?.addEventListener('resize', viewportChanged)
-viewportChanged()
 function describeLive(w, h, player) {
   details.textContent = streamSummary(
     codec(),
     w,
     h,
-    Number(quality.value),
+    sizeLimit(),
     Number(fpsLimit.value),
     Number(bitrate.value) || effectiveMbps,
   )
@@ -257,13 +297,13 @@ function present(w, h, mode, player = false, frames = 1) {
       details.textContent = (mode === 'jpeg' ? 'JPEG' : '截图') + ' · ' + $('dimensions').textContent
     }
     quality.title = '投屏分辨率 · ' + w + ' × ' + h
-    fit()
+    layout.fit()
     if (adapt) input.adapt()
   }
   if (canvas.hidden) {
     $('waiting').hidden = true
     canvas.hidden = false
-    monitor(remote.classList.contains('with-panel'))
+    monitor(layout.showStats())
     sound.present()
     state({ live: '实时投屏', jpeg: '兼容投屏', still: '截图模式' }[mode], mode)
   }
@@ -281,6 +321,7 @@ function closeDecoder() {
 
 function reset(message) {
   monitor(false)
+  clearTimeout(resizeTimer)
   input.reset()
   $('dimensions').textContent = ''
   details.textContent = message
@@ -315,7 +356,8 @@ function signedOut(message = '') {
   disconnectPhone()
   sound.stop()
   reset('')
-  if (focus) exitFocus()
+  setPaused(false)
+  layout.exit()
   tools.close()
   composer.close()
   $('text').value = ''
@@ -326,7 +368,7 @@ function signedOut(message = '') {
   describeMode()
   $('password').type = 'password'
   $('show-password').textContent = '显示'
-  $('device').textContent = 'Android'
+  updateDevice(null)
   remote.hidden = true
   login.hidden = false
   $('error').textContent = message
@@ -446,7 +488,7 @@ mode.value = 'direct'
 adaptiveSize.checked = false
 function showTarget(mbps) {
   effectiveMbps = mbps
-  const auto = mbps || targetMbps(Number(quality.value), Number(fpsLimit.value))
+  const auto = mbps || targetMbps(sizeLimit(), Number(fpsLimit.value))
   bitrate.options[0].text = '自动 · ' + auto + ' Mbps'
 }
 function describeMode() {
@@ -454,17 +496,19 @@ function describeMode() {
   resolution.disabled = quality.disabled = fpsLimit.disabled = mode.value === 'still'
   bitrate.disabled = mode.value === 'jpeg' || mode.value === 'still'
   bitrate.hidden = bitrate.disabled
-  adaptiveSize.disabled = bitrate.disabled || Number(bitrate.value) > 0 || quality.value === '720'
+  adaptiveSize.disabled = bitrate.disabled || Number(bitrate.value) > 0 || sizeLimit() === 720
   $('adaptive-option').hidden = adaptiveSize.disabled
-  $('tools').querySelector('label[for="bitrate"]').hidden = bitrate.disabled
-  bitrateMenu(bitrate, Number(quality.value), Number(fpsLimit.value), Number(bitrate.value))
+  document.querySelector('label[for="bitrate"]').hidden = bitrate.disabled
+  bitrateMenu(bitrate, sizeLimit(), Number(fpsLimit.value), Number(bitrate.value))
+  const direct = '直传使用加密连接 TCP ' + (location.port || '443') + '。'
   const hint = {
-    direct: '直传使用加密连接 TCP 8843。',
-    h265: '直传使用加密连接 TCP 8843。编码器可能会略微缩小画面尺寸。',
+    direct,
+    h265: direct + '编码器可能会略微缩小画面尺寸。',
     jpeg: '可调整分辨率。电脑逐帧转为 JPEG，不使用视频码率，最多 20 FPS。',
     still: '定时获取原始尺寸的手机截图。切换到直传模式可调整分辨率、码率和帧率。',
   }[mode.value]
   $('mode-info').textContent =
+    (quality.value === 'window' && mode.value !== 'still' ? '随窗口按画面实际像素选择分辨率。' : '') +
     hint +
     (bitrate.disabled
       ? ''
@@ -474,20 +518,26 @@ function describeMode() {
 }
 describeMode()
 async function start() {
+  if (paused) return
   sound.switching()
   const id = reset('正在连接手机…')
   if (document.hidden) return
   try {
     const data = await (await api('status')).json()
     if (id !== generation) return
-    $('device').textContent = data.model
+    updateDevice(data)
     remote.hidden = false
     login.hidden = true
+    layout.fit()
     if (!data.online) {
       disconnectPhone()
       return reconnect('等待电脑重新连接已分享的手机…')
     }
     connectPhone()
+    if (quality.value === 'window' && visibleEdge) {
+      windowLimit = windowPreset(visibleEdge, windowLimit)
+      describeMode()
+    }
     if (mode.value === 'still') return snapshot(id)
     const jpeg = mode.value === 'jpeg'
     const player = typeof VideoDecoder !== 'function'
@@ -529,7 +579,7 @@ function live(id, jpeg, player) {
     if (!Number.isSafeInteger(bits) || bits < 1 || !Number.isSafeInteger(skipped) || skipped < 0) return
     const messages = []
     if (!jpeg && bitrate.value === '0') {
-      const ceiling = targetMbps(Number(quality.value), Number(fpsLimit.value))
+      const ceiling = targetMbps(sizeLimit(), Number(fpsLimit.value))
       const next = Math.min(bits / 1000000, ceiling)
       changingSize =
         adaptiveSize.checked && !adaptiveSize.disabled && next !== (effectiveMbps || ceiling)
@@ -698,7 +748,7 @@ function live(id, jpeg, player) {
     decoder.decode(new EncodedVideoChunk(videoChunk(config, bytes, key, timestamp)))
   }
   try {
-    const params = new URLSearchParams({ size: quality.value, fps: fpsLimit.value })
+    const params = new URLSearchParams({ size: String(sizeLimit()), fps: fpsLimit.value })
     if (jpeg) params.set('jpeg', '1')
     if (adaptiveSize.checked && !adaptiveSize.disabled) params.set('adaptive', '1')
     if (hevc) params.set('codec', format)
@@ -767,12 +817,11 @@ const input = bindPhoneInput(canvas, {
   fallback: action,
   compose: openComposer,
 })
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && focus && !tools.open && !composer.open) exitFocus()
-})
 function applyStreamSettings() {
+  if (quality.value === 'window' && visibleEdge) windowLimit = windowPreset(visibleEdge, windowLimit)
+  else windowLimit = undefined
   describeMode()
-  void start()
+  if (!paused) void start()
 }
 resolution.onchange = () => {
   quality.value = resolution.value
@@ -801,27 +850,100 @@ const refreshRotation = rotationPanel(
   },
   async (change) => (await api('rotation', change)).json(),
 )
-$('more').onclick = $('open-settings').onclick = () => {
-  input.cancel()
-  tools.showModal()
-  tools.scrollTop = 0
-  void refreshRotation()
+$('more').onclick = $('open-settings').onclick = $('all-settings').onclick = () => layout.showTools()
+$('screen-options').onclick = () => layout.showTools(true)
+for (const sheet of [tools, composer]) {
+  sheet.addEventListener('click', (event) => {
+    if (event.target !== sheet) return
+    const r = sheet.getBoundingClientRect()
+    if (
+      event.clientX < r.left ||
+      event.clientX > r.right ||
+      event.clientY < r.top ||
+      event.clientY > r.bottom
+    )
+      sheet.close()
+  })
 }
-$('retry').onclick = $('try-again').onclick = () => {
-  tools.close()
-  void start()
+
+function setPaused(enabled) {
+  paused = enabled
+  const title = paused ? '恢复投屏' : '暂停投屏'
+  $('pause').title = title
+  $('pause').setAttribute('aria-label', title)
+  $('hold').querySelector('span').textContent = title
+  for (const id of ['pause', 'hold'])
+    $(id)
+      .querySelector('use')
+      .setAttribute('href', paused ? '#i-play' : '#i-pause')
+  $('resume').hidden = !paused
+  if (paused) {
+    sound.stop()
+    reset('投屏已暂停')
+    $('loader').hidden = true
+    state('已暂停', 'paused')
+  }
+}
+$('pause').onclick =
+  $('hold').onclick =
+  $('resume').onclick =
+    () => {
+      tools.close()
+      setPaused(!paused)
+      if (!paused) void start()
+    }
+$('retry').onclick =
+  $('try-again').onclick =
+  $('retry-stream').onclick =
+    () => {
+      tools.close()
+      setPaused(false)
+      void start()
+    }
+$('sign-out').onclick = () => $('logout').click()
+// An explicit click uses the authenticated, original-size PNG endpoint.
+// No capture is stored on the host or sent to a third party.
+$('capture').onclick = async () => {
+  const id = generation
+  const button = $('capture')
+  button.disabled = true
+  try {
+    const blob = await (await api('frame')).blob()
+    if (id !== generation || remote.hidden) return
+    if (blob.type !== 'image/png' || !blob.size) throw Error('暂时无法截图')
+    const url = URL.createObjectURL(blob)
+    try {
+      const a = document.createElement('a')
+      a.download = 'AAPhone-' + new Date().toISOString().slice(0, 19).replaceAll(':', '-') + '.png'
+      a.href = url
+      a.click()
+      tools.close()
+      toast('截图已交给浏览器下载')
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 30000)
+    }
+  } catch (e) {
+    if (id === generation) toast(e.message)
+  } finally {
+    button.disabled = !connected
+  }
 }
 function openComposer(value = '') {
   $('text').value = value
   $('text').oninput()
   composer.showModal()
+  layout.placeComposer()
   $('text').focus()
 }
-$('type').onclick = () => openComposer()
+$('type').onclick = $('compose').onclick = () => {
+  tools.close()
+  input.cancel()
+  openComposer()
+}
 for (const button of document.querySelectorAll('[data-shortcut]')) {
   const name = button.dataset.shortcut
   const target =
-    name === 'type' || name === 'retry'
+    name === 'type' || name === 'capture'
       ? $(name)
       : tools.querySelector(`[data-key="${name}"],[data-op="${name}"]`)
   button.onclick = () => target.click()
@@ -858,38 +980,8 @@ composer.onclose = () => {
   $('write').textContent = '输入'
 }
 
-function setFocus(enabled) {
-  input.cancel()
-  focus = enabled
-  remote.classList.remove('aside', 'compact')
-  document.body.classList.toggle('focus', enabled)
-  if (enabled) tint()
-  else clearTint()
-  viewportChanged()
-}
-function exitFocus() {
-  setFocus(false)
-  if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
-  else if (document.webkitFullscreenElement) document.webkitExitFullscreen?.()
-}
-$('fullscreen').onclick = async () => {
-  setFocus(true)
-  const root = document.documentElement
-  try {
-    if (root.requestFullscreen) await root.requestFullscreen()
-    else if (root.webkitRequestFullscreen) root.webkitRequestFullscreen()
-    else throw Error()
-  } catch {
-    // Keep the in-page layout when native fullscreen is unavailable.
-  }
-}
-$('leave').onclick = exitFocus
-for (const name of ['fullscreenchange', 'webkitfullscreenchange']) {
-  document.addEventListener(name, () => {
-    if (!document.fullscreenElement && !document.webkitFullscreenElement) setFocus(false)
-  })
-}
 document.addEventListener('visibilitychange', () => {
+  if (paused) return
   if (document.hidden) {
     sound.stop()
     reset('已暂停')
@@ -898,7 +990,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('pagehide', () => {
   disconnectPhone()
   sound.stop()
-  reset('已暂停')
+  if (!paused) reset('已暂停')
 })
 window.addEventListener('pageshow', (e) => {
   if (e.persisted) void start()

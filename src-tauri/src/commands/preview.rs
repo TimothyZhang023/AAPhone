@@ -1,6 +1,7 @@
 //! A desktop preview pulls one complete frame at a time. The shared capture
 //! ring stays in Rust, where lag and keyframe recovery can be handled before
 //! any stale packets are queued in the WebView.
+mod sound;
 use super::{Reply, message};
 use crate::capture::{Controller, Feed, Pool, PreviewPolicy};
 use aaphone_core::{
@@ -9,6 +10,7 @@ use aaphone_core::{
     mirror::{DisplayOff, StreamInput, VideoConfig, VideoOptions},
 };
 use serde_json::{Value, json};
+pub use sound::*;
 use std::sync::Arc;
 use tauri::{State, ipc::Response};
 use tokio::sync::{Mutex, Notify};
@@ -79,6 +81,7 @@ struct Running {
 pub struct MirrorSlot {
     running: Mutex<Option<Running>>,
     pool: Pool,
+    sound: sound::OutputSlot,
     display: Mutex<Option<(String, Arc<DisplayOff>)>>,
 }
 
@@ -90,6 +93,7 @@ impl MirrorSlot {
         }
     }
     pub(super) async fn retain_display(&self, target: Option<&str>) {
+        self.sound.retain(target).await;
         let mut display = self.display.lock().await;
         if display
             .as_ref()
@@ -137,6 +141,7 @@ impl MirrorSlot {
     // WebView2 can freeze page timers before its visibilitychange delay
     // expires. Release both native resources even if JS never runs.
     pub async fn suspend(&self) {
+        self.sound.retain(None).await;
         if let Some(running) = self.running.lock().await.as_mut() {
             running.subscription.take();
         }

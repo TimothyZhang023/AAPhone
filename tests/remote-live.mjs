@@ -84,7 +84,7 @@ async function assertPicture(page, limit = 0) {
   const [width, height] = await canvas.evaluate((c) => [c.width, c.height])
   assert(Math.abs(width / height - info.width / info.height) < 0.02, 'Bad picture aspect ratio')
   const rect = await canvas.boundingBox()
-  assert.equal(await page.locator('#remote [data-key]').count(), 0)
+  assert.equal(await page.locator('.nav-keys').isVisible(), await page.locator('#remote.pc').isVisible())
   assert.deepEqual(await page.locator('#screen').boundingBox(), rect)
   assert(Math.abs(rect.width / rect.height - width / height) < 0.002, 'Stretched screen')
   console.log('Selected', limit || 'native', 'decoded', width, 'x', height, 'aligned controls PASS')
@@ -301,6 +301,7 @@ async function browserTest(engine, mobile) {
       assert(Math.abs(session.expires - Date.now() / 1000 - 2592000) < 60, 'Missing persistent cookie')
     else assert.equal(session.expires, -1)
     await page.click('#more')
+    if (mobile) await page.click('#sections [data-section=device]')
     await page.locator('#rotation:enabled').waitFor()
     assert.equal(await page.locator('#fps-limit').inputValue(), '60')
     await page.click('#tools [data-close]')
@@ -311,19 +312,36 @@ async function browserTest(engine, mobile) {
         root.setProperty('--bottom', '34px')
       })
     await page.click('#fullscreen')
-    await page.locator('#leave').waitFor()
+    await page.locator('body.full').waitFor()
     await delay(550)
     await assertPicture(page)
     const frame = await page.locator('#display').boundingBox()
     if (player) assert.deepEqual(await page.locator('#native-video').boundingBox(), frame)
     if (mobile) {
-      const controls = await page.locator('#toolbar').boundingBox()
+      const area = await page.locator('.stage').boundingBox()
       assert(
-        Math.abs(frame.y - 47) < 1 && Math.abs(frame.y + frame.height - 810) < 1,
-        'Incorrect fullscreen safe area',
+        Math.abs(area.y - 47) < 1 && Math.abs(area.y + area.height - 810) < 1,
+        'Incorrect safe area',
       )
-      assert(controls.x >= frame.x + frame.width - 1, 'Toolbar obstructed the screen')
-      console.log('Mobile fullscreen fills safe height, gesture edges clear')
+      assert(
+        frame.x >= area.x - 1 &&
+          frame.x + frame.width <= area.x + area.width + 1 &&
+          frame.y >= area.y - 1 &&
+          frame.y + frame.height <= area.y + area.height + 1 &&
+          Math.min(area.width - frame.width, area.height - frame.height) < 1,
+        'Fullscreen should fill one safe axis without cropping the other',
+      )
+      const controls = await page.locator('#toolbar').boundingBox()
+      if (controls) {
+        assert(
+          controls.x >= frame.x + frame.width - 1 || controls.y >= frame.y + frame.height - 1,
+          'Toolbar obstructed the screen',
+        )
+      } else {
+        const handle = await page.locator('#handle').boundingBox()
+        assert(handle && handle.width >= 44 && handle.height >= 44, 'Floating menu is unreachable')
+      }
+      console.log('Mobile fullscreen fills safe area, gesture edges clear')
     }
     await press(page, '后台运行设置', mobile)
     if (mobile)
@@ -332,6 +350,7 @@ async function browserTest(engine, mobile) {
         'Touch focused a local editor',
       )
     await target('返回主页')
+    if (!(await page.locator('#leave').isVisible())) await page.click('#handle')
     await page.click('#leave')
     await page.locator('#fullscreen').waitFor()
     if (mobile) {
@@ -427,6 +446,7 @@ try {
   assert.equal(await probe('/'), 200)
   assert.equal(await probe('/api/status'), 401)
   assert.equal(await probe('/api/status?resources=true'), 401)
+  assert.equal(await probe('/api/status?overview=true'), 401)
   assert.equal(await probe('/api/frame'), 401)
   assert.equal(await probe('/api/audio?codec=opus'), 401)
   assert.equal(await probe('/api/audio?codec=opus', 'GET', undefined, 'https://other.invalid'), 403)

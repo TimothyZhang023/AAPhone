@@ -1,7 +1,12 @@
 import { DesktopDecoder } from './decoder'
+import { desktopSound } from './sound'
 import { mediaSource } from '../remote/mse.mjs'
 import {
+  bindWorkspace,
   bitrateMenu,
+  fitPhoneFrame,
+  resolutionMenu,
+  windowPreset,
   minAutoMbps,
   frameRate,
   rotationPanel,
@@ -41,19 +46,10 @@ const streamLabel = $('stream-label')
 const veil = $('veil')
 const reconnectDelays = [3000, 10000, 30000]
 
-// Select by the visible phone area in physical pixels, including monitor
-// scaling. A small dead band avoids toggling encoders at a size boundary.
-function windowPreset(edge: number, previous?: number) {
-  const current = previous === 0 ? Infinity : previous
-  return (
-    [720, 1080, 1600, 1920].find(
-      (size) => edge <= size * (current === undefined ? 1 : size < current ? 0.94 : 1.06),
-    ) ?? 0
-  )
-}
-
 export class Preview {
   private serial: string | null = null
+  private sound = desktopSound(() => this.serial)
+  private panels = bindWorkspace(document.body)
   private route = 'ADB'
   private id = 0
   private mode: Mode = 'offline'
@@ -83,6 +79,11 @@ export class Preview {
   }
 
   constructor(compose: (text: string) => void) {
+    resolutionMenu(quality)
+    this.panels(0)
+    window.addEventListener('resize', () =>
+      this.panels(this.serial ? this.lastSize[0] / this.lastSize[1] : 0),
+    )
     new ResizeObserver(() => this.fit()).observe(viewport)
     // A minimized desktop must not keep a second full-size encoder busy
     // while the user is controlling the phone from a browser.
@@ -90,6 +91,7 @@ export class Preview {
     document.addEventListener('visibilitychange', () => {
       clearTimeout(suspend)
       if (document.hidden) {
+        this.sound.stop()
         suspend = window.setTimeout(() => {
           if (document.hidden && (this.ready || this.mode === 'starting')) {
             this.stop()
@@ -97,6 +99,7 @@ export class Preview {
           }
         }, 1500)
       } else if (!this.minimized && this.mode === 'hidden') void this.start()
+      else if (!this.minimized && this.ready) this.sound.present()
     })
     bind('pause', () => (this.mode === 'paused' ? this.start() : this.pause()))
     bind('retry-stream', () => this.start())
@@ -132,6 +135,17 @@ export class Preview {
       new Option('截图模式', 'still'),
     )
     mode.value = this.still ? 'still' : this.codec === 'h265' ? 'h265' : 'direct'
+    const resolution = el('select', 'field')
+    resolution.id = 'stream-resolution'
+    resolutionMenu(resolution, 'detail')
+    resolution.value = quality.value
+    resolution.disabled = this.still
+    resolution.onchange = () => {
+      close()
+      if (this.serial !== serial) return
+      quality.value = resolution.value
+      quality.dispatchEvent(new Event('change'))
+    }
     const bitrate = el('select', 'field')
     bitrate.id = 'bitrate'
     bitrateMenu(bitrate, this.sizeLimit, this.maxFps, this.mbps)
@@ -167,6 +181,7 @@ export class Preview {
     details.id = 'stream-details'
     body.append(
       field('传输模式', mode),
+      field('分辨率', resolution),
       field('目标码率', bitrate),
       field('帧率上限', fps),
       ...(!this.still && quality.value === 'window'
@@ -182,6 +197,7 @@ export class Preview {
             ? '手机硬件可能对齐画面尺寸。自动码率最低 ' + minAutoMbps + ' Mbps。手动码率保持固定。'
             : '自动码率随分辨率和帧率调整，最低 ' + minAutoMbps + ' Mbps。手动码率保持固定。',
       ),
+      ...this.sound.fields(),
       ...screenFields(),
       field('手机方向', select),
       holder,
@@ -219,6 +235,7 @@ export class Preview {
   private warn = (e: unknown) => toast(String(e), true)
 
   private focus() {
+    this.input.cancel()
     const on = document.body.classList.toggle('focus')
     setIcon($('focus'), on ? 'Minimize' : 'Maximize', on ? '退出专注模式' : '专注模式')
   }
@@ -235,6 +252,8 @@ export class Preview {
       } else if (!minimized && !document.hidden && this.mode === 'hidden') void this.start()
       return
     }
+    if (body.querySelector('#stream-mode')) close()
+    this.sound.stop(true)
     this.stop()
     this.serial = serial
     this.still = false
@@ -243,6 +262,7 @@ export class Preview {
     frame.hidden = !serial
     $('offline').hidden = !!serial
     if (!serial) {
+      this.panels(0)
       this.indicate('offline', '等待连接')
       return
     }
@@ -291,6 +311,9 @@ export class Preview {
     this.mode = mode
     this.updateDetails()
     const live = this.ready
+    if (live) this.sound.present()
+    else if (mode === 'starting') this.sound.switching()
+    else this.sound.stop()
     viewport.classList.toggle('ready', live)
     $('stream-state').classList.toggle('online', live)
     streamLabel.textContent = message
@@ -355,6 +378,7 @@ export class Preview {
   }
 
   private size(width: number, height: number) {
+    this.panels(width / height)
     if (width === canvas.width && height === canvas.height) return
     // Never replay an old pointer position onto a rotated or resized display.
     this.input.cancel()
@@ -367,17 +391,7 @@ export class Preview {
 
   private fit() {
     const [width, height] = this.lastSize
-    const scale = Math.max(
-      0,
-      Math.min((viewport.clientWidth - 26) / width, (viewport.clientHeight - 54) / height),
-    )
-    frame.style.width = Math.floor(width * scale) + 'px'
-    frame.style.height = Math.floor(height * scale) + 'px'
-    frame.style.setProperty(
-      '--corner',
-      Math.max(12, Math.min(30, Math.min(width, height) * scale * 0.072)) + 'px',
-    )
-    this.visibleEdge = Math.round(Math.max(width, height) * scale * window.devicePixelRatio)
+    this.visibleEdge = fitPhoneFrame(frame, viewport, width, height)
     this.followWindow()
   }
 
@@ -432,6 +446,7 @@ export class Preview {
       // require an explicit choice in display settings.
       const index = liveSince && performance.now() - liveSince > 30000 ? 0 : attempt
       if (retry && index < reconnectDelays.length) {
+        this.sound.stop()
         this.indicate('starting', '正在重新连接')
         const retryId = this.id
         this.reconnectTimer = window.setTimeout(() => {
@@ -486,6 +501,7 @@ export class Preview {
             } else {
               this.size(video.displayWidth, video.displayHeight)
               context.drawImage(video, 0, 0)
+              this.sound.video(video.timestamp)
             }
             this.rate.tick(count)
             if (this.mode !== 'live') {
@@ -557,6 +573,7 @@ export class Preview {
       }
     } catch (e) {
       if (id !== this.id) return
+      this.sound.stop()
       this.indicate('starting', '正在重新连接')
       streamLabel.title = String(e)
     }

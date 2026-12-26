@@ -1,3 +1,99 @@
+// One list for the desktop toolbar, browser shortcuts and both settings forms.
+export function resolutionMenu(select, style = 'toolbar') {
+  const current = select.value
+  select.replaceChildren(
+    new Option('原画', '0'),
+    new Option('随窗口', 'window'),
+    ...[720, 1080, 1600, 1920].map(
+      (size) =>
+        new Option(
+          (style === 'detail' ? '最长边 ' : '') + size + (style === 'compact' ? '' : ' px'),
+          String(size),
+        ),
+    ),
+  )
+  select.value = current || '0'
+}
+
+// Select by the visible phone area in physical pixels, including monitor
+// scaling. A small dead band avoids toggling encoders at a size boundary.
+export function windowPreset(edge, previous) {
+  const current = previous === 0 ? Infinity : previous
+  return (
+    [720, 1080, 1600, 1920].find(
+      (size) => edge <= size * (current === undefined ? 1 : size < current ? 0.94 : 1.06),
+    ) ?? 0
+  )
+}
+
+// Keep the full-height picture when a rotated phone or portrait monitor needs
+// extra width. Both PC clients collapse the right column before the left.
+export function bindWorkspace(root) {
+  function panel(id, flag) {
+    const button = document.getElementById(id)
+    const target = document.getElementById(button.getAttribute('aria-controls'))
+    let pinned = false
+    function show(visible) {
+      root.classList.toggle(flag, visible)
+      button.setAttribute('aria-expanded', String(visible))
+    }
+    button.onclick = () => {
+      pinned = !pinned
+      show(pinned)
+    }
+    return (fits, available) => {
+      // Don't hide a focused search or control as the phone rotates.
+      if (fits) pinned = false
+      else if (
+        available &&
+        button.hidden &&
+        target.querySelector('input:focus, textarea:focus, select:focus')
+      )
+        pinned = true
+      button.hidden = !available || fits
+      show(available && (fits || pinned))
+    }
+  }
+  const device = panel('toggle-rail', 'with-panel')
+  const details = panel('toggle-inspector', 'with-inspector')
+  let previous, width, height
+  return (aspect, w = window.innerWidth, h = window.innerHeight) => {
+    if (aspect === previous && w === width && h === height) return
+    previous = aspect
+    width = w
+    height = h
+    if (aspect === null) {
+      device(false, false)
+      details(false, false)
+      return
+    }
+    const compact = w <= 1090 || h >= 1300
+    const rail = compact ? 212 : Math.max(232, Math.min(302, w * 0.21))
+    const inspector = compact ? 287 : Math.max(306, Math.min(412, w * 0.277))
+    root.style.setProperty('--rail-width', rail + 'px')
+    root.style.setProperty('--inspector-width', inspector + 'px')
+    // Header + tools occupy 102 or 106 px. Use the same frame allowances as fitPhoneFrame.
+    const free = w - 26 - Math.max(0, h - (h <= 805 ? 102 : 106) - 54) * aspect
+    device(free >= rail, true)
+    details(free >= rail + inspector, w >= 880)
+  }
+}
+
+// Include the frame, bottom navigation and a little breathing room for the shadow.
+export function fitPhoneFrame(frame, viewport, width, height) {
+  const scale = Math.max(
+    0,
+    Math.min((viewport.clientWidth - 26) / width, (viewport.clientHeight - 54) / height),
+  )
+  frame.style.width = Math.floor(width * scale) + 'px'
+  frame.style.height = Math.floor(height * scale) + 'px'
+  frame.style.setProperty(
+    '--corner',
+    Math.max(12, Math.min(30, Math.min(width, height) * scale * 0.072)) + 'px',
+  )
+  return Math.round(Math.max(width, height) * scale * window.devicePixelRatio)
+}
+
 export function bindTheme(fallback, changed = () => {}) {
   const key = 'aaphone.theme'
   const menus = document.querySelectorAll('select[data-theme-menu]')

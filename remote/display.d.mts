@@ -1,3 +1,14 @@
+export function resolutionMenu(select: HTMLSelectElement, style?: 'toolbar' | 'detail' | 'compact'): void
+export function windowPreset(edge: number, previous?: number): number
+export function bindWorkspace(
+  root: HTMLElement,
+): (aspect: number | null, width?: number, height?: number) => void
+export function fitPhoneFrame(
+  frame: HTMLElement,
+  viewport: HTMLElement,
+  width: number,
+  height: number,
+): number
 export function bindTheme(
   fallback: 'light' | 'dark',
   changed?: (mode: 'light' | 'dark' | 'auto') => void,

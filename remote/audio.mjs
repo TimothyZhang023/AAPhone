@@ -1,4 +1,4 @@
-// Device output only. A separate WSS stays up across quality/codec changes.
+// Device output only. The transport stays up across quality/codec changes.
 // Keep the browser's audio clock running continuously across incoming packets.
 const names = { opus: 'Opus', aac: 'AAC', raw: 'PCM' }
 const formats = {
@@ -128,14 +128,38 @@ function openDecoder(context, codec, play, error) {
   }
 }
 
-export function bindSound({ select, info, retry, shortcut, toast }) {
-  const preference = 'aaphone.audioOutput'
+function browserOutput(codec, receive, disconnected) {
+  const socket = new WebSocket('wss://' + location.host + '/api/audio?codec=' + codec)
+  socket.binaryType = 'arraybuffer'
+  socket.onmessage = ({ data }) => receive(data)
+  socket.onclose = disconnected
+  return {
+    played() {
+      if (socket.readyState === WebSocket.OPEN) socket.send('playing')
+    },
+    close() {
+      socket.onmessage = socket.onclose = null
+      socket.close()
+    },
+  }
+}
+
+export function bindSound({
+  select,
+  info,
+  retry,
+  shortcut,
+  toast,
+  renderIcon,
+  openOutput = browserOutput,
+  preference = 'aaphone.audioOutput',
+}) {
   try {
-    if (localStorage.getItem(preference) === 'phone') select.value = 'phone'
+    if (preference && localStorage.getItem(preference) === 'phone') select.value = 'phone'
   } catch {
     /* Private browsing may restrict storage. */
   }
-  let context, queue, socket, decoder, fallback, timeout, pause, previousType
+  let context, queue, output, decoder, fallback, timeout, pause, previousType
   let ready = false,
     opening = false,
     failed = false,
@@ -147,14 +171,23 @@ export function bindSound({ select, info, retry, shortcut, toast }) {
     info.dataset.mode = shortcut.dataset.mode = mode
     retry.hidden = mode !== 'error' && mode !== 'blocked'
     retry.textContent = mode === 'blocked' ? '开启声音' : '重试声音'
-    const action = mode === 'playing' || mode === 'loading' ? '切到手机播放' : '在此设备播放'
-    shortcut.title = text + ' · ' + action
+    const action = !supported
+      ? '查看声音不可用的原因'
+      : mode === 'playing' || mode === 'loading'
+        ? '切到手机播放'
+        : '在此设备播放'
+    shortcut.title = supported ? text + ' · ' + action : text
     shortcut.setAttribute('aria-label', action)
-    shortcut.querySelector('use').setAttribute('href', mode === 'playing' ? '#speaker' : '#quiet')
+    if (renderIcon) renderIcon(mode === 'playing')
+    else
+      shortcut.querySelector('use').setAttribute('href', mode === 'playing' ? '#i-speaker' : '#i-quiet')
   }
   function idle() {
-    if (!wanted()) status('phone', '声音留在 Android 手机上播放')
-    else if (!supported) status('unsupported', '当前浏览器不支持远端播放，声音保留在手机上')
+    if (!supported) {
+      select.value = 'phone'
+      select.disabled = true
+      status('unsupported', '当前环境不支持在此设备播放，声音留在手机上')
+    } else if (!wanted()) status('phone', '声音留在 Android 手机上播放')
     else status('waiting', '投屏后在此设备播放，Android 手机停止外放')
   }
   function closeStream() {
@@ -162,11 +195,8 @@ export function bindSound({ select, info, retry, shortcut, toast }) {
     clearTimeout(timeout)
     clearTimeout(fallback)
     opening = false
-    if (socket) {
-      socket.onmessage = socket.onclose = null
-      socket.close()
-      socket = undefined
-    }
+    output?.close()
+    output = undefined
     decoder?.close()
     decoder = undefined
     queue?.clear()
@@ -217,11 +247,8 @@ export function bindSound({ select, info, retry, shortcut, toast }) {
       }, 350)
     }
     try {
-      const ws = new WebSocket('wss://' + location.host + '/api/audio?codec=' + codec)
-      socket = ws
       let acknowledged = -Infinity
       let playing = false
-      ws.binaryType = 'arraybuffer'
       decoder = openDecoder(
         context,
         codec,
@@ -237,14 +264,14 @@ export function bindSound({ select, info, retry, shortcut, toast }) {
             )
           }
           const now = context.currentTime
-          if (now - acknowledged >= 0.08 && ws.readyState === 1) {
-            ws.send('playing')
+          if (now - acknowledged >= 0.08) {
+            output?.played?.()
             acknowledged = now
           }
         },
         next,
       )
-      ws.onmessage = ({ data }) => {
+      const receive = (data) => {
         if (generation !== id) return
         if (data === 'busy') return error('另一个窗口正在播放手机声音')
         if (data === 'unavailable') return next()
@@ -254,7 +281,7 @@ export function bindSound({ select, info, retry, shortcut, toast }) {
           next()
         }
       }
-      ws.onclose = () => {
+      const disconnected = () => {
         if (id !== generation) return
         if (!playing || !retryConnection) return error('声音连接已断开，可在设置中重试')
         closeStream()
@@ -265,6 +292,7 @@ export function bindSound({ select, info, retry, shortcut, toast }) {
           connect(codecs, false)
         }, 650)
       }
+      output = openOutput(codec, receive, disconnected)
       timeout = setTimeout(next, 8000)
     } catch {
       next()
@@ -277,7 +305,7 @@ export function bindSound({ select, info, retry, shortcut, toast }) {
       status('blocked', '请点按页面开启远端声音')
       return
     }
-    if (socket || opening) return
+    if (output || opening) return
     opening = true
     const id = generation
     void audioCodecs(globalThis.AudioDecoder).then((codecs) => {
@@ -302,10 +330,11 @@ export function bindSound({ select, info, retry, shortcut, toast }) {
       error('当前浏览器无法启动声音，请重试')
     }
   }
-  function choose(output) {
-    select.value = output
+  function choose(choice) {
+    if (!supported) return toast(info.textContent)
+    select.value = choice
     try {
-      localStorage.setItem(preference, output)
+      if (preference) localStorage.setItem(preference, choice)
     } catch {
       /* In-memory choice still applies. */
     }
@@ -347,7 +376,8 @@ export function bindSound({ select, info, retry, shortcut, toast }) {
       clearTimeout(pause)
       pause = setTimeout(() => this.stop(), 8000)
     },
-    stop() {
+    stop(resetOutput = false) {
+      if (resetOutput) select.value = 'phone'
       clearTimeout(pause)
       ready = false
       failed = false

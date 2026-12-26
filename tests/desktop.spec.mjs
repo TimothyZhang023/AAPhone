@@ -33,6 +33,7 @@ async function open(page, serials = ['A']) {
         cores: 8,
         memory: { used_kib: 5242880, total_kib: 8388608 },
       },
+      audio: { starts: [], stops: [], busy: false },
       streams: 0,
       snapshots: 0,
       rotations: [],
@@ -180,6 +181,31 @@ async function open(page, serials = ['A']) {
               forced: params.change.force ?? false,
             }
           }
+          case 'audio_start':
+            state.audio.starts.push(params)
+            if (state.audio.busy) return false
+            state.audio.active = params.id
+            state.audio.sent = false
+            return true
+          case 'audio_frame': {
+            if (params.id !== state.audio.active) throw Error('stale audio request')
+            if (state.audio.sent)
+              return new Promise((_, reject) => {
+                state.stopAudio = () => reject(Error('closed'))
+              })
+            state.audio.sent = true
+            const silence = new ArrayBuffer(12 + 3840)
+            new DataView(silence).setUint32(8, 3840)
+            return silence
+          }
+          case 'audio_stop':
+            state.audio.stops.push(params)
+            if (params.id === state.audio.active) {
+              state.stopAudio?.()
+              state.stopAudio = undefined
+              state.audio.active = undefined
+            }
+            return
           case 'mirror_start':
             state.encoding = params.options
             state.fps = params.options.fps
@@ -1164,4 +1190,124 @@ test('desktop supports native size, attaches navigation and directs typing only 
   await page.click('#pause')
   await page.keyboard.type('ignore')
   expect(await actions(page)).toHaveLength(5)
+})
+
+test('desktop sound is opt-in, keeps one output through video changes and releases on pause or device switch', async ({
+  page,
+}) => {
+  await page.addInitScript(() => Object.defineProperty(window, 'AudioDecoder', { value: undefined }))
+  await open(page)
+  await chooseScreenshots(page)
+  const audio = () => page.evaluate(() => window.deviceTest.audio)
+  const control = page.locator('#sound')
+  await expect(control).toHaveAttribute('data-mode', 'phone')
+  expect((await audio()).starts).toHaveLength(0)
+  await control.click()
+  await expect(control).toHaveAttribute('data-mode', 'playing')
+  expect((await audio()).starts[0]).toMatchObject({ serial: 'A', codec: 'raw' })
+  await page.click('#display-settings')
+  await expect(page.locator('#audio-output')).toHaveValue('remote')
+  await expect(page.locator('#audio-info')).toContainText('PCM')
+  await page.click('#close-dialog')
+  await page.click('#retry-stream')
+  await expect(page.locator('#stream-label')).toHaveText('截图模式')
+  expect((await audio()).starts).toHaveLength(1)
+  expect((await audio()).stops).toHaveLength(0)
+  await page.click('#pause')
+  await expect.poll(async () => (await audio()).stops.length).toBe(1)
+  await page.click('#pause')
+  await expect(control).toHaveAttribute('data-mode', 'playing')
+  expect((await audio()).starts).toHaveLength(2)
+  await page.evaluate(() => {
+    window.deviceTest.names = ['B']
+  })
+  await page.click('#refresh')
+  await expect(page.locator('#model')).toHaveText('Phone B')
+  await expect(control).toHaveAttribute('data-mode', 'phone')
+  const ended = await audio()
+  expect(ended.starts).toHaveLength(2)
+  expect(ended.stops).toEqual(ended.starts.map(({ serial, id }) => ({ serial, id })))
+  await chooseScreenshots(page)
+  await expect(control).toHaveAttribute('data-mode', 'phone')
+  await page.evaluate(() => {
+    window.deviceTest.audio.busy = true
+  })
+  await page.click('#display-settings')
+  await page.selectOption('#audio-output', 'remote')
+  await expect(page.locator('#audio-info')).toContainText('另一个窗口')
+  await expect(page.locator('#stream-label')).toHaveText('截图模式')
+  expect((await audio()).stops).toHaveLength(2)
+  await page.evaluate(() => {
+    window.deviceTest.audio.busy = false
+  })
+  await page.click('#audio-retry')
+  await expect(control).toHaveAttribute('data-mode', 'playing')
+  await page.selectOption('#audio-output', 'phone')
+  await expect(control).toHaveAttribute('data-mode', 'phone')
+  expect((await audio()).stops.at(-1)).toMatchObject({ serial: 'B' })
+})
+
+test('desktop and browser offer the same window and fixed sizes inside display settings', async ({
+  page,
+}) => {
+  await open(page)
+  await page.click('#display-settings')
+  const options = async (selector) =>
+    page.locator(selector + ' option').evaluateAll((items) => items.map((item) => item.value))
+  const values = ['0', 'window', '720', '1080', '1600', '1920']
+  expect(await options('#quality')).toEqual(values)
+  expect(await options('#stream-resolution')).toEqual(values)
+  await expect(page.locator('#stream-resolution')).toHaveValue('1600')
+  await page.selectOption('#stream-resolution', '1080')
+  await expect(page.locator('#quality')).toHaveValue('1080')
+  await expect
+    .poll(() => page.evaluate(() => window.deviceTest.encoding))
+    .toMatchObject({ size: 1080, fps: 60 })
+  await chooseScreenshots(page)
+  await page.click('#display-settings')
+  await expect(page.locator('#stream-resolution')).toBeDisabled()
+  await expect(page.locator('#quality')).toBeDisabled()
+})
+
+test('desktop keeps local panels reachable when they would shrink a tall or rotated preview', async ({
+  page,
+}) => {
+  await open(page)
+  await chooseScreenshots(page)
+  const device = page.locator('#toggle-rail')
+  const inbox = page.locator('#toggle-inspector')
+  const search = page.locator('#search')
+  await expect(inbox).toBeHidden()
+  await expect(device).toBeHidden()
+  await search.fill('模拟搜索')
+  await page.setViewportSize({ width: 1200, height: 1920 })
+  await expect(inbox).toHaveAttribute('aria-expanded', 'true')
+  await expect(search).toBeFocused()
+  await inbox.click()
+  await expect(search).toBeHidden()
+  await expect(page.locator('#resources')).toBeVisible()
+  await expect
+    .poll(async () => (await page.locator('#display').boundingBox()).height)
+    .toBeGreaterThan(1700)
+  await page.setViewportSize({ width: 880, height: 1920 })
+  await expect(device).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.locator('#resources')).toBeHidden()
+  await expect.poll(() => page.evaluate(() => window.deviceTest.wantsResources)).toBe(false)
+  await expect(page.locator('#about')).toBeInViewport({ ratio: 1 })
+  await inbox.click()
+  await expect(search).toHaveValue('模拟搜索')
+  await expect(search).toBeInViewport({ ratio: 1 })
+  await device.click()
+  await page.click('#refresh')
+  await expect(page.locator('#resources')).toBeVisible()
+  await expect(page.locator('#focus')).toBeInViewport({ ratio: 1 })
+  await page.click('#focus')
+  await expect(page.locator('#notification-panel')).toBeHidden()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#notification-panel')).toBeVisible()
+  await page.setViewportSize({ width: 1260, height: 830 })
+  await expect(inbox).toBeHidden()
+  await expect(device).toBeHidden()
+  await expect(search).toHaveValue('模拟搜索')
+  await expect(page.locator('#device-panel')).toBeVisible()
 })

@@ -32,6 +32,8 @@ struct Key {
 pub struct Pool {
     sessions: Arc<Mutex<Sessions>>,
     pub displays: Displays,
+    // Android output redirection is exclusive across LAN and local players.
+    pub audio: Arc<Mutex<()>>,
 }
 
 struct Publisher {

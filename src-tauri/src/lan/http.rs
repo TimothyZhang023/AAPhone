@@ -96,6 +96,16 @@ fn assets() -> Router<App> {
             "text/html; charset=utf-8",
             include_str!("../../../remote/index.html"),
         ),
+        (
+            "/workspace.css",
+            CSS,
+            include_str!("../../../remote/workspace.css"),
+        ),
+        (
+            "/layout.mjs",
+            JS,
+            include_str!("../../../remote/layout.mjs"),
+        ),
         ("/theme.css", CSS, include_str!("../../../remote/theme.css")),
         (
             "/remote.css",
@@ -245,6 +255,7 @@ async fn logout(
 #[serde(default, deny_unknown_fields)]
 struct StatusOptions {
     resources: bool,
+    overview: bool,
 }
 
 async fn status(
@@ -256,13 +267,36 @@ async fn status(
         _ = grant.ended() => return Err(Code::UNAUTHORIZED),
         result = app.target() => result.ok(),
     };
+    // Never serialize Device or Info here. This view excludes serials,
+    // installed packages and the foreground application.
+    let transport = target.as_ref().map(|d| d.transport.as_str());
     let resources = match &target {
-        Some(device) if options.resources => app.host.adb.resources(device).await,
+        Some(device) if options.resources => tokio::select! {
+            biased;
+            _ = grant.ended() => return Err(Code::UNAUTHORIZED),
+            sample = app.host.adb.resources(device) => sample,
+        },
         _ => None,
     };
-    Ok(Json(
-        json!({"model":app.model, "online":target.is_some(), "resources":resources}),
-    ))
+    let overview = if options.overview && target.is_some() {
+        // An optional details probe must not delay video startup or queue
+        // unbounded ADB work behind screenshots.
+        if let Ok(_permit) = app.frames.try_acquire() {
+            tokio::select! {
+                biased;
+                _ = grant.ended() => return Err(Code::UNAUTHORIZED),
+                result = timeout(Duration::from_secs(2), app.host.adb.overview(&app.serial)) => result.ok().and_then(Result::ok),
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Ok(Json(json!({
+      "model":app.model, "online":target.is_some(), "transport":transport,
+      "resources":resources, "overview":overview,
+    })))
 }
 async fn frame(
     State(app): State<App>,
@@ -471,15 +505,22 @@ async fn websocket(
 mod tests {
     use super::*;
     #[test]
-    fn status_only_accepts_an_optional_resource_flag() {
-        fn parse(uri: &str) -> Option<bool> {
+    fn status_only_accepts_resource_and_overview_flags() {
+        fn parse(uri: &str) -> Option<(bool, bool)> {
             Query::<StatusOptions>::try_from_uri(&uri.parse().unwrap())
                 .ok()
-                .map(|q| q.resources)
+                .map(|q| (q.resources, q.overview))
         }
-        assert_eq!(parse("/api/status"), Some(false));
-        assert_eq!(parse("/api/status?resources=true"), Some(true));
-        assert_eq!(parse("/api/status?resources=false"), Some(false));
+        assert_eq!(parse("/api/status"), Some((false, false)));
+        assert_eq!(parse("/api/status?resources=true"), Some((true, false)));
+        assert_eq!(parse("/api/status?resources=false"), Some((false, false)));
+        assert_eq!(
+            parse("/api/status?resources=true&overview=true"),
+            Some((true, true))
+        );
+        assert_eq!(parse("/api/status?overview=true"), Some((false, true)));
+        assert_eq!(parse("/api/status?overview=serial"), None);
+        assert_eq!(parse("/api/status?overview=true&overview=false"), None);
         assert_eq!(parse("/api/status?serial=other"), None);
         assert_eq!(parse("/api/status?resources=other"), None);
         assert_eq!(parse("/api/status?resources=true&resources=false"), None);

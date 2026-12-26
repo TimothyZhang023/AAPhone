@@ -123,7 +123,8 @@ export class Devices {
         return
       }
       const visible = !document.hidden && !document.body.classList.contains('focus')
-      const next = await call<Status>('status', { resources: visible })
+      const showDevice = visible && document.body.classList.contains('with-panel')
+      const next = await call<Status>('status', { resources: showDevice })
       this.resources(next.active && !next.minimized ? next.resources : null)
       const connected = next.active && next.active !== this.current ? next.active : null
       const changed =
@@ -149,7 +150,7 @@ export class Devices {
       this.render(next)
       if (
         next.active &&
-        (manual || (visible && !next.minimized && Date.now() - this.detailsAt > 15000))
+        (manual || (showDevice && !next.minimized && Date.now() - this.detailsAt > 15000))
       ) {
         this.detailsAt = Date.now()
         const serial = next.active
