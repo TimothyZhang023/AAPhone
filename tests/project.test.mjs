@@ -35,6 +35,39 @@ test('Android, desktop, Rust, local plugin and lock file versions agree', () => 
   assert.equal(portable.extensions['com.openai'].requires_local_executor, true)
 })
 
+test('only trusted main runs can access the Android release signer', () => {
+  const workflow = read('.github/workflows/ci.yml')
+  const android = workflow.slice(workflow.indexOf('  android:\n'), workflow.indexOf('  windows:\n'))
+  assert.match(android, /environment: android-release/)
+  assert.match(android, /github\.ref == 'refs\/heads\/main'/)
+  assert.match(android, /github\.event_name == 'push'/)
+  assert.doesNotMatch(workflow, /pull_request_target/)
+  const secrets = (text) => Array.from(text.matchAll(/secrets\.(\w+)/g), (m) => m[1]).sort()
+  const step = android
+    .split('\n      - name:')
+    .find((value) => value.includes('sign-android.ps1 -FromCI'))
+  assert.ok(step)
+  assert.doesNotMatch(step, /gradlew|npm |cargo |build-android\.ps1/)
+  const names = [
+    'AAPHONE_ANDROID_KEYSTORE_BASE64',
+    'AAPHONE_ANDROID_KEY_PASSWORD',
+    'AAPHONE_ANDROID_STORE_PASSWORD',
+  ]
+  assert.deepEqual(secrets(step), names)
+  assert.deepEqual(
+    secrets(workflow).filter((name) => name.startsWith('AAPHONE_ANDROID_')),
+    names,
+  )
+  for (const name of names) {
+    assert.ok(read('scripts/android-keystore.ps1').includes(name))
+    assert.ok(read('scripts/sign-android.ps1').includes('$env:' + name))
+  }
+  assert.match(read('android/release-cert.sha256').trim(), /^[a-f0-9]{64}$/)
+  const gradle = read('android/app/build.gradle')
+  assert.ok(!/storeFile|storePassword|keyPassword|keyAlias|\.jks\b/.test(gradle))
+  assert.match(gradle, /signingConfig = signingConfigs.debug/)
+})
+
 test('isolated Dots skill and native skill match their directories and invocation examples', () => {
   assert.equal(json(dots + 'plugin.json').name, 'aaphone-dots')
   for (const [folder, name] of [

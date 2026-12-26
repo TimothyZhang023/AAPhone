@@ -20,7 +20,7 @@ Ask your Dot to check your Android phone's battery, open an app or wait for the 
 
 ## Download
 
-Sign in to GitHub, open a successful [Actions run](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) and download the **Artifacts** archive for your computer. Extract it. Use the installer for the desktop app alone, or unpack the portable archive for the local plugin and offline guides.
+Sign in to GitHub, open a successful [Actions run](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) on `main` and download your platform’s `release` archive from **Artifacts**. Use `development` builds only for testing. Extract it. Use the installer for the desktop app alone, or unpack the portable archive for the local plugin and offline guides.
 
 | Platform                    | Artifact prefix                             | Launch                                   |
 | --------------------------- | ------------------------------------------- | ---------------------------------------- |

@@ -67,7 +67,7 @@ host.stdin.on('error', fail)
 host.on('exit', (code) => fail(new Error('Codex exited ' + code)))
 try {
   await call('initialize', {
-    clientInfo: { name: 'aaphone_check', version: '0.4.0' },
+    clientInfo: { name: 'aaphone_check', version: '0.4.1' },
     capabilities: { experimentalApi: true },
   })
   send({ method: 'initialized' })

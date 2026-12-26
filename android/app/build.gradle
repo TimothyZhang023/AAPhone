@@ -18,23 +18,11 @@ android {
         applicationId = "dev.aaphone.bridge"
         minSdk = 26
         targetSdk = 36
-        versionCode = 28
-        versionName = "0.4.0"
+        versionCode = 29
+        versionName = "0.4.1"
     }
 
-    // For local development only. A private key is never shipped with this repository.
-    signingConfigs {
-        debug {
-            def devKey = rootProject.file("../.tools/signing/aaphone-dev.jks")
-            if (devKey.exists()) {
-                storeFile = devKey
-                storePassword = "android"
-                keyAlias = "aaphone-dev"
-                keyPassword = "android"
-            }
-        }
-    }
-
+    // Release builds stay unsigned until the isolated signing step.
     buildTypes {
         local {
             initWith release

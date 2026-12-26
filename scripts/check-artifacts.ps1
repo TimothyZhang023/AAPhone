@@ -1,9 +1,15 @@
 # Verify the installer build before exposing it as a CI artifact.
 [CmdletBinding()]
-param([string]$StagingDirectory)
+param([string]$StagingDirectory, [switch]$Development)
 $ErrorActionPreference = 'Stop'
-$root = Split-Path $PSScriptRoot -Parent
+. "$PSScriptRoot/env.ps1"
+. "$PSScriptRoot/android-signing.ps1"
 $out = Join-Path $root 'out'
+Assert-AndroidApk -Path "$out/AAPhone.apk" -Development:$Development
+if ((Get-FileHash -LiteralPath "$out/AAPhone.apk").Hash -ne
+    (Get-FileHash -LiteralPath "$root/src-tauri/resources/aaphone.apk").Hash) {
+    throw 'Packaged Android app differs from the desktop resource.'
+}
 . "$PSScriptRoot/plugin-files.ps1"
 
 $version = (Get-Content -LiteralPath "$root/package.json" -Raw | ConvertFrom-Json).version

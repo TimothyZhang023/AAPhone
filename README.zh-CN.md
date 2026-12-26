@@ -20,7 +20,7 @@
 
 ## 下载
 
-登录 GitHub，在 [Actions](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) 打开一次成功的构建，从 **Artifacts** 下载对应平台的压缩包并解压。只用桌面端可运行安装包。需要本地插件和离线文档时，再解开其中的便携包。
+登录 GitHub，在 [Actions](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) 打开一次 `main` 上成功的构建，从 **Artifacts** 下载对应平台带 `release` 的压缩包并解压。标有 `development` 的包仅供测试。只用桌面端可运行安装包。需要本地插件和离线文档时，再解开其中的便携包。
 
 | 电脑                        | 构建产物前缀                                | 启动方式                                 |
 | --------------------------- | ------------------------------------------- | ---------------------------------------- |

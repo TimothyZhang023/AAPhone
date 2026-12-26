@@ -21,8 +21,8 @@ CI 使用 Node.js 24。插件脚本通过 [`import.meta.main`](https://nodejs.or
 配置 `JAVA_HOME` 和 `ANDROID_HOME`。脚本优先使用 `.tools/` 中已安装的本地工具链。首次构建需要联网下载依赖。若找不到 `rc.exe`，确认已安装 Windows SDK，在 Visual Studio 的开发者终端中启动 `pwsh` 再试。
 
 ```powershell
-./scripts/build.ps1 -CleanInstall -Check -Installer
-./scripts/check-artifacts.ps1
+./scripts/build.ps1 -CleanInstall -Check -Installer -Signing Development
+./scripts/check-artifacts.ps1 -Development
 ```
 
 `-CleanInstall` 从锁文件重装依赖，`-Check` 运行检查，`-Installer` 额外打包 NSIS 安装程序。输出在 `out/`，同名产物会更新。运行 `out/AAPhone.exe` 可直接启动桌面端。
@@ -32,7 +32,7 @@ CI 使用 Node.js 24。插件脚本通过 [`import.meta.main`](https://nodejs.or
 ```powershell
 . ./scripts/env.ps1
 npm ci
-./scripts/build-android.ps1
+./scripts/build-android.ps1 -Signing Development
 npm run tauri -- dev
 ```
 
@@ -52,7 +52,7 @@ Linux 使用 WebKitGTK 4.1，托盘依赖 AppIndicator，凭据存储依赖 Secr
 
 ## GitHub Actions
 
-向 `main` 推送、创建或更新 PR，或在 [Actions → CI](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) 手动运行。工作流先在 Windows 构建 Android、Windows 和插件，校验通过后，四个原生运行器并行下载同一份 APK 并核对 SHA-256。
+向 `main` 推送、创建或更新 PR，或在 [Actions → CI](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) 手动运行。在主分支上，Android 任务先完成签名，Windows 任务验证证书后将 APK 打入桌面包。四个 Linux 和 macOS 构建核对同一份 APK 的 SHA-256。升级时选择 `main` 上成功运行的 `release` 产物。
 
 | 平台                | 运行器             | 输出目录           | 安装包   |
 | ------------------- | ------------------ | ------------------ | -------- |
@@ -66,9 +66,35 @@ Linux 使用 WebKitGTK 4.1，托盘依赖 AppIndicator，凭据存储依赖 Secr
 
 ### 签名与升级
 
-- Android `local` 构建关闭调试，使用本机开发签名。新环境会生成开发密钥。沿用已有项目密钥时可放到 `.tools/signing/aaphone-dev.jks`，单独备份，切勿提交。
-- 同一次 CI 的各平台嵌入相同 APK。不同运行的临时签名可能不同。**需保留手机端数据时，请用原签名重新构建升级包。**
-- Windows 程序未附商业代码签名。macOS 使用本地签名，未经过 Apple 公证。
+**升级时下载带 `release` 的包。** 从 0.4.1 起，官方 `main` 构建的 Android 包沿用原发布电脑的签名证书。用该证书安装的版本可直接覆盖升级。标有 `development` 的包和 0.4.0 及更早的 CI 包可能使用不同证书。遇到签名不匹配时先保留原应用，卸载会清除手机端设置和待发送队列。详见 [Android 应用签名](https://developer.android.com/studio/publish/app-signing)。
+
+**构建发布包**时，请在已配置签名的 Windows 电脑上使用可信源码。
+
+```powershell
+./scripts/build.ps1 -Check -Installer -Signing Release
+./scripts/check-artifacts.ps1
+```
+
+- `-Installer` 默认要求发布签名。日常构建不带安装包时，`Auto` 优先使用本机发布库，没有配置的新电脑用开发签名。测试可显式传入 `-Signing Development`。复用已验签的 `src-tauri/resources/aaphone.apk` 时用 `-Signing PreSigned`。
+- Gradle 生成未签名发布包，再由单独的步骤使用 Android SDK 的 `apksigner` 签名。校验包名、版本、调试标记、APK v2 签名和唯一签名人的证书指纹。指纹固定在 `android/release-cert.sha256`。缺少发布密钥或校验不通过时停止打包。
+- Windows 安装程序未附商业代码签名。macOS 使用本地签名，未经 Apple 公证。
+
+**备份与恢复**在 Windows 源码目录执行。请按实际位置替换示例路径。发布库位于 `%LOCALAPPDATA%\AAPhoneSigning\Android`，库密码和私钥密码独立随机生成，由 [Windows DPAPI](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/convertfrom-securestring) 保护。签名资料不进 Git，签名账号只构建可信源码。
+
+1. 将 `AAPhone-recovery.p12` 和校验文件 `SHA256SUMS` 核验后存入离线介质。**换电脑或重装系统前，务必在原 Windows 账号下导出恢复密码。** 导出的文件为明文，请另存到安全位置，与备份分开保管。
+2. 在新电脑上核对备份哈希，执行导入命令，按提示输入恢复密码。工具会核对固定证书，生成新的本机密码，不覆盖已有配置。构建一个签名包即可验证恢复结果。
+
+```powershell
+# 原电脑。使用另一处受保护位置，文件名不能已经存在。
+./scripts/android-keystore.ps1 -ExportRecoveryPassword 'F:\Vault\AAPhone-recovery.txt'
+
+# 新电脑。将哈希与 SHA256SUMS 中的记录比较。
+Get-FileHash -Algorithm SHA256 'E:\Backup\AAPhone-recovery.p12'
+./scripts/android-keystore.ps1 -Import 'E:\Backup\AAPhone-recovery.p12'
+./scripts/build-android.ps1 -Signing Release -Check
+```
+
+**配置 CI** 时，在 GitHub 创建 `android-release` 环境，部署规则只允许 `main` 分支。在已配置签名的电脑上登录 [GitHub CLI](https://cli.github.com/)，运行 `./scripts/android-keystore.ps1 -PublishGitHub TimothyZhang023/AAPhone`。脚本会用独立密码创建 CI 密钥库，通过标准输入设置 `AAPHONE_ANDROID_KEYSTORE_BASE64`、`AAPHONE_ANDROID_STORE_PASSWORD` 和 `AAPHONE_ANDROID_KEY_PASSWORD`。仅在需要一起更换三项时使用 `-Replace`。恢复密码不上传。工作流只向签名步骤传入密钥，PR 和非 `main` 分支的手动构建使用开发签名。
 
 ## 日常检查
 

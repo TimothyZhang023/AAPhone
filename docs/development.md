@@ -21,8 +21,8 @@ Use PowerShell 7 with these tools.
 Set `JAVA_HOME` and `ANDROID_HOME`. Scripts prefer local toolchains in `.tools/`. The first build downloads dependencies. If `rc.exe` is missing, check the Windows SDK installation and start `pwsh` from a Visual Studio developer terminal.
 
 ```powershell
-./scripts/build.ps1 -CleanInstall -Check -Installer
-./scripts/check-artifacts.ps1
+./scripts/build.ps1 -CleanInstall -Check -Installer -Signing Development
+./scripts/check-artifacts.ps1 -Development
 ```
 
 `-CleanInstall` reinstalls dependencies from the lock file. `-Check` runs verification. `-Installer` also builds the NSIS installer. Files in `out/` with matching names are replaced. Launch `out/AAPhone.exe` to run the desktop app directly.
@@ -32,7 +32,7 @@ Set `JAVA_HOME` and `ANDROID_HOME`. Scripts prefer local toolchains in `.tools/`
 ```powershell
 . ./scripts/env.ps1
 npm ci
-./scripts/build-android.ps1
+./scripts/build-android.ps1 -Signing Development
 npm run tauri -- dev
 ```
 
@@ -52,7 +52,7 @@ Linux uses WebKitGTK 4.1, AppIndicator for the tray and Secret Service for crede
 
 ## GitHub Actions
 
-Pushes to `main`, opening or updating a pull request and manual runs from [Actions → CI](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) start the workflow. Windows builds and verifies Android, Windows and both plugins first. Four native runners then download the same APK in parallel and check its SHA-256 digest.
+Pushes to `main`, opening or updating a pull request and manual runs from [Actions → CI](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) start the workflow. On the main branch, the Android job signs the APK first. The Windows build verifies its certificate and packages it with the desktop app. The four Linux and macOS builds verify the same APK digest. For upgrades, select a successful `main` run and download the `release` artifacts.
 
 | Target              | Runner             | Output             | Installer |
 | ------------------- | ------------------ | ------------------ | --------- |
@@ -66,9 +66,35 @@ Download the archives from **Artifacts** on the run page. Retention is 14 days. 
 
 ### Signing and upgrades
 
-- The Android `local` variant disables debugging and uses a local development signature. New environments generate a development key. To reuse an existing key, put it in `.tools/signing/aaphone-dev.jks`. Back it up separately and keep it out of Git.
-- All targets in one CI run embed the same APK. Temporary signing keys can change across runs. **Build updates with the original key to preserve data on the phone.**
-- Windows builds have no commercial code signature. macOS builds use ad hoc signing without Apple notarization.
+**Choose a `release` download for upgrades.** From 0.4.1 onward, the Android package in official `main` builds uses the original Windows release machine's certificate. APKs signed with that certificate can update in place. Builds marked `development` and CI builds through 0.4.0 may have a different certificate. If Android rejects an update, keep the installed app until you decide how to preserve its data. Uninstalling clears its local settings and pending queue. See [Android app signing](https://developer.android.com/studio/publish/app-signing).
+
+**Build a release** on a provisioned Windows PC from a trusted checkout.
+
+```powershell
+./scripts/build.ps1 -Check -Installer -Signing Release
+./scripts/check-artifacts.ps1
+```
+
+- `-Installer` requires release signing by default. For routine builds without an installer, `Auto` uses the local release profile when present. A clean machine uses a development certificate. Use `-Signing Development` for tests and `-Signing PreSigned` to reuse a verified release APK in `src-tauri/resources/aaphone.apk`.
+- Gradle builds an unsigned release. A separate step signs it with Android SDK `apksigner`. Verification checks the package, version, debug flag, APK v2 signature and single signer against `android/release-cert.sha256`. A missing release key or a mismatch stops packaging.
+- Windows installers have no commercial code signature. macOS uses ad hoc signing without Apple notarization.
+
+**Back up and restore** the Windows signing profile. Use the source checkout for these commands. Replace the sample paths with your own. The protected profile under `%LOCALAPPDATA%\AAPhoneSigning\Android` uses separate random store and key passwords protected with [Windows DPAPI](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/convertfrom-securestring). Keep it out of Git and use only trusted builds under the signing account.
+
+1. The portable backup contains `AAPhone-recovery.p12` and `SHA256SUMS`. Keep a verified copy offline. **Export the recovery password before losing the original Windows account.** The export is plaintext. Store it in a separate secure location, never alongside the backup.
+2. On a new Windows machine, verify the backup checksum and run the import command. Enter the recovery password at the prompt. The tool checks the pinned certificate, creates new local passwords and refuses to overwrite a profile. Build a signed APK to confirm recovery.
+
+```powershell
+# Original PC. Use a new file in a separate protected location.
+./scripts/android-keystore.ps1 -ExportRecoveryPassword 'F:\Vault\AAPhone-recovery.txt'
+
+# New PC. Compare the hash with the entry in SHA256SUMS.
+Get-FileHash -Algorithm SHA256 'E:\Backup\AAPhone-recovery.p12'
+./scripts/android-keystore.ps1 -Import 'E:\Backup\AAPhone-recovery.p12'
+./scripts/build-android.ps1 -Signing Release -Check
+```
+
+**CI setup** uses the `android-release` GitHub environment with a single deployment rule for the `main` branch. From the provisioned PC, sign in to [GitHub CLI](https://cli.github.com/) and run `./scripts/android-keystore.ps1 -PublishGitHub TimothyZhang023/AAPhone`. This creates a separately encrypted CI copy and sets `AAPHONE_ANDROID_KEYSTORE_BASE64`, `AAPHONE_ANDROID_STORE_PASSWORD` and `AAPHONE_ANDROID_KEY_PASSWORD` via standard input. Use `-Replace` only to rotate all three together. Keep the recovery password offline. The workflow passes secrets only to the signing step. Pull requests and manual runs outside `main` use development signing.
 
 ## Routine checks
 

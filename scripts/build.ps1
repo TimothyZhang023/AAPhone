@@ -2,10 +2,13 @@
 param(
     [switch]$Check,
     [switch]$Installer,
-    [switch]$CleanInstall
+    [switch]$CleanInstall,
+    [ValidateSet('Auto','Development','Release','PreSigned')][string]$Signing = 'Auto'
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/env.ps1"
+. "$PSScriptRoot/android-signing.ps1"
+if ($Installer -and $Signing -eq 'Auto') { $Signing = 'Release' }
 
 function Invoke-BuildStep {
     param([string]$Program, [string[]]$Arguments)
@@ -18,7 +21,12 @@ try {
     if ($CleanInstall -or !(Test-Path -LiteralPath 'node_modules/.bin/tauri.cmd')) {
         Invoke-BuildStep npm.cmd @('ci', '--no-fund', '--no-audit')
     }
-    & "$PSScriptRoot/build-android.ps1" -Check:$Check
+    if ($Signing -eq 'PreSigned') {
+        # The trusted Android job already ran Gradle and the Android tests.
+        Assert-AndroidApk -Path "$root/src-tauri/resources/aaphone.apk"
+    } else {
+        & "$PSScriptRoot/build-android.ps1" -Check:$Check -Signing $Signing
+    }
     if ($Check) {
         Invoke-BuildStep cargo.exe @('fmt', '--all', '--', '--check')
         Invoke-BuildStep cargo.exe @('clippy', '--workspace', '--locked', '--all-targets', '--', '-D', 'warnings')
