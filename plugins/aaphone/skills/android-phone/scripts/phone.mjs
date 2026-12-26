@@ -4,7 +4,8 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { writeFile } from 'node:fs/promises'
 
-export const binary = fileURLToPath(new URL('../../../bin/aaphone-mcp.exe', import.meta.url))
+const program = process.platform === 'win32' ? 'aaphone-mcp.exe' : 'aaphone-mcp'
+export const binary = fileURLToPath(new URL('../../../bin/' + program, import.meta.url))
 
 export class LocalClient {
   #id = 0
@@ -64,7 +65,7 @@ export class LocalClient {
     const result = await this.request('initialize', {
       protocolVersion: '2025-11-25',
       capabilities: {},
-      clientInfo: { name: 'aaphone-local', version: '0.3.13' },
+      clientInfo: { name: 'aaphone-local', version: '0.3.14' },
     })
     this.send({ method: 'notifications/initialized' })
     return result

@@ -1,25 +1,31 @@
-import { receiveRtc, offersHevc } from './rtc.mjs'
 import {
+  bindTheme,
   bitrateMenu,
   frameRate,
   linkStats,
   minAutoMbps,
   rotationPanel,
+  screenPreference,
   streamSummary,
   targetMbps,
 } from './display.mjs'
-import { configuration, mediaSource, playVideo } from './mse.mjs'
+import { configuration, mediaSource, playVideo, videoChunk, videoTimestamp } from './mse.mjs'
 import { bindPhoneInput } from './input.mjs'
+import { resourcePanel, watchResources } from './resources.mjs'
 import { bindSound } from './audio.mjs'
 
+bindTheme('dark')
 const $ = (id) => document.getElementById(id)
 const canvas = $('display')
 const native = $('native-video')
-const link = linkStats($('delivery'), $('protocol'), $('rtt'), $('loss'), $('link-details'))
+const link = linkStats($('delivery'), $('protocol'), $('rtt'), $('link-details'))
 const rate = frameRate($('fps'), $('bandwidth'), link.render)
 const details = $('stream-details')
 const network = $('network-info')
-const routeInfo = $('route-info')
+const monitor = watchResources(resourcePanel($('resources')), async () => {
+  const data = await (await api('status?resources=true')).json()
+  return data.online ? data.resources : null
+})
 let effectiveMbps = 0
 const quality = $('quality')
 const resolution = $('resolution')
@@ -52,6 +58,45 @@ function toast(message) {
 function state(label, mode = 'waiting') {
   $('state').textContent = label
   $('state').dataset.mode = mode
+}
+const screen = screenPreference(toast)
+screen.bind($('login-screen'), $('connect-screen'))
+let connected = false
+let displaySocket
+function releaseDisplay() {
+  displaySocket?.close()
+  displaySocket = undefined
+}
+function disconnectPhone() {
+  connected = false
+  releaseDisplay()
+}
+// Keep the panel independent of video retries, transport changes and encoder switches.
+function connectPhone() {
+  if (connected) return
+  connected = true
+  if (screen.value === 'wake') return void action({ op: 'key', key: 'wake' })
+  if (screen.value !== 'off') return
+  try {
+    const socket = new WebSocket('wss://' + location.host + '/api/display-off')
+    displaySocket = socket
+    let ready = false
+    socket.onmessage = ({ data }) => {
+      if (data === 'ready') ready = true
+    }
+    const timer = setInterval(() => {
+      if (socket.readyState === WebSocket.OPEN) socket.send('keepalive')
+    }, 5000)
+    socket.onclose = () => {
+      clearInterval(timer)
+      if (socket !== displaySocket) return
+      displaySocket = undefined
+      if (ready) connected = false
+      toast(ready ? '实体屏控制已断开，请检查手机屏幕' : '无法关闭实体屏，请检查手机屏幕')
+    }
+  } catch {
+    toast('无法关闭实体屏，请检查手机屏幕')
+  }
 }
 const sound = bindSound({
   select: $('audio-output'),
@@ -119,6 +164,18 @@ function fit() {
   // safe area. The horizontal toolbar and compact rail are both 44px.
   const rail = parseFloat(padding.getPropertyValue('--rail'))
   const gap = w - h * aspect
+  // Only use spare horizontal space. Rotating the phone must never shrink
+  // the picture to make room for desktop shortcuts.
+  const panel = !focus && w >= 1000 && h >= 600 && gap >= 300
+  if (panel !== remote.classList.contains('with-panel')) {
+    remote.classList.toggle('with-panel', panel)
+    monitor(panel && !canvas.hidden)
+    if (panel) $('device-info').append($('device'), $('dimensions'))
+    else {
+      document.querySelector('#toolbar .brand').append($('device'))
+      $('state').after($('dimensions'))
+    }
+  }
   const aside = focus && h >= 265 && w - rail >= (h - rail) * aspect
   const compact = aside && gap < 190
   // Use the existing letterbox first. Only shift the picture by the part
@@ -128,7 +185,8 @@ function fit() {
   remote.classList.toggle('compact', compact)
   remote.style.setProperty('--reserve', reserve + 'px')
   const area = view.getBoundingClientRect()
-  const width = Math.max(1, Math.min(area.width, area.height * aspect))
+  const space = parseFloat(padding.getPropertyValue('--frame-space')) || 0
+  const width = Math.max(1, Math.min(area.width, (area.height - space) * aspect))
   screenBox.style.width = width + 'px'
   screenBox.style.height = width / aspect + 'px'
 }
@@ -160,10 +218,7 @@ function describeLive(w, h, player) {
     Number(fpsLimit.value),
     Number(bitrate.value) || effectiveMbps,
   )
-  if (isRtc()) {
-    details.textContent = 'WebRTC · ' + details.textContent
-    $('state').title = details.textContent + (routeInfo.hidden ? '' : ' · ' + routeInfo.textContent)
-  } else $('state').title = details.textContent + ' · ' + (player ? '原生播放器' : 'WebCodecs')
+  $('state').title = details.textContent + ' · ' + (player ? '原生播放器' : 'WebCodecs')
 }
 function present(w, h, mode, player = false, frames = 1) {
   if (streamTimer !== undefined) {
@@ -198,6 +253,7 @@ function present(w, h, mode, player = false, frames = 1) {
   if (canvas.hidden) {
     $('waiting').hidden = true
     canvas.hidden = false
+    monitor(remote.classList.contains('with-panel'))
     sound.present()
     state({ live: '实时投屏', jpeg: '兼容投屏', still: '截图模式' }[mode], mode)
   }
@@ -214,14 +270,13 @@ function closeDecoder() {
 }
 
 function reset(message) {
+  monitor(false)
   input.reset()
   $('dimensions').textContent = ''
   details.textContent = message
   details.classList.add('pending')
   if (effectiveMbps) showTarget(0)
   network.hidden = true
-  routeInfo.hidden = true
-  routeInfo.textContent = ''
   quality.title = '投屏分辨率'
   generation++
   clearTimeout(streamTimer)
@@ -247,6 +302,7 @@ function reset(message) {
   return generation
 }
 function signedOut(message = '') {
+  disconnectPhone()
   sound.stop()
   reset('')
   if (focus) exitFocus()
@@ -256,8 +312,6 @@ function signedOut(message = '') {
   $('password').value = ''
   if (!message) $('remember').checked = false
   mode.value = 'direct'
-  transport.value = 'auto'
-  fallback = ''
   adaptiveSize.checked = false
   describeMode()
   $('password').type = 'password'
@@ -335,7 +389,7 @@ async function snapshot(id) {
     const start = performance.now()
     const blob = await (await api('frame')).blob()
     if (id !== generation) return
-    link.route('截图', 'tcp')
+    link.route('截图')
     link.timing(performance.now() - start)
     rate.received(blob.size)
     const url = URL.createObjectURL(blob)
@@ -367,26 +421,18 @@ function unavailable(reason) {
   reset(reason)
   state('投屏暂停', 'error')
   $('loader').hidden = true
-  $('use-avc').hidden = mode.value !== 'h265' && !isRtc()
-  $('use-avc').textContent = isRtc() ? '切回 H.264 直传' : '切回 H.264'
+  $('use-avc').hidden = mode.value !== 'h265'
   $('recovery').hidden = false
 }
 
 const mode = $('stream-mode')
-const transport = $('rtc-transport')
-let fallback = ''
 const fpsLimit = $('fps-limit')
 const bitrate = $('bitrate')
 const adaptiveSize = $('adaptive-size')
-const isRtc = () => mode.value === 'rtc' || mode.value === 'rtc-hevc'
-const hevcRtcOption = mode.querySelector('option[value="rtc-hevc"]')
-if (offersHevc()) hevcRtcOption.disabled = false
-else hevcRtcOption.textContent = 'WebRTC · H.265（不可用）'
-const codec = () => (mode.value === 'h265' || mode.value === 'rtc-hevc' ? 'h265' : 'h264')
+const codec = () => (mode.value === 'h265' ? 'h265' : 'h264')
 const codecName = () => (codec() === 'h265' ? 'H.265' : 'H.264')
 // Start every visit in direct mode, even if the browser restored form fields.
 mode.value = 'direct'
-transport.value = 'auto'
 adaptiveSize.checked = false
 function showTarget(mbps) {
   effectiveMbps = mbps
@@ -394,7 +440,6 @@ function showTarget(mbps) {
   bitrate.options[0].text = '自动 · ' + auto + ' Mbps'
 }
 function describeMode() {
-  transport.hidden = $('tools').querySelector('label[for="rtc-transport"]').hidden = !isRtc()
   resolution.value = quality.value
   resolution.disabled = quality.disabled = fpsLimit.disabled = mode.value === 'still'
   bitrate.disabled = mode.value === 'jpeg' || mode.value === 'still'
@@ -406,14 +451,9 @@ function describeMode() {
   const hint = {
     direct: '直传使用加密连接 TCP 8843。',
     h265: '直传使用加密连接 TCP 8843。编码器可能会略微缩小画面尺寸。',
-    rtc: {
-      auto: '优先使用 UDP 8844–8847，也可走 TCP 8843。网络不通时改用同编码直传。',
-      tcp: '通过 TCP 8843 连接，不使用 UDP。若浏览器无法建立连接，将改用同编码直传。',
-      udp: '仅尝试 UDP 8844–8847。通过 VPN 访问时，建议选择自动或 TCP。',
-    }[transport.value],
     jpeg: '可调整分辨率。电脑逐帧转为 JPEG，不使用视频码率，最多 20 FPS。',
     still: '定时获取原始尺寸的手机截图。切换到直传模式可调整分辨率、码率和帧率。',
-  }[isRtc() ? 'rtc' : mode.value]
+  }[mode.value]
   $('mode-info').textContent =
     hint +
     (bitrate.disabled
@@ -433,14 +473,15 @@ async function start(usePlayer = false) {
     $('device').textContent = data.model
     remote.hidden = false
     login.hidden = true
-    if (!data.online) return reconnect('等待电脑重新连接已分享的手机…')
+    if (!data.online) {
+      disconnectPhone()
+      return reconnect('等待电脑重新连接已分享的手机…')
+    }
+    connectPhone()
     if (mode.value === 'still') return snapshot(id)
     const jpeg = mode.value === 'jpeg'
-    const rtc = isRtc()
-    if (rtc && typeof RTCPeerConnection !== 'function')
-      return unavailable('此浏览器不支持 WebRTC。请切回 H.264 直传。')
-    const player = rtc || usePlayer || typeof VideoDecoder !== 'function'
-    if (!rtc && !jpeg && player && !mediaSource())
+    const player = usePlayer || typeof VideoDecoder !== 'function'
+    if (!jpeg && player && !mediaSource())
       return unavailable('此浏览器不支持 ' + codecName() + ' 直传。请手动选择其他传输模式。')
     live(id, jpeg, player)
   } catch (e) {
@@ -451,14 +492,9 @@ async function start(usePlayer = false) {
 }
 
 function live(id, jpeg, player) {
-  const rtc = isRtc()
   const format = codec()
   const hevc = format === 'h265'
   const name = codecName()
-  if (fallback && !rtc && !jpeg) {
-    routeInfo.textContent = fallback
-    routeInfo.hidden = false
-  }
   let config,
     width,
     height,
@@ -475,17 +511,9 @@ function live(id, jpeg, player) {
   let lastDraw = -Infinity
   let changingSize = false
   function report(data) {
-    const { bitrate: bits, skipped, transport: path, rttMs, encoderFps } = JSON.parse(data)
+    const { bitrate: bits, skipped, rttMs, encoderFps } = JSON.parse(data)
     if (rttMs !== undefined) {
       link.timing(rttMs)
-      return
-    }
-    if (rtc && (path === 'tcp' || path === 'udp')) {
-      decoder.transport(path)
-      link.route('WebRTC', path)
-      routeInfo.textContent = path === 'tcp' ? '视频通道 · TCP 8843' : '视频通道 · UDP'
-      routeInfo.hidden = false
-      if (!canvas.hidden) describeLive(canvas.width, canvas.height, player)
       return
     }
     if (!Number.isSafeInteger(bits) || bits < 1 || !Number.isSafeInteger(skipped) || skipped < 0) return
@@ -517,24 +545,6 @@ function live(id, jpeg, player) {
     if (ws?.readyState === WebSocket.OPEN) ws.send('sync')
     clearTimeout(streamTimer)
     streamTimer = setTimeout(() => fail('等待关键帧超时'), 10000)
-  }
-  function rtcError(message) {
-    if (id !== generation) return
-    if (canvas.hidden) fail(message)
-    else reconnect('WebRTC 连接中断，正在重新连接…')
-  }
-  function unreachable() {
-    if (id !== generation) return
-    if (!canvas.hidden) return reconnect('WebRTC 连接中断，正在重新连接…')
-    if (transport.value === 'udp') return fail('UDP 未接通，请在网络路径中选择「TCP · 适合 VPN」')
-    if (typeof VideoDecoder !== 'function' && !mediaSource()) return fail('WebRTC 网络未接通')
-    // Keep HEVC/AVC, resolution, rate and the existing login. Never enable
-    // JPEG, change codecs, or replay an input on the replacement socket.
-    mode.value = hevc ? 'h265' : 'direct'
-    fallback = 'WebRTC 未接通，已切换到 ' + name + ' 直传 · TCP 8843'
-    describeMode()
-    toast(fallback)
-    void start()
   }
   function fail(message) {
     if (generation === id) unavailable(message + '。请重试或在设置里更改传输模式。')
@@ -646,7 +656,7 @@ function live(id, jpeg, player) {
     if (flags & 0x40) return configure(bytes)
     const key = !!(flags & 0x20)
     if (!config || (!key && needKey)) return
-    const timestamp = Number(header.getBigUint64(0) & ((1n << 61n) - 1n))
+    const timestamp = videoTimestamp(header)
     needKey = false
     if (player) {
       if (decoder.push(bytes, key, timestamp) === false) resync()
@@ -661,71 +671,32 @@ function live(id, jpeg, player) {
       needKey = false
     }
     newestTimestamp = timestamp
-    let payload = bytes
-    if (key) {
-      payload = new Uint8Array(config.length + bytes.length)
-      payload.set(config)
-      payload.set(bytes, config.length)
-    }
-    decoder.decode(
-      new EncodedVideoChunk({
-        type: key ? 'key' : 'delta',
-        timestamp,
-        data: payload,
-        transfer: [payload.buffer],
-      }),
-    )
+    decoder.decode(new EncodedVideoChunk(videoChunk(config, bytes, key, timestamp)))
   }
   try {
     const params = new URLSearchParams({ size: quality.value, fps: fpsLimit.value })
     if (jpeg) params.set('jpeg', '1')
-    if (rtc) params.set('rtc', '1')
-    if (rtc && transport.value !== 'auto') params.set('transport', transport.value)
     if (adaptiveSize.checked && !adaptiveSize.disabled) params.set('adaptive', '1')
     if (hevc) params.set('codec', format)
     if (!jpeg && bitrate.value !== '0') params.set('mbps', bitrate.value)
     const socket = new WebSocket('wss://' + location.host + '/api/stream?' + params)
     ws = socket
-    if (rtc) {
-      link.route('WebRTC')
-      decoder = receiveRtc(native, socket, {
-        hevc,
-        automatic: bitrate.value === '0',
-        received: rate.received,
-        stats: link.receiver,
-        present: (w, h, frames) => {
-          if (id === generation) present(w, h, 'live', true, frames)
-        },
-        fail: rtcError,
-        unreachable,
-      })
-    } else {
-      socket.onopen = () => {
-        if (id === generation) link.route(jpeg ? 'JPEG' : '直传', 'tcp')
-      }
+    socket.onopen = () => {
+      if (id === generation) link.route(jpeg ? 'JPEG' : '直传')
     }
     socket.binaryType = 'arraybuffer'
     heartbeat = setInterval(() => {
       if (socket.readyState === 1) socket.send('keepalive')
     }, 18000)
-    streamTimer = setTimeout(() => (rtc ? unreachable() : fail('等待投屏超时')), rtc ? 13000 : 10000)
+    streamTimer = setTimeout(() => fail('等待投屏超时'), 10000)
     socket.onclose = () => {
       if (id !== generation) return
-      if (rtc) return rtcError('WebRTC 已断开，请检查网络连接')
       if (canvas.hidden) fail(hevc ? '手机未能启动 H.265 投屏' : '投屏连接失败')
       else reconnect('正在重新连接投屏…')
     }
     socket.onmessage = ({ data }) => {
       if (id !== generation) return
-      if (rtc && data === 'rtc-timeout') return unreachable()
-      if (data === 'unavailable')
-        return fail(
-          rtc
-            ? 'WebRTC 连接失败，请检查浏览器 ' + name + ' 支持和网络路径'
-            : '手机未能启动 ' + name + ' 编码',
-        )
-      if (rtc && typeof data === 'string' && data.startsWith('v=0')) return decoder.answer(data)
-      if (rtc && typeof data !== 'string') return fail('WebRTC 信令异常')
+      if (data === 'unavailable') return fail('手机未能启动 ' + name + ' 编码')
       if (typeof data === 'string') {
         try {
           report(data)
@@ -783,20 +754,16 @@ resolution.onchange = () => {
   quality.value = resolution.value
   applyStreamSettings()
 }
-for (const select of [quality, transport, bitrate, fpsLimit, adaptiveSize])
+for (const select of [mode, quality, bitrate, fpsLimit, adaptiveSize])
   select.onchange = applyStreamSettings
-mode.onchange = () => {
-  fallback = ''
-  applyStreamSettings()
-}
 $('use-avc').onclick = () => {
-  fallback = ''
   mode.value = 'direct'
   applyStreamSettings()
 }
 for (const b of document.querySelectorAll('[data-key],[data-op]')) {
   b.onclick = () => {
     tools.close()
+    if (b.dataset.key === 'wake') releaseDisplay()
     void action(b.dataset.key ? { op: 'key', key: b.dataset.key } : { op: b.dataset.op })
   }
 }
@@ -827,6 +794,14 @@ function openComposer(value = '') {
   $('text').focus()
 }
 $('type').onclick = () => openComposer()
+for (const button of document.querySelectorAll('[data-shortcut]')) {
+  const name = button.dataset.shortcut
+  const target =
+    name === 'type' || name === 'retry'
+      ? $(name)
+      : tools.querySelector(`[data-key="${name}"],[data-op="${name}"]`)
+  button.onclick = () => target.click()
+}
 $('text').onkeydown = (e) => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
     e.preventDefault()
@@ -897,6 +872,7 @@ document.addEventListener('visibilitychange', () => {
   } else if (login.hidden) void start()
 })
 window.addEventListener('pagehide', () => {
+  disconnectPhone()
   sound.stop()
   reset('已暂停')
 })

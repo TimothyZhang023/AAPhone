@@ -9,18 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
-#[derive(Debug, Serialize)]
-pub struct Info {
-    pub serial: String,
-    pub model: String,
-    pub android: String,
-    pub sdk: String,
-    pub width: u32,
-    pub height: u32,
-    pub battery: Option<u8>,
-    pub charging: bool,
-    pub foreground: Option<String>,
-}
+mod info;
+pub use info::{Info, Overview};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Node {
@@ -129,62 +119,6 @@ pub enum Action {
     Companion,
     BackgroundSettings,
     AccessSettings,
-}
-
-fn parse_info(serial: &str, reply: &str) -> Result<Info> {
-    let mut lines = reply.lines();
-    let model = lines.next().unwrap_or_default().trim().to_owned();
-    let android = lines.next().unwrap_or_default().trim().to_owned();
-    let sdk = lines.next().unwrap_or_default().trim().to_owned();
-    static CUR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bcur=(\d+)x(\d+)").unwrap());
-    static SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"size:\s*(\d+)x(\d+)").unwrap());
-    static PACKAGE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"([a-zA-Z0-9_.]+)/[.a-zA-Z0-9_$]+").unwrap());
-    // scrcpy and external monitors may be listed before the phone's own display.
-    // Older Android versions omit the display headers entirely.
-    let mut main_display = !reply.contains("Display: mDisplayId=");
-    let mut current_size = None;
-    let mut battery = None;
-    let mut charging = false;
-    let mut foreground = None;
-    for row in lines.map(str::trim) {
-        if let Some(display) = row.strip_prefix("Display: mDisplayId=") {
-            main_display = display.split_whitespace().next() == Some("0");
-        }
-        if main_display && current_size.is_none() {
-            current_size = CUR.captures(row);
-        }
-        if let Some(value) = row.strip_prefix("level:") {
-            battery = value.trim().parse::<u8>().ok();
-        }
-        if let Some(value) = row.strip_prefix("status:") {
-            charging = matches!(value.trim(), "2" | "5");
-        }
-        if main_display
-            && foreground.is_none()
-            && (row.contains("mCurrentFocus=") || row.contains("mFocusedApp="))
-            && let Some(group) = PACKAGE.captures(row)
-        {
-            foreground = Some(group[1].to_owned());
-        }
-    }
-    let dims = current_size
-        .or_else(|| SIZE.captures_iter(reply).last())
-        .context("无法读取手机屏幕尺寸")?;
-    let width = dims[1].parse()?;
-    let height = dims[2].parse()?;
-    ensure!(width > 0 && height > 0, "手机屏幕尺寸无效");
-    Ok(Info {
-        serial: serial.into(),
-        model,
-        android,
-        sdk,
-        width,
-        height,
-        battery,
-        charging,
-        foreground,
-    })
 }
 
 fn parse_nodes(output: &str) -> Result<Vec<Node>> {
@@ -324,7 +258,7 @@ fn primary_display(output: &str) -> DisplayState {
 impl Adb {
     async fn display_state(&self, serial: &str) -> Result<DisplayState> {
         const PROBE: &str = "dumpsys display | grep -E '^[[:space:]]*(mDisplayId=|mPowerRequest=policy=|mScreenState=)' || true";
-        if let Ok(output) = crate::transport::probe(serial, PROBE).await {
+        if let Ok(output) = crate::transport::probe(self.port, serial, PROBE).await {
             let state = primary_display(&output);
             if !matches!(state, DisplayState::Unknown) {
                 return Ok(state);
@@ -336,6 +270,10 @@ impl Adb {
     // Passive only. A mouse entering the preview must never wake a sleeping device.
     pub(crate) async fn screen_bright(&self, serial: &str) -> bool {
         matches!(self.display_state(serial).await, Ok(DisplayState::Bright))
+    }
+
+    pub(crate) async fn screen_asleep(&self, serial: &str) -> Result<bool> {
+        Ok(self.display_state(serial).await? == DisplayState::Off)
     }
 
     /// Some phones consume the first touch after the idle timeout. Only brighten
@@ -361,18 +299,6 @@ impl Adb {
         }
     }
 
-    pub async fn info(&self, serial: &str) -> Result<Info> {
-        const PROBE: &str = concat!(
-            "name=$(getprop ro.product.marketname); ",
-            "if [ -z \"$name\" ] || [ \"$name\" = unknown ]; then getprop ro.product.model; ",
-            "else echo \"$name\"; fi; getprop ro.build.version.release; ",
-            "getprop ro.build.version.sdk; wm size; ",
-            "dumpsys window displays | grep -E 'Display: mDisplayId=|cur=|mCurrentFocus=|mFocusedApp='; ",
-            "dumpsys battery | grep -E 'level:|status:'"
-        );
-        let reply = self.shell(serial, &[PROBE]).await?;
-        parse_info(serial, &reply)
-    }
     pub async fn screenshot(&self, serial: &str) -> Result<Vec<u8>> {
         let png = self.exec_out(serial, &["screencap", "-p"]).await?;
         png_size(&png)?;
@@ -439,18 +365,9 @@ impl Adb {
 
     pub async fn act(&self, serial: &str, action: Action) -> Result<Value> {
         use Action::*;
-        let check = |info: &Info, x: u32, y: u32| -> Result<()> {
-            ensure!(
-                x < info.width && y < info.height,
-                "坐标不在 {}×{} 屏幕内，请重新读取界面",
-                info.width,
-                info.height
-            );
-            Ok(())
-        };
         let result = match action {
             Tap { x, y } => {
-                check(&self.info(serial).await?, x, y)?;
+                self.bounds(serial).await?.check(x, y)?;
                 self.prepare_touch(serial).await?;
                 self.shell(serial, &["input", "tap", &x.to_string(), &y.to_string()])
                     .await?
@@ -466,9 +383,9 @@ impl Adb {
                     (50..=5000).contains(&duration_ms),
                     "滑动或长按时长应在 50–5000 ms 之间"
                 );
-                let info = self.info(serial).await?;
-                check(&info, x1, y1)?;
-                check(&info, x2, y2)?;
+                let bounds = self.bounds(serial).await?;
+                bounds.check(x1, y1)?;
+                bounds.check(x2, y2)?;
                 self.prepare_touch(serial).await?;
                 self.shell(
                     serial,
@@ -655,36 +572,6 @@ mod tests {
         assert_eq!(primary_display(""), DisplayState::Unknown);
     }
 
-    #[test]
-    fn use_rotated_and_overridden_dimensions() {
-        let data = "Phone\n15\n35\nPhysical size: 720x1600\nOverride size: 540x1200\ncur=1200x540 app=...\n  mCurrentFocus=Window{x u0 com.test/.Main}\nlevel: 74\nstatus: 2";
-        let info = parse_info("D", data).unwrap();
-        assert_eq!((info.width, info.height), (1200, 540));
-        assert_eq!(info.foreground.as_deref(), Some("com.test"));
-        assert_eq!(info.battery, Some(74));
-        assert!(info.charging);
-        assert_eq!(
-            parse_info("D", data.split("cur=").next().unwrap())
-                .unwrap()
-                .width,
-            540
-        );
-    }
-    #[test]
-    fn ignore_virtual_displays_during_mirroring() {
-        let data = concat!(
-            "Phone\n15\n35\nPhysical size: 720x1600\n",
-            "  Display: mDisplayId=6\n init=486x1080 cur=486x1080\n",
-            " mCurrentFocus=Window{x u0 com.virtual/.Player}\n",
-            "  Display: mDisplayId=0 (organized)\n init=720x1600 cur=1600x720\n",
-            " mCurrentFocus=null\n mFocusedApp=ActivityRecord{x u0 com.real/.Main}\n",
-            "  Display: mDisplayId=10\n cur=320x500\nlevel: 75\n"
-        );
-        let info = parse_info("D", data).unwrap();
-        assert_eq!((info.width, info.height), (1600, 720));
-        assert_eq!(info.foreground.as_deref(), Some("com.real"));
-        assert_eq!(info.battery, Some(75));
-    }
     #[test]
     fn masks_password_and_parses_bounds() {
         let nodes=parse_nodes(r#"<hierarchy><node text="秘密" password="true" enabled="true" bounds="[0,3][45,65]"/><node text="开启 &amp; 发送" bounds="[0,0][44,50]" clickable="true" /></hierarchy>UI dump"#).unwrap();

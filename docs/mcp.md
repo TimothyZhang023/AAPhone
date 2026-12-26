@@ -1,6 +1,6 @@
 # 本地 MCP 接口
 
-`aaphone-mcp.exe` 使用标准输入输出。由 Codex 插件启动时无需手工配置端口或令牌。MCP 工具在 `structuredContent` 返回数据。截图还包含一个 `image/png` 图片块。命令下发成功只能确认操作已提交，需读取新界面确认结果。
+Windows 的 `aaphone-mcp.exe` 与 Linux、macOS 的 `aaphone-mcp` 均使用标准输入输出。由 Codex 插件启动时无需手工配置端口或令牌。MCP 工具在 `structuredContent` 返回数据。截图还包含一个 `image/png` 图片块。命令下发成功只能确认操作已提交，需读取新界面确认结果。
 
 ## 设备和操作
 
@@ -67,6 +67,8 @@ AAPhone 通过本机 stdio 提供资源更新通知。局域网遥控网页不�
 两种方式均通过 `notifications/resources/updated` 提醒客户端重新读取，事件本身不含手机通知正文。等待前先记下 `next_cursor`，订阅确认后立即按游标补查一次。每次更新和重连后继续按游标读取，处理完一页再保存新游标。事件可合并，筛选和去重以查询结果为准。若客户端只开放工具调用，使用 `notifications_wait`。这些机制都需要在线的客户端，已结束的 Codex 或 Dot 任务不会自动启动。
 
 ### PowerShell 示例
+
+可在便携包根目录运行 `node scripts/check-codex.mjs --discovery-only` 检查技能和工具注册。应用中的 ADB 端口会在下次启动本地工具进程时生效，重连和重启服务只在本机桌面界面提供。
 
 本地插件安装后可以通过附带的 Node.js 适配器调试。它每次启动一个短期 MCP 进程。桌面应用常驻时可持续同步。
 

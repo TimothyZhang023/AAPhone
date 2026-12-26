@@ -1,3 +1,4 @@
+import type { PhoneResources } from '../remote/resources.mjs'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 export type Device = {
   serial: string
@@ -6,6 +7,8 @@ export type Device = {
   transport: 'usb' | 'wireless'
 }
 export type Status = {
+  supportsDrop?: boolean
+  resources?: PhoneResources | null
   minimized?: boolean
   reconfigurePreview?: number | null
   devices: Device[]
@@ -24,15 +27,11 @@ export type Status = {
   }
 }
 export type Info = {
-  model: string
-  serial: string
   width: number
   height: number
   android: string
-  sdk: string
   battery: number | null
   charging: boolean
-  foreground: string | null
 }
 export type Item = {
   id: number

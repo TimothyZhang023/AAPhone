@@ -120,7 +120,7 @@ impl Host {
     }
 
     async fn receive(&self, serial: &str) -> Result<()> {
-        let socket = crate::transport::open(serial, SOCKET).await?;
+        let socket = crate::transport::open(self.adb.port, serial, SOCKET).await?;
         let (mut stream, mut status) = handshake(socket).await?;
         self.db.mark(Some(serial), "live", None, status)?;
         let mut heartbeat = Instant::now();

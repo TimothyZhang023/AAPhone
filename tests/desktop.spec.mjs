@@ -4,11 +4,34 @@ import { test, expect } from '@playwright/test'
 async function open(page, serials = ['A']) {
   await page.addInitScript((names) => {
     window.isTauri = true
-    const device = (serial) => ({ serial, model: 'Phone ' + serial, transport: 'usb', state: 'device' })
+    const device = (serial) => ({
+      serial,
+      model: 'Phone ' + serial,
+      transport: serial.includes(':') ? 'wireless' : 'usb',
+      state: 'device',
+    })
     const state = (window.deviceTest = {
       names,
       selected: null,
       actions: [],
+      panels: [],
+      transfers: [],
+      maintenance: [],
+      preferences: null,
+      openedLogs: false,
+      defaults: {
+        lanPort: 8843,
+        adbPort: null,
+        logLevel: 'info',
+        logSizeMb: 5,
+        closeToTray: true,
+        startInTray: false,
+      },
+      resources: {
+        cpu_percent: 24,
+        cores: 8,
+        memory: { used_kib: 5242880, total_kib: 8388608 },
+      },
       streams: 0,
       snapshots: 0,
       rotations: [],
@@ -53,8 +76,14 @@ async function open(page, serials = ['A']) {
     const png = new Promise((resolve) =>
       canvas.toBlob(async (blob) => resolve(await blob.arrayBuffer())),
     )
+    const callbacks = new Map()
+    let callback = 0
     window.__TAURI_INTERNALS__ = {
-      transformCallback: () => 1,
+      metadata: { currentWindow: { label: 'main' } },
+      transformCallback: (fn) => {
+        callbacks.set(++callback, fn)
+        return callback
+      },
       unregisterCallback: () => {},
       async invoke(cmd, params = {}) {
         const selected = state.selected
@@ -64,10 +93,30 @@ async function open(page, serials = ['A']) {
             ? state.names[0]
             : null
         switch (cmd) {
+          case 'plugin:window|set_theme':
+            state.theme = params.value
+            return
+          case 'plugin:event|listen':
+            if (params.event === 'desktop-action') {
+              state.tray = (payload) => callbacks.get(params.handler)({ payload })
+              return params.handler
+            }
+            if (params.event !== 'phone-drop') throw new Error('Unexpected event')
+            state.drag = (payload) => callbacks.get(params.handler)({ payload })
+            return params.handler
+          case 'transfer_drop':
+            state.transfers.push({ serial: params.serial, id: params.id })
+            return new Promise((resolve) => {
+              state.finishTransfer = resolve
+              state.progress = (message) => params.progress.onmessage(message)
+            })
           case 'status':
+            state.wantsResources = params.resources
             return {
+              resources: active && params.resources ? state.resources : null,
               active,
               minimized: !!state.minimized,
+              supportsDrop: !state.unix,
               selected,
               devices: state.names.map(device),
               error: null,
@@ -88,7 +137,7 @@ async function open(page, serials = ['A']) {
               enabled: true,
               generated: true,
               sessions: 1,
-              url: 'https://' + params.ip + ':8843',
+              url: 'https://' + params.ip + ':' + (state.preferences?.lanPort ?? 8843),
               qr: Array(25 * 25).fill(false),
             })
             return state.lan
@@ -129,11 +178,18 @@ async function open(page, serials = ['A']) {
             state.fps = params.options.fps
             state.streams++
             state.size = params.options.size
+            if (window.testVideo) {
+              window.testVideo.channel = params.frames
+              return { bitrate: 13500000, fps: params.options.fps }
+            }
             if (window.disconnectPreview) {
               params.frames.onmessage(new ArrayBuffer(0))
               return
             }
             throw new Error('Test unsupported WebCodecs')
+          case 'mirror_resync':
+            window.testVideo.resync.push(params)
+            return
           case 'mirror_stop':
             return
           case 'screen':
@@ -141,6 +197,9 @@ async function open(page, serials = ['A']) {
             return png
           case 'device_action':
             state.actions.push(params)
+            return
+          case 'blank_display':
+            state.panels.push(params.serial)
             return
           case 'recent': {
             if (state.error) throw new Error('test failure')
@@ -169,7 +228,33 @@ async function open(page, serials = ['A']) {
             state.inbox = []
             return 1
           case 'diagnostics':
-            return { plugin_files: true, license: 'Test', database: 'test' }
+            return {
+              windows: !state.unix,
+              plugin_files: !state.noPlugin,
+              plugin_dir: 'test/marketplace/plugins/aaphone',
+              license: 'Test',
+              database: 'test',
+            }
+          case 'app_settings':
+            return {
+              preferences: state.preferences ?? state.defaults,
+              defaults: state.defaults,
+              activeAdbPort: 5037,
+              tray: !state.noTray,
+              logDir: 'test/logs',
+              logProblem: false,
+            }
+          case 'save_app_settings':
+            if (params.preferences.lanPort === 19999)
+              throw new Error('无法监听局域网端口 19999，请检查端口占用')
+            state.preferences = params.preferences
+            return
+          case 'open_log_folder':
+            state.openedLogs = true
+            return
+          case 'adb_maintenance':
+            state.maintenance.push(params.action)
+            return
           case 'wireless_devices':
             return ['192.168.50.2:35511']
           case 'connect':
@@ -188,6 +273,325 @@ async function open(page, serials = ['A']) {
   await expect(page.locator('#connection-label')).not.toHaveText('检查设备中')
 }
 const actions = (page) => page.evaluate(() => window.deviceTest.actions)
+
+test('settings stage theme, phone display, ports, tray and log options until Save', async ({ page }) => {
+  await open(page)
+  const dialog = page.locator('#dialog')
+  const click = (name) => dialog.getByRole('button', { name, exact: true }).click()
+  await page.getByRole('button', { name: '应用设置' }).click()
+  await dialog.getByLabel('应用外观').selectOption('dark')
+  await dialog.getByLabel('连接时手机屏幕').selectOption('off')
+  await dialog.getByLabel('启动时直接进入托盘').check()
+  await click('本地日志')
+  await expect(dialog.getByLabel('日志级别')).toHaveValue('info')
+  await dialog.getByLabel('日志级别').selectOption('debug')
+  await dialog.getByLabel('单份日志上限').fill('8')
+  await click('打开日志目录')
+  expect(await page.evaluate(() => window.deviceTest.openedLogs)).toBe(true)
+  await click('连接与端口')
+  const port = dialog.getByLabel('局域网 HTTPS 端口')
+  await expect(port).toHaveValue('8843')
+  await port.fill('5037')
+  await click('保存设置')
+  await expect(page.locator('#dialog-error')).toContainText('不能相同')
+  await port.fill('70000')
+  await click('保存设置')
+  await expect(page.locator('#dialog-error')).toContainText('65535')
+  await port.fill('19999')
+  await click('保存设置')
+  await expect(page.locator('#dialog-error')).toContainText('端口占用')
+  await expect(page.locator('#theme')).toHaveValue('light')
+  expect(await page.evaluate(() => window.deviceTest.preferences)).toBeNull()
+  await port.fill('9443')
+  await dialog.getByLabel('本机 ADB 服务端口').fill('15037')
+  await click('保存设置')
+  await expect(dialog).not.toBeVisible()
+  expect(await page.evaluate(() => window.deviceTest.preferences)).toEqual({
+    lanPort: 9443,
+    adbPort: 15037,
+    closeToTray: true,
+    startInTray: true,
+    logLevel: 'debug',
+    logSizeMb: 8,
+  })
+  await expect(page.locator('#theme')).toHaveValue('dark')
+  await page.click('#devices')
+  await expect(page.locator('#connect-screen')).toHaveValue('off')
+  await page.click('#close-dialog')
+  await page.click('#lan')
+  await click('开启局域网访问')
+  await expect(page.locator('.lan-url')).toContainText(':9443')
+  await click('端口设置')
+  await expect(port).toHaveValue('9443')
+  await click('恢复默认')
+  await expect(port).toHaveValue('8843')
+  await click('保存设置')
+  await expect(page.locator('#theme')).toHaveValue('light')
+})
+
+test('tray restores the settings and scoped reconnect never silently restarts the server', async ({
+  page,
+}) => {
+  await open(page)
+  const dialog = page.locator('#dialog')
+  await page.evaluate(() => window.deviceTest.tray('reconnect'))
+  await expect
+    .poll(() => page.evaluate(() => window.deviceTest.maintenance))
+    .toEqual([{ kind: 'reconnect', serial: 'A' }])
+  await page.evaluate(() => window.deviceTest.tray('settings'))
+  await dialog.getByRole('button', { name: '连接与端口' }).click()
+  await dialog.getByRole('button', { name: '重启 ADB 服务' }).click()
+  await expect(dialog).toContainText('其他开发工具')
+  expect(await page.evaluate(() => window.deviceTest.maintenance.length)).toBe(1)
+  await dialog.getByRole('button', { name: '确认重启服务' }).click()
+  await expect
+    .poll(() => page.evaluate(() => window.deviceTest.maintenance.at(-1)))
+    .toEqual({ kind: 'restart_server' })
+  await page.click('#close-dialog')
+  await page.click('#dots')
+  await expect(dialog).toContainText('test/marketplace/plugins/aaphone')
+  await expect(dialog).toContainText('aaphone-local')
+  await dialog.locator('summary').click()
+  await expect(dialog).toContainText('pwsh -File ./scripts/install-plugin.ps1')
+})
+
+test('desktop offers recovery without a device and handles missing tray support', async ({ page }) => {
+  await open(page, [])
+  await page.evaluate(() => {
+    window.deviceTest.noTray = true
+    window.deviceTest.noPlugin = true
+    window.deviceTest.unix = true
+  })
+  await page.click('#about')
+  await expect(page.getByLabel('启动时直接进入托盘')).toBeDisabled()
+  await page.getByRole('button', { name: '连接与端口' }).click()
+  await expect(page.getByRole('button', { name: '重连当前手机' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '重启 ADB 服务' })).toBeEnabled()
+  await page.click('#close-dialog')
+  await page.click('#refresh')
+  await page.click('#devices')
+  await expect(page.locator('#dialog')).not.toContainText('APK 自动安装')
+  await page.click('#close-dialog')
+  await page.click('#dots')
+  await expect(page.getByText('node ./scripts/install-plugin.mjs')).toBeVisible()
+})
+
+test('desktop plays the same H.264 stream via MSE when WebCodecs decoding is unavailable', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.VideoDecoder = undefined
+    window.testVideo = { resync: [] }
+  })
+  await open(page)
+  const available = await page.evaluate(
+    async () =>
+      !!window.VideoEncoder &&
+      !!window.MediaSource &&
+      (
+        await VideoEncoder.isConfigSupported({
+          codec: 'avc1.42001f',
+          width: 128,
+          height: 256,
+          bitrate: 160000,
+          framerate: 30,
+          avc: { format: 'annexb' },
+        })
+      ).supported,
+  )
+  test.skip(!available, 'The test runner has no H.264 encoder or MSE')
+  await page.waitForFunction(() => window.testVideo.channel)
+  await page.evaluate(async () => {
+    const width = 128,
+      height = 256
+    const send = (flags, data = new Uint8Array(), timestamp = 0) => {
+      const raw = new Uint8Array(12 + data.length)
+      const view = new DataView(raw.buffer)
+      view.setBigUint64(0, BigInt(timestamp))
+      raw[0] = flags
+      if (flags === 0x80) {
+        view.setUint32(4, width)
+        view.setUint32(8, height)
+      }
+      raw.set(data, 12)
+      window.testVideo.channel.onmessage(raw.buffer)
+    }
+    const canvas = new OffscreenCanvas(width, height)
+    const context = canvas.getContext('2d')
+    let failed
+    const encoder = new VideoEncoder({
+      output(chunk) {
+        const data = new Uint8Array(chunk.byteLength)
+        chunk.copyTo(data)
+        if (chunk.timestamp === 0) send(0x40, data)
+        send(chunk.type === 'key' ? 0x20 : 0, data, chunk.timestamp)
+      },
+      error(e) {
+        failed = e
+      },
+    })
+    encoder.configure({
+      codec: 'avc1.42001f',
+      width,
+      height,
+      framerate: 30,
+      bitrate: 160000,
+      latencyMode: 'realtime',
+      avc: { format: 'annexb' },
+    })
+    send(0x80)
+    for (let i = 0; i < 12; i++) {
+      context.fillStyle = 'rgb(30,160,' + i * 12 + ')'
+      context.fillRect(0, 0, width, height)
+      const frame = new VideoFrame(canvas, { timestamp: i * 33333 })
+      encoder.encode(frame, { keyFrame: i % 4 === 0 })
+      frame.close()
+      await new Promise((resolve) => setTimeout(resolve, 26))
+    }
+    await encoder.flush()
+    encoder.close()
+    if (failed) throw failed
+  })
+  await expect(page.locator('#stream-label')).toHaveText('USB 直传')
+  await expect(page.locator('#stream-label')).toHaveAttribute('title', /MSE/)
+  await expect(page.locator('#media-display')).toBeVisible()
+  expect(await page.evaluate(() => window.deviceTest.snapshots)).toBe(0)
+  await page.click('#pause')
+  await expect(page.locator('#media-display')).toBeHidden()
+  await expect(page.locator('#media-display')).not.toHaveAttribute('src', /.+/)
+})
+
+test('desktop remembers appearance, follows system changes and expands the focused preview', async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await open(page)
+  const root = page.locator('html')
+  await expect(root).toHaveAttribute('data-theme', 'light')
+  await page.selectOption('#theme', 'dark')
+  await expect(root).toHaveCSS('color-scheme', 'dark')
+  await page.reload()
+  await expect(page.locator('#theme')).toHaveValue('dark')
+  await expect.poll(() => page.evaluate(() => window.deviceTest.theme)).toBe('dark')
+  await chooseScreenshots(page)
+  const streams = await page.evaluate(() => window.deviceTest.streams)
+  await page.selectOption('#theme', 'auto')
+  await expect.poll(() => page.evaluate(() => window.deviceTest.theme)).toBe(null)
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect(root).toHaveAttribute('data-theme', 'light')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(root).toHaveAttribute('data-theme', 'dark')
+  expect(await page.evaluate(() => window.deviceTest.streams)).toBe(streams)
+  await page.setViewportSize({ width: 1260, height: 1420 })
+  const height = () => page.locator('#display').evaluate((c) => c.clientHeight)
+  await expect.poll(height).toBeGreaterThan(1230)
+  const normal = await height()
+  await page.click('#focus')
+  await expect.poll(height).toBeGreaterThan(normal + 50)
+  await expect(page.locator('.nav-keys')).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#theme')).toBeVisible()
+})
+
+test('resource meters follow availability, selection, focus and minimization', async ({ page }) => {
+  await page.setViewportSize({ width: 880, height: 600 })
+  await open(page)
+  const panel = page.locator('#resources')
+  const cpu = panel.getByRole('progressbar', { name: 'CPU占用率' })
+  const memory = panel.getByRole('progressbar', { name: '内存占用率' })
+  await expect(panel).toBeInViewport({ ratio: 1 })
+  await expect(panel).toContainText('8 核')
+  await expect(cpu).toHaveJSProperty('value', 24)
+  await expect(panel).toContainText('5.0 / 8.0 GiB')
+  await expect(memory).toHaveJSProperty('value', 63)
+  await page.evaluate(() => {
+    window.deviceTest.resources = { cpu_percent: 0, memory: null }
+  })
+  await page.click('#refresh')
+  await expect(memory).toHaveCount(0)
+  await expect(cpu).toHaveJSProperty('value', 0)
+  await page.click('#focus')
+  await expect.poll(() => page.evaluate(() => window.deviceTest.wantsResources)).toBe(false)
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => {
+    window.deviceTest.minimized = true
+  })
+  await page.click('#refresh')
+  await expect(panel).toBeHidden()
+  await page.evaluate(() => {
+    window.deviceTest.minimized = false
+    window.deviceTest.resources = { cpu_percent: null, memory: { used_kib: 30, total_kib: 10 } }
+  })
+  await page.click('#refresh')
+  await expect(panel).toBeHidden()
+  await page.evaluate(() => {
+    window.deviceTest.resources = { cpu_percent: 31 }
+  })
+  await page.click('#refresh')
+  await expect(cpu).toHaveJSProperty('value', 31)
+  await page.evaluate(() => {
+    window.deviceTest.names = []
+  })
+  await page.click('#refresh')
+  await expect(panel).toBeHidden()
+})
+
+test('native file drops show APK and download progress and report partial results', async ({ page }) => {
+  await page.setViewportSize({ width: 880, height: 600 })
+  await open(page)
+  const drag = (payload) => page.evaluate((data) => window.deviceTest.drag(data), payload)
+  const enter = { type: 'enter', count: 3, apks: 1 }
+  await drag(enter)
+  await expect(page.locator('#drop-zone')).toContainText('2 个文件保存到「下载」 · 自动安装 1 个 APK')
+  await expect(page.locator('#drop-zone')).toContainText('Phone A')
+  await drag({ type: 'leave' })
+  await expect(page.locator('#drop-zone')).toBeHidden()
+  await drag(enter)
+  await drag({ type: 'drop', id: 'batch', count: 3 })
+  await page.evaluate(() => window.deviceTest.progress({ index: 2, name: '测试.APK', apk: true }))
+  await expect(page.locator('#transfer')).toContainText('正在安装 APK · 2 / 3')
+  await expect(page.locator('#transfer')).toContainText('请在手机上确认安装')
+  await drag(enter)
+  await drag({ type: 'drop', id: 'busy', count: 3 })
+  expect(await page.evaluate(() => window.deviceTest.transfers)).toEqual([{ serial: 'A', id: 'batch' }])
+  await page.evaluate(() =>
+    window.deviceTest.finishTransfer({
+      saved: ['资料 (1).txt'],
+      installed: ['测试.APK'],
+      errors: ['目录 · 仅支持普通文件'],
+    }),
+  )
+  const panel = page.locator('#transfer')
+  await expect(panel).toContainText('1 个文件已保存到「下载」 · 已安装 1 个 APK')
+  await expect(panel).toContainText('资料 (1).txt')
+  await expect(panel).toContainText('仅支持普通文件')
+  await page.click('#dismiss-transfer')
+  await expect(panel).toBeHidden()
+})
+
+test('dropping files never follows a device switch or submits from a modal', async ({ page }) => {
+  await open(page, [])
+  const drag = (type) =>
+    page.evaluate((type) => window.deviceTest.drag({ type, count: 1, apks: 1, id: 'skip' }), type)
+  await drag('enter')
+  await drag('drop')
+  await expect(page.locator('#toast')).toContainText('请先连接')
+  await page.evaluate(() => window.deviceTest.names.push('A'))
+  await page.click('#refresh')
+  await drag('enter')
+  await page.evaluate(() => {
+    window.deviceTest.names = ['B']
+  })
+  await page.click('#refresh')
+  await expect(page.locator('#serial')).toHaveText('B')
+  await drag('drop')
+  await expect(page.locator('#toast')).toContainText('目标手机已切换')
+  await page.click('#devices')
+  await drag('enter')
+  await drag('drop')
+  await expect(page.locator('#dialog-error')).toContainText('请关闭对话框')
+  expect(await page.evaluate(() => window.deviceTest.transfers)).toEqual([])
+})
 
 test('LAN sharing is opt-in and bound to the chosen device, with hidden credentials and revocation', async ({
   page,
@@ -320,6 +724,7 @@ test('desktop keeps direct mode until the user explicitly selects screenshots', 
   await page.click('#display-settings')
   await expect(page.locator('#stream-mode')).toHaveValue('direct')
   await expect(page.locator('#rotation')).toHaveValue('portrait')
+  await expect(page.locator('#apply-rotation')).toHaveText('应用')
   await page.selectOption('#rotation', 'lock')
   await page.check('#force-rotation')
   await page.click('#apply-rotation')
@@ -329,6 +734,7 @@ test('desktop keeps direct mode until the user explicitly selects screenshots', 
       { serial: 'A', change: {} },
       { serial: 'A', change: { mode: 'lock', force: true } },
     ])
+  await expect(page.locator('#apply-rotation')).toHaveText('应用')
   await page.selectOption('#fps-limit', '15')
   await expect(page.locator('#stream-label')).toHaveText('直传失败')
   expect(await page.evaluate(() => window.deviceTest.fps)).toBe(15)
@@ -353,7 +759,7 @@ test('desktop changes codec, rate and resolution separately without enabling scr
     await page.selectOption(selector, value)
     await expect(page.locator('#stream-label')).toHaveText('直传失败')
   }
-  await expect.poll(encoding).toEqual({ size: 0, fps: 60, codec: 'h264', mbps: 0 })
+  await expect.poll(encoding).toEqual({ size: 1600, fps: 60, codec: 'h264', mbps: 0 })
   await choose('#stream-mode', 'h265')
   await expect(page.locator('#veil')).toContainText('切回 H.264')
   await choose('#bitrate', '8')
@@ -365,6 +771,102 @@ test('desktop changes codec, rate and resolution separately without enabling scr
   await expect(page.locator('#bitrate')).toHaveValue('8')
   await page.selectOption('#stream-mode', 'direct')
   await expect.poll(encoding).toEqual({ size: 1080, fps: 30, codec: 'h264', mbps: 8 })
+  expect(await page.evaluate(() => window.deviceTest.snapshots)).toBe(0)
+})
+
+test('desktop keeps the newest frame, recovers from backlog and retries hardware errors', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const video = (window.testVideo = {
+      configs: [],
+      resync: [],
+      draws: [],
+      frames: [],
+      send(flags, timestamp = 0, data = [0, 0, 1, 0x65]) {
+        const packet = new Uint8Array(12 + data.length)
+        const header = new DataView(packet.buffer)
+        header.setBigUint64(0, BigInt(timestamp))
+        packet[0] = flags
+        if (flags === 0x80) {
+          header.setUint32(4, 32)
+          header.setUint32(8, 64)
+        }
+        packet.set(data, 12)
+        video.channel.onmessage(packet.buffer)
+      },
+      start() {
+        video.send(0x80)
+        video.send(0x40, 0, [0, 0, 1, 0x67, 0x64, 0, 0x29, 0, 0, 1, 0x68, 0x8a])
+        video.send(0x20, 1)
+      },
+    })
+    const surface = new OffscreenCanvas(32, 64)
+    surface.getContext('2d').fillRect(0, 0, 32, 64)
+    window.VideoDecoder = class {
+      decodeQueueSize = 0
+      constructor(callbacks) {
+        this.callbacks = callbacks
+        video.decoder = this
+      }
+      configure(config) {
+        video.configs.push(config)
+      }
+      decode(chunk) {
+        const frame = new VideoFrame(surface, { timestamp: chunk.timestamp })
+        video.frames.push(frame)
+        this.callbacks.output(frame)
+      }
+      close() {
+        this.state = 'closed'
+      }
+    }
+    const draw = CanvasRenderingContext2D.prototype.drawImage
+    CanvasRenderingContext2D.prototype.drawImage = function (frame, ...args) {
+      if (frame instanceof VideoFrame) video.draws.push(frame.timestamp)
+      return draw.call(this, frame, ...args)
+    }
+  })
+  await open(page)
+  await page.waitForFunction(() => window.testVideo.channel)
+  await page.evaluate(() => {
+    const video = window.testVideo
+    video.start()
+    video.decoder.decodeQueueSize = 1
+    video.send(0x20, 2)
+    video.send(0, 3)
+  })
+  await expect(page.locator('#stream-label')).toHaveText('USB 直传')
+  expect(await page.evaluate(() => window.testVideo.draws)).toEqual([3])
+  expect(await page.evaluate(() => window.testVideo.configs)).toEqual([
+    expect.objectContaining({
+      codec: 'avc1.640029',
+      hardwareAcceleration: 'prefer-hardware',
+      optimizeForLatency: true,
+    }),
+  ])
+  expect(await page.evaluate(() => window.testVideo.frames.every((f) => !f.codedWidth))).toBe(true)
+  await page.evaluate(() => {
+    const video = window.testVideo
+    video.decoder.decodeQueueSize = 8
+    video.send(0, 4)
+    video.send(0, 5)
+    video.send(0x20, 6)
+  })
+  await expect.poll(() => page.evaluate(() => window.testVideo.draws)).toEqual([3, 6])
+  expect(await page.evaluate(() => window.testVideo.resync)).toEqual([
+    { serial: 'A', id: expect.any(Number) },
+  ])
+  await page.evaluate(() => window.testVideo.decoder.callbacks.error(new Error('hardware unavailable')))
+  await page.waitForFunction(() => window.deviceTest.streams === 2)
+  await page.evaluate(() => window.testVideo.start())
+  await expect(page.locator('#stream-label')).toHaveText('USB 直传')
+  expect(await page.evaluate(() => window.testVideo.configs.at(-1).hardwareAcceleration)).toBe(
+    'no-preference',
+  )
+  await page.click('#display-settings')
+  await expect(page.locator('#stream-details')).toContainText('系统自动选择解码器')
+  await expect(page.locator('#stream-details')).toContainText('帧/秒')
   expect(await page.evaluate(() => window.deviceTest.snapshots)).toBe(0)
 })
 
@@ -386,15 +888,52 @@ test('a lost stream retries automatically and pause cancels further retries', as
   await expect(page.locator('#stream-label')).toHaveText('已暂停')
 })
 
+test('connection screen choice follows actual device changes, never a preview restart', async ({
+  page,
+}) => {
+  await open(page, ['A', 'B'])
+  const panels = () => page.evaluate(() => window.deviceTest.panels)
+  await page.click('#devices')
+  await expect(page.locator('#connect-screen')).toHaveValue('keep')
+  await page.selectOption('#connect-screen', 'off')
+  await page.reload()
+  await page.click('#devices')
+  await expect(page.locator('#connect-screen')).toHaveValue('off')
+  expect(await panels()).toEqual([])
+  await page.locator('.choice').filter({ hasText: 'Phone B' }).click()
+  await expect.poll(panels).toEqual(['B'])
+  await page.click('#refresh')
+  await page.click('#retry-stream')
+  await page.click('#display-settings')
+  await page.selectOption('#connect-screen', 'wake')
+  await page.keyboard.press('Escape')
+  expect(await actions(page)).toEqual([])
+  expect(await panels()).toEqual(['B'])
+  await page.click('#devices')
+  await page.locator('.choice').filter({ hasText: 'Phone A' }).click()
+  const wake = { serial: 'A', action: { op: 'key', key: 'wake' } }
+  await expect.poll(() => actions(page)).toEqual([wake])
+  await page.evaluate(() => {
+    window.deviceTest.names = ['B']
+  })
+  await page.click('#refresh')
+  await expect(page.locator('#connection-label')).toHaveText('等待重连')
+  await page.evaluate(() => window.deviceTest.names.push('A'))
+  await page.click('#refresh')
+  await expect.poll(() => actions(page)).toEqual([wake, wake])
+})
+
 test('offline, wireless connection and returning to the selected device', async ({ page }) => {
   await page.setViewportSize({ width: 880, height: 600 })
   await open(page, [])
   await expect(page.locator('#offline')).toBeVisible()
   await expect(page.locator('#capture')).toBeDisabled()
   await page.locator('#offline-connect').click()
+  await page.selectOption('#connect-screen', 'off')
   await page.getByRole('button', { name: '192.168.50.2:35511' }).click()
   await page.getByRole('button', { name: '连接', exact: true }).click()
   await expect(page.locator('#serial')).toHaveText('192.168.50.2:35511')
+  await expect(page.locator('#quality')).toHaveValue('0')
   await expect(page.locator('#stream-label')).toHaveText('直传失败')
   await page.evaluate(() => {
     window.deviceTest.names = ['B']
@@ -407,6 +946,10 @@ test('offline, wireless connection and returning to the selected device', async 
   })
   await page.locator('#refresh').click()
   await expect(page.locator('#model')).toHaveText('Phone 192.168.50.2:35511')
+  expect(await page.evaluate(() => window.deviceTest.panels)).toEqual(
+    Array(2).fill('192.168.50.2:35511'),
+  )
+  expect(await actions(page)).toEqual([])
   await expect(page.locator('#display')).toBeInViewport()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(880)
 })
@@ -519,11 +1062,13 @@ test('notification match ignores old, redacted and unrelated events', async ({ p
   await expect(page.locator('#dialog .callout')).toContainText('匹配成功 · 日历 · 会议新消息')
 })
 
-test('desktop uses native size, attaches navigation and directs typing only into the selected preview', async ({
+test('desktop supports native size, attaches navigation and directs typing only into the selected preview', async ({
   page,
 }) => {
   await open(page)
   const display = page.locator('#display')
+  await expect(page.locator('#quality')).toHaveValue('1600')
+  await page.selectOption('#quality', '0')
   await chooseScreenshots(page)
   await expect(page.locator('#quality')).toHaveValue('0')
   expect(await page.evaluate(() => window.deviceTest.size)).toBe(0)

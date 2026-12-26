@@ -1,3 +1,11 @@
+export function bindTheme(
+  fallback: 'light' | 'dark',
+  changed?: (mode: 'light' | 'dark' | 'auto') => void,
+): void
+export function screenPreference(warn: (message: string) => void): {
+  readonly value: 'keep' | 'wake' | 'off'
+  bind(...menus: HTMLSelectElement[]): void
+}
 export const minAutoMbps: number
 export function targetMbps(size: number, fps: number, mbps?: number): number
 export function streamSummary(
@@ -24,7 +32,7 @@ export function frameRate(
   report?: (now: number) => void,
 ): {
   reset(): void
-  received(size?: number): void
+  received(size: number): void
   tick(frames?: number, video?: HTMLVideoElement): void
 }
 export type RotationMode =

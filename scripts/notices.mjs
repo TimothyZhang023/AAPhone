@@ -6,12 +6,19 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const rustOnly = process.argv.includes('--rust-only')
+const target =
+  process.env.CARGO_BUILD_TARGET ??
+  /^host: (.+)$/m
+    .exec(execFileSync('rustc', ['-vV'], { encoding: 'utf8', windowsHide: true }))?.[1]
+    .trim()
+if (!target) throw new Error('Rust build target is unknown')
 const cargo = JSON.parse(
-  execFileSync(
-    'cargo',
-    ['metadata', '--locked', '--format-version', '1', '--filter-platform', 'x86_64-pc-windows-msvc'],
-    { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, windowsHide: true },
-  ),
+  execFileSync('cargo', ['metadata', '--locked', '--format-version', '1', '--filter-platform', target], {
+    cwd: root,
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    windowsHide: true,
+  }),
 )
 const read = (path) => readFileSync(path, 'utf8').replaceAll('\r\n', '\n').trim()
 const packages = cargo.packages.filter((p) => p.source)
@@ -32,7 +39,7 @@ function write(path) {
   const lines = [
     'AAPhone third-party software notices',
     '',
-    'This inventory includes dependencies from the locked Windows build graph.',
+    'This inventory includes dependencies from the locked ' + target + ' build graph.',
     'scrcpy-server v5.0.1   https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1',
     read(join(root, 'crates/core/assets/scrcpy-LICENSE.txt')),
     '',

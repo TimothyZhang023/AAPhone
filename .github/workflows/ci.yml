@@ -17,6 +17,8 @@ jobs:
   windows:
     name: Windows x64 · Android, Tauri and MCP
     runs-on: windows-2025
+    outputs:
+      verified: ${{ steps.packages.outputs.artifact-id }}
     timeout-minutes: 60
     defaults:
       run:
@@ -73,9 +75,103 @@ jobs:
         run: ./scripts/check-artifacts.ps1 -StagingDirectory "$env:RUNNER_TEMP/aaphone-verified"
 
       - name: Upload verified Windows and Android builds
+        id: packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: AAPhone-windows-x64-${{ github.run_number }}-${{ github.run_attempt }}
           if-no-files-found: error
           retention-days: 14
           path: ${{ runner.temp }}/aaphone-verified
+
+  unix:
+    name: ${{ matrix.name }} · Tauri and MCP
+    needs: windows
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            package: linux-x64
+          - name: Linux ARM64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            package: linux-arm64
+          - name: macOS Intel
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            package: macos-x64
+          - name: macOS Apple Silicon
+            runner: macos-15
+            target: aarch64-apple-darwin
+            package: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUSTUP_TOOLCHAIN: 1.100.1-${{ matrix.target }}
+      AAPHONE_EXPECT_HOST: ${{ matrix.target }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake nasm file pkg-config \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
+            libssl-dev libdbus-1-dev patchelf
+
+      - name: Set up native Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --component rustfmt --no-self-update
+
+      - name: Cache Cargo downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Retrieve this run's verified Android build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.windows.outputs.verified }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/verified
+
+      - name: Verify and bundle the same signed APK on every platform
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
+          import { createHash } from 'node:crypto'
+          const folder = process.env.RUNNER_TEMP + '/verified/'
+          const apk = readFileSync(folder + 'AAPhone.apk')
+          const sha = createHash('sha256').update(apk).digest('hex')
+          if (!readFileSync(folder + 'SHA256SUMS', 'utf8').split(/\r?\n/).includes(sha + '  AAPhone.apk')) throw Error('APK checksum mismatch')
+          mkdirSync('src-tauri/resources', { recursive: true })
+          writeFileSync('src-tauri/resources/aaphone.apk', apk)
+          NODE
+
+      - name: Check, build and verify native packages
+        run: bash scripts/build-unix.sh --check
+
+      - name: Upload verified desktop and plugin packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AAPhone-${{ matrix.package }}-${{ github.run_number }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
+          path: out/${{ matrix.package }}

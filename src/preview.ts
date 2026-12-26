@@ -1,6 +1,6 @@
 import { Channel } from '@tauri-apps/api/core'
-import { ScrcpyVideoCodecId } from '@yume-chan/scrcpy'
-import { WebCodecsVideoDecoder } from '@yume-chan/scrcpy-decoder-webcodecs'
+import { DesktopDecoder } from './decoder'
+import { mediaSource } from '../remote/mse.mjs'
 import {
   bitrateMenu,
   minAutoMbps,
@@ -11,6 +11,7 @@ import {
 } from '../remote/display.mjs'
 import { bindPhoneInput } from '../remote/input.mjs'
 import { call, action, type Device } from './api'
+import { screenFields } from './screen'
 import {
   $,
   bind,
@@ -33,6 +34,7 @@ type Mode = 'hidden' | 'offline' | 'starting' | 'paused' | 'live' | 'still' | 'e
 const viewport = $('viewport')
 const frame = $('phone')
 const canvas = $<HTMLCanvasElement>('display')
+const media = $<HTMLVideoElement>('media-display')
 const context = canvas.getContext('2d', { alpha: false })!
 const quality = $<HTMLSelectElement>('quality')
 const pauseButton = $('pause')
@@ -45,14 +47,18 @@ export class Preview {
   private route = 'ADB'
   private id = 0
   private mode: Mode = 'offline'
-  private rate = frameRate($('fps'), $('bandwidth'))
+  private rate = frameRate($('fps'), $('bandwidth'), (now) => {
+    this.decoder?.report(now)
+    if (body.querySelector('#stream-details')) this.updateDetails()
+  })
+  private resolutions = new Map<string, string>()
   private maxFps = 60
   private minimized = false
   private codec: 'h264' | 'h265' = 'h264'
   private mbps = 0
   private effective?: { bitrate: number; fps: number }
   private still = false
-  private decoder?: WebCodecsVideoDecoder
+  private decoder?: DesktopDecoder
   private timer?: number
   private reconnectTimer?: number
   private input: ReturnType<typeof bindPhoneInput>
@@ -78,6 +84,7 @@ export class Preview {
     bind('pause', () => (this.mode === 'paused' ? this.start() : this.pause()))
     bind('retry-stream', () => this.start())
     quality.onchange = () => {
+      this.resolutions.set(this.route, quality.value)
       if (this.serial && this.mode !== 'paused') void this.start()
     }
     bind('display-settings', () => this.settings())
@@ -133,7 +140,7 @@ export class Preview {
     select.id = 'rotation'
     const { control: force, holder } = check('覆盖应用指定的方向')
     force.id = 'force-rotation'
-    const apply = el('button', 'btn primary', '应用方向')
+    const apply = el('button', 'btn primary', '应用')
     apply.id = 'apply-rotation'
     const status = note('正在读取手机方向…')
     status.id = 'rotation-status'
@@ -144,6 +151,9 @@ export class Preview {
       field('传输模式', mode),
       field('目标码率', bitrate),
       field('帧率上限', fps),
+      ...(this.route === 'USB' && !this.still
+        ? [note('USB 默认优先帧率，最长边 1600 px、上限 60 FPS。可在主窗口选择原画。')]
+        : []),
       details,
       note(
         this.still
@@ -152,6 +162,7 @@ export class Preview {
             ? '手机硬件可能对齐画面尺寸。自动码率最低 ' + minAutoMbps + ' Mbps。手动码率保持固定。'
             : '自动码率随分辨率和帧率调整，最低 ' + minAutoMbps + ' Mbps。手动码率保持固定。',
       ),
+      ...screenFields(),
       field('手机方向', select),
       holder,
       status,
@@ -215,6 +226,7 @@ export class Preview {
       this.indicate('offline', '等待连接')
       return
     }
+    quality.value = this.resolutions.get(this.route) ?? (this.route === 'USB' ? '1600' : '0')
     this.size(9, 20)
     void this.start()
   }
@@ -242,7 +254,7 @@ export class Preview {
     const id = this.id++
     if (this.timer) window.clearTimeout(this.timer)
     if (this.reconnectTimer) window.clearTimeout(this.reconnectTimer)
-    this.decoder?.dispose()
+    this.decoder?.reset()
     this.decoder = undefined
     context.clearRect(0, 0, canvas.width, canvas.height)
     if (this.serial) void call('mirror_stop', { id }).catch(() => {})
@@ -304,10 +316,17 @@ export class Preview {
             ? ' · 远程优先，本机上限 ' + this.effective.fps + ' FPS'
             : '')
         : ''
-    if (summary) streamLabel.title = 'scrcpy · ' + summary
+    const policy = this.decoder?.media
+      ? '系统播放器 · MSE'
+      : this.decoder?.acceleration === 'prefer-hardware'
+        ? '优先硬解'
+        : '系统自动选择解码器'
+    if (summary) streamLabel.title = 'scrcpy · ' + summary + ' · ' + policy
     if (details) {
       details.hidden = !summary
       details.textContent = summary
+        ? [summary, policy, this.decoder?.stats].filter(Boolean).join(' · ')
+        : ''
     }
   }
 
@@ -326,7 +345,7 @@ export class Preview {
     const [width, height] = this.lastSize
     const scale = Math.max(
       0,
-      Math.min((viewport.clientWidth - 54) / width, (viewport.clientHeight - 62) / height),
+      Math.min((viewport.clientWidth - 26) / width, (viewport.clientHeight - 54) / height),
     )
     frame.style.width = Math.floor(width * scale) + 'px'
     frame.style.height = Math.floor(height * scale) + 'px'
@@ -336,7 +355,11 @@ export class Preview {
     )
   }
 
-  private async start(attempt = 0) {
+  private async start(
+    attempt = 0,
+    acceleration: HardwareAcceleration = 'prefer-hardware',
+    player = typeof VideoDecoder !== 'function',
+  ) {
     if (!this.serial) return
     this.stop()
     const serial = this.serial,
@@ -362,41 +385,63 @@ export class Preview {
         this.indicate('starting', '正在重新连接')
         const retryId = this.id
         this.reconnectTimer = window.setTimeout(() => {
-          if (retryId === this.id && this.serial === serial) void this.start(index + 1)
+          if (retryId === this.id && this.serial === serial)
+            void this.start(index + 1, acceleration, player)
         }, reconnectDelays[index])
       } else {
         this.indicate('error', '直传失败')
       }
     }
     try {
-      if (!WebCodecsVideoDecoder.isSupported) throw new Error('当前 WebView 不支持 WebCodecs')
-      const hevc = this.codec === 'h265'
+      if (player && !mediaSource()) throw new Error('当前 WebView 不支持 WebCodecs 或 MSE')
       const options = {
         codec: this.codec,
         mbps: this.mbps,
         size: Number(quality.value),
         fps: this.maxFps,
       }
-      const decoder = new WebCodecsVideoDecoder({
-        codec: hevc ? ScrcpyVideoCodecId.H265 : ScrcpyVideoCodecId.H264,
-        renderer: {
-          setSize: (w, h) => {
-            if (this.id === id) this.size(w, h)
+      const decoderError = (reason: unknown) => {
+        if (this.id !== id) return
+        if (!player && acceleration === 'prefer-hardware') void this.start(attempt, 'no-preference')
+        else if (!player && mediaSource()) void this.start(attempt, 'no-preference', true)
+        else failed(reason)
+      }
+      const expectFrame = () => {
+        window.clearTimeout(this.timer)
+        this.timer = window.setTimeout(() => decoderError(new Error('未收到解码画面')), 6000)
+      }
+      const decoder = new DesktopDecoder(
+        this.codec,
+        this.maxFps,
+        acceleration,
+        {
+          error: decoderError,
+          resync: () => {
+            expectFrame()
+            void call('mirror_resync', { serial, id }).catch(failed)
           },
-          draw: (video) => {
+          draw: (video, count) => {
             if (this.id !== id) return
-            context.drawImage(video, 0, 0, canvas.width, canvas.height)
-            this.rate.tick()
+            if (this.timer !== undefined) {
+              window.clearTimeout(this.timer)
+              this.timer = undefined
+            }
+            if (video instanceof HTMLVideoElement) {
+              this.size(video.videoWidth, video.videoHeight)
+            } else {
+              this.size(video.displayWidth, video.displayHeight)
+              context.drawImage(video, 0, 0)
+            }
+            this.rate.tick(count)
             if (this.mode !== 'live') {
               liveSince = performance.now()
               this.indicate('live', this.route + ' 直传')
             }
           },
         },
-      })
+        player ? media : undefined,
+      )
       this.decoder = decoder
-      const writer = decoder.writable.getWriter()
-      void writer.closed.catch(failed)
       const frames = new Channel<ArrayBuffer>((raw) => {
         if (id !== this.id) return
         if (raw.byteLength < 12) {
@@ -406,21 +451,18 @@ export class Preview {
         const header = new DataView(raw)
         const flags = header.getUint8(0)
         if (flags & 0x80) {
+          decoder.reset()
+          expectFrame()
           this.size(header.getUint32(4), header.getUint32(8))
           return
         }
         const data = new Uint8Array(raw, 12)
         this.rate.received(data.byteLength)
-        if (flags & 0x40) void writer.write({ type: 'configuration', data }).catch(failed)
-        else
-          void writer
-            .write({
-              type: 'data',
-              keyframe: !!(flags & 0x20),
-              data,
-              pts: header.getBigUint64(0) & ((1n << 61n) - 1n),
-            })
-            .catch(failed)
+        try {
+          decoder.push(header, data, canvas.width, canvas.height)
+        } catch (error) {
+          decoderError(error)
+        }
       })
       const effective = await call<{ bitrate: number; fps: number }>('mirror_start', {
         serial,
@@ -433,9 +475,7 @@ export class Preview {
       } else {
         this.effective = effective
         this.updateDetails()
-        this.timer = window.setTimeout(() => {
-          if (id === this.id && this.mode === 'starting') failed(new Error('未收到解码画面'))
-        }, 6000)
+        if (this.mode === 'starting') expectFrame()
       }
     } catch (e) {
       failed(e)

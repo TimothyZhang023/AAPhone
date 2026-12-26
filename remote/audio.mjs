@@ -54,8 +54,8 @@ export function audioQueue(context) {
     play(buffer, pts) {
       const now = context.currentTime
       // Both scrcpy timestamps are microseconds. Only trust a recent
-      // WebCodecs presentation with a comparable clock. Static screens,
-      // MSE and RTC use the short independent jitter buffer.
+      // WebCodecs presentation with a comparable clock. Static screens
+      // and MSE use the short independent jitter buffer.
       const age = now - videoAt
       const lead = (pts - videoPts) / 1e6 - age
       const aligned = age < 0.12 && Math.abs(lead) < 0.36

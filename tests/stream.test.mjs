@@ -1,6 +1,5 @@
 import test from 'node:test'
 import { hevcFixture } from './hevc-fixture.mjs'
-import { selectedRtt } from '../remote/rtc.mjs'
 import {
   presentedFrames,
   displayedFrames,
@@ -8,10 +7,34 @@ import {
   targetMbps,
   streamSummary,
   linkStats,
-  packetLoss,
 } from '../remote/display.mjs'
 import assert from 'node:assert/strict'
-import { configuration, initialization, fragment, playVideo } from '../remote/mse.mjs'
+import {
+  configuration,
+  initialization,
+  fragment,
+  playVideo,
+  videoChunk,
+  videoTimestamp,
+} from '../remote/mse.mjs'
+
+test('video timing drops only the flag bits and transfers the original delta buffer', () => {
+  const bytes = new Uint8Array(15)
+  const header = new DataView(bytes.buffer)
+  header.setUint32(0, 0xe0000042)
+  header.setUint32(4, 0xfedcba98)
+  const timestamp = videoTimestamp(header)
+  assert.equal(timestamp, 0x42fedcba98)
+  const config = Uint8Array.of(10, 11)
+  const payload = bytes.subarray(12)
+  payload.set([1, 2, 3])
+  const key = videoChunk(config, payload, true, timestamp)
+  assert.deepEqual([...key.data], [10, 11, 1, 2, 3])
+  assert.equal(key.transfer[0], key.data.buffer)
+  const delta = videoChunk(config, payload, false, timestamp)
+  assert.equal(delta.data, payload)
+  assert.equal(delta.transfer[0], bytes.buffer)
+})
 
 test('the video meter uses received bytes and elapsed time, including idle intervals', () => {
   assert.equal(formatBandwidth(0, 1000), '0 kbps')
@@ -50,76 +73,36 @@ test('playback quality excludes actual drops and falls back if live counters are
   assert.equal(displayedFrames(previous, undefined, 0), 0)
 })
 
-test('video loss uses recent RTP deltas and ignores idle, unavailable and restarted counters', () => {
-  const a = { id: 'in', ssrc: 4, packetsReceived: 2000, packetsLost: 90, timestamp: 30 }
-  const b = { ...a, packetsReceived: 2095, packetsLost: 95, timestamp: 1030 }
-  assert.equal(packetLoss(a, b), 5)
-  assert.equal(packetLoss(a, { ...b, packetsLost: 89 }), 0)
-  assert.equal(packetLoss(a, { ...b, packetsReceived: 2000 }), 100)
-  assert.equal(packetLoss(undefined, b), undefined)
-  for (const change of [
-    { ssrc: 7 },
-    { id: 'new' },
-    { timestamp: 20 },
-    { packetsLost: undefined },
-    { packetsLost: null },
-    { packetsReceived: 5 },
-    { packetsReceived: 2000, packetsLost: 90 },
-  ])
-    assert.equal(packetLoss(a, { ...b, ...change }), undefined)
-})
-
-test('ICE RTT follows the selected pair and never guesses between nominated routes', () => {
-  const pair = {
-    type: 'candidate-pair',
-    state: 'succeeded',
-    nominated: true,
-    currentRoundTripTime: 0.06,
-  }
-  const reports = new Map([['one', pair]])
-  assert.equal(selectedRtt(reports), 0.06)
-  reports.set('two', { ...pair, currentRoundTripTime: 0.1 })
-  assert.equal(selectedRtt(reports), undefined)
-  reports.set('transport', { type: 'transport', selectedCandidatePairId: 'two' })
-  assert.equal(selectedRtt(reports, 'transport'), 0.1)
-  reports.get('two').state = 'failed'
-  assert.equal(selectedRtt(reports), undefined)
-})
-
-test('the live link indicator distinguishes ICE, control RTT, idle loss and direct fallback', () => {
-  const [path, transport, delay, loss, details] = Array.from({ length: 5 }, () => ({}))
-  const hud = linkStats(path, transport, delay, loss, details)
-  hud.route('WebRTC')
-  assert.equal(transport.textContent, '…')
-  hud.route('WebRTC', 'tcp')
+test('direct and screenshot timings expire and never leak into the next connection', () => {
+  const [path, protocol, delay, details] = Array.from({ length: 4 }, () => ({}))
+  const hud = linkStats(path, protocol, delay, details)
+  assert.equal(details.hidden, true)
+  hud.route('直传')
+  assert.equal(protocol.textContent, 'TCP')
+  assert.equal(delay.textContent, '— ms')
   hud.timing(49)
+  hud.timing(-1)
+  hud.timing(NaN)
   hud.render(performance.now())
   assert.equal(delay.textContent, '49 ms')
-  assert.match(details.textContent, /控制/)
-  const a = { id: 'r', ssrc: 1, packetsReceived: 89, packetsLost: 1, timestamp: 1000 }
-  hud.receiver(a, 0.079)
-  hud.render(performance.now())
-  assert.equal(delay.textContent, '79 ms')
-  assert.equal(loss.textContent, '丢包 —')
-  hud.receiver({ ...a, packetsReceived: 188, packetsLost: 2, timestamp: 2000 })
-  hud.render(performance.now())
-  assert.equal(loss.textContent, '丢包 1%')
-  hud.render(performance.now())
-  assert.equal(loss.textContent, '丢包 —')
-  hud.route('WebRTC', 'udp')
-  assert.equal(transport.textContent, 'UDP')
-  assert.equal(delay.textContent, '49 ms')
-  hud.reset()
-  hud.route('直传', 'tcp')
+  assert.match(details.textContent, /WebSocket/)
+  hud.render(performance.now() + 4100)
   assert.equal(delay.textContent, '— ms')
   hud.timing(0)
   hud.render(performance.now())
   assert.equal(delay.textContent, '<1 ms')
-  assert.equal(loss.textContent, '丢包 —')
-  hud.render(performance.now() + 4100)
+  hud.route('截图')
   assert.equal(delay.textContent, '— ms')
-  assert.equal(path.textContent, '直传')
-  assert.equal(transport.textContent, 'TCP')
+  hud.timing(175)
+  hud.route('截图')
+  hud.render(performance.now())
+  assert.match(details.textContent, /截图请求耗时 175 ms/)
+  hud.reset()
+  assert.equal(details.hidden, true)
+  assert.equal(protocol.textContent, '')
+  hud.route('JPEG')
+  assert.equal(delay.textContent, '— ms')
+  assert.equal(path.textContent, 'JPEG')
 })
 
 // Synthetic NALs only. The payloads need not be decodable for a container test.

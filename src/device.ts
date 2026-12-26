@@ -5,7 +5,6 @@ import {
   button,
   check,
   close,
-  copyButton,
   el,
   error,
   field,
@@ -29,18 +28,28 @@ import {
   type Status,
   type UiNode,
 } from './api'
+import { resourcePanel } from '../remote/resources.mjs'
 import { Preview } from './preview'
-
-type Diagnostics = { database: string; plugin_files: boolean; license: string }
+import { connectScreen, screenFields } from './screen'
+import { pluginSetup, settings } from './settings'
 
 export class Devices {
+  private resources = resourcePanel($('resources'))
   private state?: Status
   private info?: Info
   private preview = new Preview((value) => this.inputDialog(value))
   private reading?: Promise<void>
   private infoId = 0
   private detailsAt = 0
-  onChange?: () => void
+  private rendered = ''
+  private maintaining = false
+  onRefresh?: () => Promise<void>
+  get version() {
+    return this.state?.version ?? '—'
+  }
+  get adb() {
+    return this.state?.adb ?? '未找到'
+  }
   get current() {
     return this.state?.active ?? null
   }
@@ -59,8 +68,8 @@ export class Devices {
     bind('switch-device', () => this.connectDialog())
     bind('offline-connect', () => this.connectDialog(!this.state?.devices.length))
     bind('refresh', () => this.refresh(true))
-    bind('dots', () => this.dotsDialog())
-    bind('about', () => this.about())
+    bind('dots', pluginSetup)
+    bind('about', () => settings(this))
     bind('apps', () => this.apps())
     bind('inspect', () => this.nodes())
     bind('capture', () => this.capture())
@@ -113,10 +122,18 @@ export class Devices {
         $('offline-connect').hidden = true
         return
       }
-      const next = await call<Status>('status')
+      const visible = !document.hidden && !document.body.classList.contains('focus')
+      const next = await call<Status>('status', { resources: visible })
+      this.resources(next.active && !next.minimized ? next.resources : null)
+      const connected = next.active && next.active !== this.current ? next.active : null
       const changed =
         next.active !== this.current || next.selected !== this.state?.selected || !this.state
       this.state = next
+      if (connected) {
+        void connectScreen(connected).catch((e) => {
+          if (this.current === connected) error('未能设置手机屏幕 · ' + String(e))
+        })
+      }
       this.preview.setDevice(
         next.active,
         !!next.minimized,
@@ -130,8 +147,10 @@ export class Devices {
         this.preview.followRemote(next.reconfigurePreview)
       }
       this.render(next)
-      if (changed) this.onChange?.()
-      if (next.active && (manual || Date.now() - this.detailsAt > 15000)) {
+      if (
+        next.active &&
+        (manual || (visible && !next.minimized && Date.now() - this.detailsAt > 15000))
+      ) {
         this.detailsAt = Date.now()
         const serial = next.active
         const id = ++this.infoId
@@ -145,8 +164,10 @@ export class Devices {
             if (manual) error(e)
           })
       }
+      if (visible && !next.minimized) await this.onRefresh?.()
       if (manual) toast(next.error ?? '已刷新 · ' + next.devices.length + ' 台设备', !!next.error)
     } catch (e) {
+      this.resources(null)
       if (manual || !this.state) error(e)
     } finally {
       $('refresh').classList.remove('busy')
@@ -154,6 +175,18 @@ export class Devices {
   }
 
   private render(state: Status) {
+    const key = JSON.stringify([
+      state.active,
+      state.selected,
+      state.devices,
+      state.error,
+      this.info,
+      state.receiver.serial,
+      state.receiver.state,
+      state.receiver.detail,
+    ])
+    if (key === this.rendered) return
+    this.rendered = key
     const device = state.devices.find((d) => d.serial === state.active)
     const pending = state.devices.some((d) => d.state === 'unauthorized')
     const many = state.devices.filter((d) => d.state === 'device').length > 1
@@ -223,6 +256,29 @@ export class Devices {
     }
   }
 
+  async reconnect(serial = this.selected) {
+    if (!serial) throw new Error('请先选择一台手机')
+    if (serial !== this.selected) throw new Error('目标手机已切换，请重新选择')
+    await this.maintenance({ kind: 'reconnect', serial })
+  }
+
+  async restartAdb() {
+    await this.maintenance({ kind: 'restart_server' })
+  }
+
+  private async maintenance(action: { kind: 'reconnect'; serial: string } | { kind: 'restart_server' }) {
+    if (this.maintaining) throw new Error('正在重连，请稍候')
+    this.maintaining = true
+    try {
+      await call('adb_maintenance', { action })
+      toast(action.kind === 'reconnect' ? '已请求重新连接当前手机' : '本机 ADB 服务已重启')
+    } finally {
+      this.maintaining = false
+      this.detailsAt = 0
+      await this.refresh()
+    }
+  }
+
   connectDialog(wireless = false) {
     const active = show('连接设备')
     const tabs = el('div', 'tabs')
@@ -284,8 +340,30 @@ export class Devices {
             'RefreshCw',
           ),
         )
-      body.append(list, note('自动选择只在一台设备在线时生效。手动选定后会等待该设备重连。'))
+      body.append(
+        list,
+        note('自动选择只在一台设备在线时生效。手动选定后会等待该设备重连。'),
+        ...screenFields(),
+        ...(this.state?.supportsDrop
+          ? [note('连接后可将文件拖入桌面窗口，普通文件保存到手机「下载」，APK 自动安装。')]
+          : []),
+      )
+      const serial = this.selected
       foot.append(
+        button('连接设置', () => settings(this, 'network'), 'btn flat', 'Settings2'),
+        ...(serial
+          ? [
+              button(
+                '重连当前手机',
+                async () => {
+                  await this.reconnect(serial)
+                  if (active()) close()
+                },
+                'btn',
+                'Cable',
+              ),
+            ]
+          : []),
         button(
           '刷新列表',
           async () => {
@@ -306,6 +384,7 @@ export class Devices {
       field('连接地址', address),
       found,
       remember.holder,
+      ...screenFields(),
     )
     void call<string[]>('wireless_devices')
       .then((devices) => {
@@ -573,54 +652,5 @@ export class Devices {
           'Smartphone',
         ),
       )
-  }
-
-  dotsDialog() {
-    const active = show('连接 Dots 与 Codex')
-    body.append(
-      note('在这台电脑上启用本地插件，并保持 ChatGPT 桌面应用在线。'),
-      line('本地工具', 'AAPhone · MCP'),
-      note(
-        '在 Dot 个人资料中进入 Computers，允许使用这台电脑。在账号中启用 AAPhone for Dots 后，Dot 可将任务交给本机执行。',
-      ),
-      note('连接手机后，可以把下面这句话发给 Dot。'),
-    )
-    const prompt = '用 AAPhone 在我连接的电脑上查看安卓手机的型号和电量，并检查通知同步状态。'
-    body.append(note(prompt, 'callout'))
-    foot.append(copyButton(prompt, '复制测试指令'), button('完成', close, 'btn primary'))
-    void call<Diagnostics>('diagnostics')
-      .then((d) => {
-        if (!active()) return
-        body.append(line('本机插件文件', d.plugin_files ? '已找到' : '未找到'))
-        if (!d.plugin_files)
-          body.append(note('运行发行包中的 scripts/install-plugin.ps1 安装本地插件。'))
-        body.append(
-          note(
-            '可在 Codex 输入 $android-phone。通知只在桌面端或 MCP 运行时接收，关闭任务后不会自动唤醒。',
-          ),
-        )
-      })
-      .catch((e) => {
-        if (active()) error(e)
-      })
-  }
-
-  async about() {
-    const active = show('关于 AAPhone', true)
-    const d = await call<Diagnostics>('diagnostics')
-    if (!active()) return
-    body.append(
-      line('版本', this.state?.version ?? '—'),
-      line('ADB', this.state?.adb ?? '未找到'),
-      line('本地数据库', d.database),
-      line('投屏', 'scrcpy 5.0.1 · Tango WebCodecs'),
-      note(
-        '手机上的测试通知权限仅用于发送测试消息。二维码、验证码等敏感内容无法保证全部识别。建议仅同步需要的应用。',
-      ),
-    )
-    const details = el('details')
-    details.append(el('summary', '', 'scrcpy 开源许可'), el('pre', 'license', d.license))
-    body.append(details)
-    foot.append(button('关闭', close))
   }
 }

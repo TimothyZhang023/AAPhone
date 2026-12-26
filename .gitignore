@@ -8,6 +8,8 @@
 /src-tauri/gen/
 /src-tauri/resources/*.apk
 /plugins/aaphone/bin/*.exe
+/plugins/aaphone/bin/aaphone-mcp
+/src-tauri/icons/generated.icns
 /plugins/aaphone/assets/THIRD-PARTY.txt
 /android/.gradle/
 /android/**/build/
@@ -21,6 +23,7 @@
 *.pem
 *.pfx
 *.dpapi
+*.secure
 *.key
 *.db
 *.db-*

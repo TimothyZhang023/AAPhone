@@ -9,15 +9,16 @@ const assets = new Map([
   ['/audio.mjs', 'remote/audio.mjs'],
   ['/input.mjs', 'remote/input.mjs'],
   ['/display.mjs', 'remote/display.mjs'],
+  ['/resources.mjs', 'remote/resources.mjs'],
   ['/mse.mjs', 'remote/mse.mjs'],
-  ['/rtc.mjs', 'remote/rtc.mjs'],
   ['/remote.css', 'remote/remote.css'],
+  ['/theme.css', 'remote/theme.css'],
   ['/app.webmanifest', 'remote/app.webmanifest'],
   ['/icon.png', 'src-tauri/icons/icon.png'],
 ])
 
 // Static page, mocked network boundary. Never connect to an ADB server, real LAN or phone here.
-async function fixture(page, { live = false, hevc = false, rtc = false, audio } = {}) {
+async function fixture(page, { live = false, hevc = false, audio } = {}) {
   const actions = []
   const events = []
   const streams = []
@@ -25,12 +26,11 @@ async function fixture(page, { live = false, hevc = false, rtc = false, audio } 
   await page.routeWebSocket('wss://remote.invalid:8843/api/audio**', audio || ((ws) => ws.close()))
   const requests = {
     screenshots: 0,
+    resources: 0,
     streams: [],
     credentials: [],
     rotations: [],
     sync: 0,
-    loss: [],
-    delivered: [],
   }
   let active
   let hevcSocket
@@ -103,7 +103,20 @@ async function fixture(page, { live = false, hevc = false, rtc = false, audio } 
       return route.fulfill({ status: loggedIn ? 204 : 401 })
     }
     if (!loggedIn) return route.fulfill({ status: 401 })
-    if (path === '/api/status') return route.fulfill({ json: { model: 'Android 本地测试设备', online } })
+    if (path === '/api/status') {
+      const monitor = new URL(req.url()).searchParams.get('resources') === 'true'
+      if (monitor) requests.resources++
+      return route.fulfill({
+        json: {
+          model: 'Android 本地测试设备',
+          online,
+          resources:
+            monitor && online
+              ? { cpu_percent: 37, cores: 8, memory: { used_kib: 5242880, total_kib: 8388608 } }
+              : null,
+        },
+      })
+    }
     if (path === '/api/frame') {
       requests.screenshots++
       return route.fulfill({ contentType: 'image/png', body: Buffer.from(frame, 'base64') })
@@ -127,20 +140,6 @@ async function fixture(page, { live = false, hevc = false, rtc = false, audio } 
     requests.streams.push(Object.fromEntries(params))
     ws.onMessage((raw) => {
       if (raw === 'keepalive') return
-      if (rtc && params.has('rtc') && raw.startsWith('rtc-rx:')) {
-        requests.delivered.push(Number(raw.slice(7)))
-        return
-      }
-      if (rtc && params.has('rtc') && raw.startsWith('rtc-loss:')) {
-        requests.loss.push(Number(raw.slice(9)))
-        return
-      }
-      if (rtc && params.has('rtc') && raw.startsWith('v=0')) {
-        ws.send('v=0\r\na=sendonly\r\n')
-        ws.send(JSON.stringify({ transport: params.get('transport') || 'udp' }))
-        ws.send(JSON.stringify({ rttMs: 84 }))
-        return
-      }
       if (raw === 'sync') {
         requests.sync++
         return
@@ -148,7 +147,6 @@ async function fixture(page, { live = false, hevc = false, rtc = false, audio } 
       const event = JSON.parse(raw)
       if (event.op !== 'prepare') events.push(event)
     })
-    if (rtc && params.has('rtc')) return
     const size = Number(params.get('size'))
     if (hevc && params.get('codec') === 'h265') {
       hevcSocket = ws
@@ -198,6 +196,140 @@ async function fixture(page, { live = false, hevc = false, rtc = false, audio } 
   }
 }
 
+test('web theme follows the system, persists and leaves active video and shortcuts usable', async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: 'light' })
+  const { login, video, actions, streams } = await fixture(page, { live: true })
+  const root = page.locator('html')
+  await expect(root).toHaveCSS('color-scheme', 'dark')
+  await page.selectOption('#login-theme', 'light')
+  await page.reload()
+  await expect(page.locator('#login-theme')).toHaveValue('light')
+  await expect(root).toHaveCSS('color-scheme', 'light')
+  await login()
+  await video(1080, 2400)
+  const count = streams.length
+  await expect(page.locator('#quick')).toBeVisible()
+  const rect = await page.locator('#display').boundingBox()
+  expect(rect.height).toBeGreaterThan(730)
+  expect(rect.x).toBeGreaterThan((await page.locator('#quick').boundingBox()).width)
+  await page.selectOption('#toolbar-theme', 'auto')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(root).toHaveAttribute('data-theme', 'dark')
+  await page.click('#more')
+  await expect(page.locator('#theme')).toHaveValue('auto')
+  await page.selectOption('#theme', 'light')
+  await expect(page.locator('#toolbar-theme')).toHaveValue('light')
+  await expect(root).toHaveAttribute('data-theme', 'light')
+  await page.click('#tools [data-close]')
+  expect(streams).toHaveLength(count)
+  await page.click('[data-shortcut="volume_down"]')
+  await expect.poll(() => actions).toEqual([{ op: 'key', key: 'volume_down' }])
+  await video(2400, 1080)
+  await expect(page.locator('#quick')).toBeHidden()
+  await expect(page.locator('#toolbar #device')).toBeVisible()
+  await video(1080, 2400)
+  await page.click('#fullscreen')
+  await expect(page.locator('#quick')).toBeHidden()
+  await page.click('#leave')
+  await expect(page.locator('#quick')).toBeVisible()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.locator('#quick')).toBeHidden()
+  await page.click('#more')
+  await expect(page.locator('#theme')).toBeVisible()
+})
+
+test('remote resources only poll while the authenticated sidebar is visible', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const { login, video, requests } = await fixture(page, { live: true })
+  await login()
+  await video(1080, 2400)
+  expect(requests.resources).toBe(0)
+  await page.setViewportSize({ width: 1240, height: 850 })
+  const panel = page.locator('#resources')
+  await expect(panel).toContainText('37%')
+  await expect(panel).toContainText('5.0 / 8.0 GiB')
+  await expect(panel.locator('progress')).toHaveCount(2)
+  await page.click('#fullscreen')
+  await expect(panel).toBeHidden()
+  const count = requests.resources
+  await page.waitForTimeout(2150)
+  expect(requests.resources).toBe(count)
+  await page.click('#leave')
+  await expect.poll(() => requests.resources).toBeGreaterThan(count)
+  await expect(panel).toBeVisible()
+})
+
+test('panel control requires a connected phone and survives video changes until logout', async ({
+  page,
+}) => {
+  const panels = []
+  await page.routeWebSocket('wss://remote.invalid:8843/api/display-off', (ws) => {
+    const index = panels.push('open') - 1
+    ws.onClose(() => {
+      panels[index] = 'closed'
+    })
+    ws.send('ready')
+  })
+  const { login, actions, setOnline } = await fixture(page, { live: true })
+  await expect(page.locator('#login-screen')).toHaveValue('keep')
+  await page.selectOption('#login-screen', 'off')
+  setOnline(false)
+  await login(false)
+  await expect(page.locator('#state')).toHaveText('等待重连')
+  expect(panels).toEqual([])
+  setOnline(true)
+  await page.click('#more')
+  await expect(page.locator('#connect-screen')).toHaveValue('off')
+  await page.selectOption('#stream-mode', 'jpeg')
+  await expect(page.locator('#display')).toBeVisible()
+  await expect.poll(() => panels).toEqual(['open'])
+  await page.selectOption('#fps-limit', '30')
+  await expect(page.locator('#display')).toBeVisible()
+  await page.selectOption('#connect-screen', 'wake')
+  expect(actions).toEqual([])
+  expect(panels).toEqual(['open'])
+  await page.click('#logout')
+  await expect.poll(() => panels).toEqual(['closed'])
+  await page.reload()
+  await expect(page.locator('#login-screen')).toHaveValue('wake')
+  await login()
+  await expect(page.locator('#display')).toBeVisible()
+  expect(actions).toEqual([{ op: 'key', key: 'wake' }])
+  expect(panels).toEqual(['closed'])
+})
+
+test('panel-only mode can be cancelled with wake without changing the saved preference', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  let opened = 0
+  let released = false
+  await page.routeWebSocket('wss://remote.invalid:8843/api/display-off', (ws) => {
+    opened++
+    ws.onClose(() => {
+      released = true
+    })
+    ws.send('ready')
+  })
+  const { login, actions } = await fixture(page, { live: true })
+  await page.selectOption('#login-screen', 'off')
+  await expect(page.locator('#login-screen')).toBeInViewport({ ratio: 1 })
+  expect((await page.locator('#login-screen').boundingBox()).width).toBeGreaterThan(145)
+  await login()
+  await expect(page.locator('#display')).toBeVisible()
+  await page.click('#more')
+  await page.click('[data-key="wake"]')
+  await expect.poll(() => released).toBe(true)
+  await page.click('#more')
+  await expect(page.locator('#connect-screen')).toHaveValue('off')
+  await page.click('#retry')
+  await expect(page.locator('#display')).toBeVisible()
+  expect(opened).toBe(1)
+  expect(actions).toEqual([{ op: 'key', key: 'wake' }])
+})
+
 test('direct mode never selects a conversion or screenshot after a failure or retry', async ({
   page,
 }) => {
@@ -214,7 +346,14 @@ test('direct mode never selects a conversion or screenshot after a failure or re
   expect(requests.streams).toEqual(Array(2).fill({ size: '0', fps: '60' }))
   await page.click('#open-settings')
   await expect(page.locator('#stream-mode')).toHaveValue('direct')
+  await expect(page.locator('#stream-mode option')).toHaveText([
+    'H.264 直传',
+    'H.265 直传',
+    'JPEG 兼容模式',
+    '截图模式',
+  ])
   await expect(page.locator('#rotation')).toHaveValue('portrait')
+  await expect(page.locator('#apply-rotation')).toHaveText('应用')
   await page.selectOption('#rotation', 'landscape')
   await page.check('#force-rotation')
   await page.click('#apply-rotation')
@@ -223,6 +362,7 @@ test('direct mode never selects a conversion or screenshot after a failure or re
   await expect(page.locator('#force-rotation')).toBeDisabled()
   await page.click('#apply-rotation')
   await expect(page.locator('#rotation-status')).toContainText('自动旋转')
+  await expect(page.locator('#apply-rotation')).toHaveText('应用')
   expect(requests.rotations).toEqual([
     {},
     { mode: 'landscape', force: true },
@@ -541,8 +681,7 @@ test('a slow decoder waits for a new keyframe on the same connection and reports
   await expect(page.locator('#delivery')).toHaveText('直传')
   await expect(page.locator('#protocol')).toHaveText('TCP')
   await expect(page.locator('#rtt')).toHaveText('62 ms')
-  await expect(page.locator('#loss')).toHaveText('丢包 —')
-  await expect(page.locator('#link-details')).toContainText('TCP')
+  await expect(page.locator('#link-details')).toContainText('WebSocket 往返延迟 62 ms')
   const packet = (key, pts) => {
     const data = hevcFixture().frame
     const header = Buffer.alloc(12)
@@ -623,247 +762,6 @@ test('a slow decoder waits for a new keyframe on the same connection and reports
   expect(drag.every((e) => e.width === 1072 && e.height === 2400 && e.action !== 'cancel')).toBeTruthy()
   expect(Math.abs(drag.at(-1).y / 2400 - 0.15) * next.height).toBeLessThan(1.5)
   expect(requests.streams).toHaveLength(n)
-  expect(requests.screenshots).toBe(0)
-})
-
-test('WebRTC renders a receive-only video, preserves touch mapping and releases the player', async ({
-  page,
-}) => {
-  await page.addInitScript(() => {
-    // No real network or media devices. The browser presents a synthetic
-    // canvas track through the same native video element as a remote peer.
-    delete window.VideoDecoder
-    delete window.MediaSource
-    delete window.ManagedMediaSource
-    window.peers = []
-    window.missingIce = 0
-    window.RTCRtpReceiver = class {
-      static getCapabilities() {
-        return { codecs: [{ mimeType: 'video/H265' }] }
-      }
-    }
-    window.RTCPeerConnection = class {
-      constructor(options) {
-        this.options = options
-        this.tracks = []
-        window.peers.push(this)
-      }
-      addTransceiver(kind, options) {
-        this.tracks.push([kind, options.direction])
-      }
-      async createOffer() {
-        return { type: 'offer', sdp: 'v=0\r\na=rtpmap:108 H264/90000\r\na=rtpmap:112 H265/90000\r\n' }
-      }
-      async setLocalDescription() {}
-      async getStats() {
-        window.missingIce++
-        throw new Error('Full ICE stats unavailable')
-      }
-      async setRemoteDescription(answer) {
-        this.answer = answer.type
-        const source = document.createElement('canvas')
-        source.width = 480
-        source.height = 1080
-        const ctx = source.getContext('2d')
-        this.track = source.captureStream(30).getVideoTracks()[0]
-        let n = 0
-        this.ontrack({
-          track: this.track,
-          receiver: {
-            jitterBufferTarget: null,
-            async getStats() {
-              const sample = {
-                type: 'inbound-rtp',
-                kind: 'video',
-                ssrc: 123,
-                timestamp: n * 160,
-                bytesReceived: n * 66000,
-                packetsReceived: n * 60,
-                packetsLost: n * 25,
-              }
-              if (!window.staticScreen) n++
-              return [sample]
-            },
-          },
-        })
-        ctx.fillRect(0, 0, source.width, source.height)
-      }
-      close() {
-        this.closed = true
-      }
-    }
-  })
-  const { login, requests, events } = await fixture(page, { rtc: true })
-  await login(false)
-  await page.click('#more')
-  await page.selectOption('#resolution', '1080')
-  await page.selectOption('#bitrate', '8')
-  await page.selectOption('#stream-mode', 'rtc')
-  await expect(page.locator('#stream-details')).toHaveText('WebRTC · H.264 · 480 × 1080 · 目标 8 Mbps')
-  await page.click('#tools [data-close]')
-  await expect(page.locator('#bandwidth')).toHaveText(/^[1-4]\.\d Mbps$/)
-  await expect(page.locator('#delivery')).toHaveText('WebRTC')
-  await expect(page.locator('#protocol')).toHaveText('UDP')
-  await expect(page.locator('#rtt')).toHaveText('84 ms')
-  await expect(page.locator('#loss')).toHaveText('丢包 29.4%')
-  expect(await page.evaluate(() => window.missingIce)).toBeGreaterThan(0)
-  expect(requests.streams).toEqual([{ size: '1080', fps: '60', mbps: '8', rtc: '1' }])
-  expect(
-    await page.evaluate(() => {
-      const peer = window.peers[0]
-      return [peer.options.iceServers, peer.tracks, peer.answer]
-    }),
-  ).toEqual([[], [['video', 'recvonly']], 'answer'])
-  await page.click('#fullscreen')
-  const { rect, dims } = await assertLayout(page)
-  expect(dims).toEqual([480, 1080])
-  expect(await page.locator('#native-video').boundingBox()).toEqual(rect)
-  await page.mouse.click(rect.x + rect.width * 0.25, rect.y + rect.height * 0.5)
-  await expect.poll(() => events.some((e) => e.action === 'up')).toBeTruthy()
-  const down = events.find((e) => e.action === 'down')
-  expect(down).toMatchObject({ width: 480, height: 1080 })
-  expect(Math.abs(down.x - 120)).toBeLessThan(3)
-  expect(Math.abs(down.y - 540)).toBeLessThan(3)
-  await page.evaluate(() => {
-    const peer = window.peers[0]
-    peer.iceConnectionState = 'failed'
-    peer.oniceconnectionstatechange()
-  })
-  await expect(page.locator('#state')).toHaveText('等待重连')
-  await expect(page.locator('#display')).toBeVisible({ timeout: 6000 })
-  expect(requests.streams).toEqual(Array(2).fill({ size: '1080', fps: '60', mbps: '8', rtc: '1' }))
-  expect(requests.loss).toEqual([])
-  await page.click('#more')
-  await page.selectOption('#stream-mode', 'rtc-hevc')
-  await expect(page.locator('#stream-details')).toContainText('WebRTC · H.265')
-  expect(requests.streams.at(-1)).toEqual({
-    size: '1080',
-    fps: '60',
-    mbps: '8',
-    rtc: '1',
-    codec: 'h265',
-  })
-  await page.selectOption('#bitrate', '0')
-  await expect.poll(() => requests.loss).toEqual([3300])
-  await page.selectOption('#rtc-transport', 'tcp')
-  await expect(page.locator('#route-info')).toHaveText('视频通道 · TCP 8843')
-  await expect(page.locator('#protocol')).toHaveText('TCP')
-  await expect.poll(() => requests.delivered.length).toBeGreaterThan(1)
-  await page.evaluate(() => {
-    window.staticScreen = true
-  })
-  await expect(page.locator('#bandwidth')).toHaveText('0 kbps')
-  await expect(page.locator('#fps')).toHaveText('0 FPS')
-  await expect(page.locator('#loss')).toHaveText('丢包 —')
-  expect(requests.loss).toEqual([3300])
-  expect(requests.delivered[1]).toBeGreaterThan(requests.delivered[0])
-  expect(requests.streams.at(-1)).toMatchObject({ rtc: '1', codec: 'h265', transport: 'tcp' })
-  await page.selectOption('#stream-mode', 'direct')
-  await expect(page.locator('#recovery')).toBeVisible()
-  expect(
-    await page.evaluate(() => window.peers.every((p) => p.closed && p.track.readyState === 'ended')),
-  ).toBeTruthy()
-  expect(
-    await page.locator('#native-video').evaluate((v) => v.hidden && v.srcObject === null),
-  ).toBeTruthy()
-  expect(requests.screenshots).toBe(0)
-})
-
-test('WebRTC network failure retains the codec and quality, while UDP only stays explicit', async ({
-  page,
-}) => {
-  await page.addInitScript(() => {
-    window.RTCRtpReceiver = class {
-      static getCapabilities() {
-        return { codecs: [{ mimeType: 'video/H265' }] }
-      }
-    }
-    window.RTCPeerConnection = class {
-      addTransceiver() {}
-      async createOffer() {
-        return { type: 'offer', sdp: 'v=0\r\na=rtpmap:108 H264/90000\r\na=rtpmap:112 H265/90000\r\n' }
-      }
-      async setLocalDescription() {}
-      async setRemoteDescription() {
-        window.failIce = () => {
-          this.iceConnectionState = 'failed'
-          this.oniceconnectionstatechange()
-        }
-      }
-      close() {
-        delete window.failIce
-      }
-    }
-  })
-  const { login, requests } = await fixture(page, { rtc: true })
-  await login(false)
-  await page.click('#more')
-  await expect(page.locator('#rtc-transport')).toBeHidden()
-  await page.selectOption('#resolution', '1080')
-  await page.selectOption('#fps-limit', '30')
-  await page.check('#adaptive-size')
-  await page.selectOption('#stream-mode', 'rtc-hevc')
-  await expect(page.locator('#rtc-transport')).toHaveValue('auto')
-  const failIce = async () => {
-    await page.waitForFunction(() => !!window.failIce)
-    await page.evaluate(() => window.failIce())
-  }
-  await failIce()
-  const hevc = { size: '1080', fps: '30', codec: 'h265', adaptive: '1' }
-  await expect.poll(() => requests.streams.slice(-2)).toEqual([{ ...hevc, rtc: '1' }, hevc])
-  await expect(page.locator('#stream-mode')).toHaveValue('h265')
-  await expect(page.locator('#rtc-transport')).toBeHidden()
-  await page.selectOption('#bitrate', '8')
-  await page.selectOption('#stream-mode', 'rtc')
-  await page.selectOption('#rtc-transport', 'udp')
-  await failIce()
-  await expect(page.locator('#hint')).toContainText('UDP 未接通')
-  const fixed = { size: '1080', fps: '30', mbps: '8' }
-  expect(requests.streams.at(-1)).toEqual({ ...fixed, rtc: '1', transport: 'udp' })
-  await expect(page.locator('#stream-mode')).toHaveValue('rtc')
-  await page.selectOption('#rtc-transport', 'tcp')
-  await failIce()
-  await expect
-    .poll(() => requests.streams.slice(-2))
-    .toEqual([{ ...fixed, rtc: '1', transport: 'tcp' }, fixed])
-  await expect(page.locator('#stream-mode')).toHaveValue('direct')
-  expect(requests.streams.some((s) => s.jpeg)).toBeFalsy()
-  expect(requests.screenshots).toBe(0)
-})
-
-test('WebRTC support and negotiation failures offer explicit direct recovery without JPEG', async ({
-  page,
-}) => {
-  await page.addInitScript(() => {
-    delete window.RTCPeerConnection
-    delete window.RTCRtpReceiver
-  })
-  const { login, requests } = await fixture(page, { rtc: true })
-  await login(false)
-  await expect(page.locator('#recovery')).toBeVisible()
-  await page.click('#more')
-  await page.selectOption('#stream-mode', 'rtc')
-  await expect(page.locator('#hint')).toContainText('不支持 WebRTC')
-  await expect(page.locator('#stream-mode option[value="rtc-hevc"]')).toBeDisabled()
-  await page.click('#tools [data-close]')
-  await expect(page.locator('#use-avc')).toHaveText('切回 H.264 直传')
-  expect(requests.streams).toHaveLength(1)
-  await page.evaluate(() => {
-    window.RTCPeerConnection = class {
-      addTransceiver() {}
-      async createOffer() {
-        return { type: 'offer', sdp: 'v=0\r\na=rtpmap:96 VP8/90000\r\n' }
-      }
-      close() {}
-    }
-  })
-  await page.click('#try-again')
-  await expect(page.locator('#hint')).toContainText('未提供 WebRTC H.264')
-  await page.click('#use-avc')
-  await expect(page.locator('#recovery')).toBeVisible()
-  await expect(page.locator('#stream-mode')).toHaveValue('direct')
-  expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '60' })
-  expect(requests.streams.some((s) => s.jpeg)).toBeFalsy()
   expect(requests.screenshots).toBe(0)
 })
 
@@ -1126,7 +1024,6 @@ test('Home Screen fullscreen uses reachable height and keeps controls off the pi
         '#fps',
         '#bandwidth',
         '#rtt',
-        '#loss',
         '#path',
       ]) {
         const control = await page.locator(selector).boundingBox()
@@ -1198,7 +1095,7 @@ test('native resolution, quality and edge coordinates track the full picture acr
       await video(cw, ch)
       const { rect, dims } = await assertLayout(page)
       expect(dims).toEqual([cw, ch])
-      for (const id of ['#fps', '#bandwidth', '#rtt', '#loss', '#path', '#more']) {
+      for (const id of ['#fps', '#bandwidth', '#rtt', '#path', '#more']) {
         const label = page.locator(id)
         await expect(label).toBeInViewport({ ratio: 1 })
         const b = await label.boundingBox()

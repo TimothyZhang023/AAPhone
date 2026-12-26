@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -40,10 +40,30 @@
       </symbol>
       <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7" /></symbol>
       <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></symbol>
+      <symbol id="phone-icon" viewBox="0 0 24 24">
+        <rect x="5" y="2" width="14" height="20" rx="3" />
+        <path d="M11 18h2" />
+      </symbol>
+      <symbol id="bell" viewBox="0 0 24 24">
+        <path d="M18 8a6 6 0 1 0-12 0c0 5-2 6-3 9h18c-1-3-3-4-3-9M10 21h4" />
+      </symbol>
+      <symbol id="sun" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="4" />
+        <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1" />
+      </symbol>
+      <symbol id="volume-low" viewBox="0 0 24 24">
+        <path d="M4 9v6h4l5 4V5L8 9zM16 8.5a5 5 0 0 1 0 7" />
+      </symbol>
+      <symbol id="restart" viewBox="0 0 24 24"><path d="M21 4v6h-6M21 10a9 9 0 1 0-.5 6" /></symbol>
     </svg>
     <main id="login" hidden>
       <form id="login-form">
-        <div class="brand"><img src="/icon.png" width="38" height="38" alt="" />AAPhone</div>
+        <div class="login-top">
+          <div class="brand"><img src="/icon.png" width="32" height="32" alt="" />AAPhone</div>
+          <label class="theme-picker" title="外观 · 自适应跟随系统"
+            ><select id="login-theme" data-theme-menu aria-label="外观" autocomplete="off"></select
+          ></label>
+        </div>
         <h1>连接手机</h1>
         <p>电脑端「局域网访问」可查看密码。</p>
         <label for="password">访问密码</label>
@@ -60,6 +80,10 @@
             placeholder="输入访问密码"
           /><button type="button" id="show-password">显示</button>
         </div>
+        <div class="preferences">
+          <label for="login-screen">连接时手机屏幕</label>
+          <select id="login-screen" autocomplete="off"></select>
+        </div>
         <label class="toggle"><input type="checkbox" id="remember" />在此浏览器保持登录 30 天</label>
         <p role="alert" id="error" hidden></p>
         <button id="connect" class="primary" type="submit">
@@ -75,6 +99,7 @@
       <header id="toolbar">
         <div class="brand">
           <img src="/icon.png" width="26" height="26" alt="AAPhone" />
+          <span class="wordmark">AAPhone</span>
           <strong id="device">Android</strong>
         </div>
         <span class="status" id="state" role="status">连接中</span>
@@ -84,9 +109,11 @@
           <span id="fps" title="实际显示帧率，画面静止时会降低">— FPS</span>
           <span id="bandwidth" title="每秒收到的实际视频数据量，静止时可降至零">— Mbps</span>
           <span id="rtt">— ms</span>
-          <span id="loss">丢包 —</span>
         </span>
         <div class="actions">
+          <label class="theme-picker" title="外观 · 自适应跟随系统"
+            ><select id="toolbar-theme" data-theme-menu aria-label="外观" autocomplete="off"></select
+          ></label>
           <select id="quality" aria-label="投屏分辨率" title="投屏分辨率" autocomplete="off">
             <option value="0" selected>原画</option>
             <option value="1920">1920</option>
@@ -111,6 +138,42 @@
           </button>
         </div>
       </header>
+      <aside id="quick">
+        <section>
+          <h2>当前设备</h2>
+          <div class="remote-device">
+            <svg><use href="#phone-icon" /></svg>
+            <div id="device-info"></div>
+          </div>
+        </section>
+        <section id="resources" aria-label="手机资源监控" hidden></section>
+        <section>
+          <h2>快捷操作</h2>
+          <div class="shortcuts">
+            <button data-shortcut="type">
+              <svg><use href="#keyboard" /></svg>输入文字
+            </button>
+            <button data-shortcut="notifications">
+              <svg><use href="#bell" /></svg>通知栏
+            </button>
+            <button data-shortcut="volume_down">
+              <svg><use href="#volume-low" /></svg>降低音量
+            </button>
+            <button data-shortcut="volume_up">
+              <svg><use href="#speaker" /></svg>提高音量
+            </button>
+            <button data-shortcut="wake">
+              <svg><use href="#sun" /></svg>唤醒屏幕
+            </button>
+            <button data-shortcut="sleep">
+              <svg><use href="#power" /></svg>手机休眠
+            </button>
+          </div>
+        </section>
+        <button data-shortcut="retry">
+          <svg><use href="#restart" /></svg>重新连接投屏
+        </button>
+      </aside>
       <div id="view">
         <div id="screen">
           <video id="native-video" muted playsinline autoplay disableremoteplayback hidden></video>
@@ -129,6 +192,9 @@
     <dialog id="tools" aria-labelledby="settings-title">
       <div class="title">
         <h2 id="settings-title">设置与控制</h2>
+        <label class="theme-picker" title="外观 · 自适应跟随系统">
+          <select id="theme" data-theme-menu aria-label="外观" autocomplete="off"></select>
+        </label>
         <button data-close>完成</button>
       </div>
       <div class="preferences">
@@ -147,16 +213,8 @@
         <select id="stream-mode" autocomplete="off">
           <option value="direct" selected>H.264 直传</option>
           <option value="h265">H.265 直传</option>
-          <option value="rtc">WebRTC · H.264（试用）</option>
-          <option value="rtc-hevc" disabled>WebRTC · H.265（试用）</option>
           <option value="jpeg">JPEG 兼容模式</option>
           <option value="still">截图模式</option>
-        </select>
-        <label for="rtc-transport" hidden>网络路径</label>
-        <select id="rtc-transport" autocomplete="off" hidden>
-          <option value="auto" selected>自动 · 优先 UDP</option>
-          <option value="tcp">TCP · 适合 VPN</option>
-          <option value="udp">仅 UDP</option>
         </select>
         <label for="resolution">分辨率</label>
         <select id="resolution" autocomplete="off"></select>
@@ -174,17 +232,21 @@
         弱网时允许降低分辨率
       </label>
       <p class="small" id="stream-details" role="status"></p>
-      <p class="small" id="route-info" role="status" hidden></p>
       <p class="small" id="link-details" hidden></p>
       <p class="small" id="network-info" hidden></p>
       <p class="small" id="mode-info"></p>
+      <div class="preferences screen-option">
+        <label for="connect-screen">连接时手机屏幕</label>
+        <select id="connect-screen" autocomplete="off"></select>
+      </div>
+      <p class="small">下次连接生效。仅关闭实体屏时仍可投屏操作，手机不会自动解锁。</p>
       <div class="preferences">
         <label for="rotation">手机方向</label>
         <select id="rotation" disabled></select>
       </div>
       <div class="force">
         <label class="toggle"><input type="checkbox" id="force-rotation" disabled />覆盖应用方向</label>
-        <button id="apply-rotation" disabled>应用方向</button>
+        <button id="apply-rotation" disabled>应用</button>
       </div>
       <p class="small" id="rotation-status" role="status"></p>
       <div class="grid system-keys" role="group" aria-label="系统导航">
@@ -193,7 +255,7 @@
         <button data-key="recents">最近任务</button>
       </div>
       <div class="grid">
-        <button data-key="wake">唤醒屏幕</button><button data-key="sleep">关闭屏幕</button>
+        <button data-key="wake">唤醒屏幕</button><button data-key="sleep">手机休眠</button>
         <button data-key="volume_down">音量 −</button><button data-key="volume_up">音量 ＋</button>
         <button data-op="notifications">通知栏</button><button data-op="companion">打开 AAPhone</button>
       </div>

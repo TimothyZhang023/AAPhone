@@ -1,3 +1,83 @@
+export function bindTheme(fallback, changed = () => {}) {
+  const key = 'aaphone.theme'
+  const menus = document.querySelectorAll('select[data-theme-menu]')
+  const system = matchMedia('(prefers-color-scheme: dark)')
+  const meta = document.querySelector('meta[name="theme-color"]')
+  const labels = { light: '浅色', dark: '深色', auto: '自适应' }
+  let mode = fallback
+  function paint() {
+    const theme = mode === 'auto' ? (system.matches ? 'dark' : 'light') : mode
+    document.documentElement.dataset.theme = theme
+    if (meta)
+      meta.content = getComputedStyle(document.documentElement).getPropertyValue('--surface').trim()
+  }
+  function apply(value) {
+    mode = Object.hasOwn(labels, value) ? value : fallback
+    for (const menu of menus) menu.value = mode
+    paint()
+    changed(mode)
+  }
+  for (const menu of menus) {
+    menu.replaceChildren(...Object.entries(labels).map(([id, text]) => new Option(text, id)))
+    menu.onchange = () => {
+      apply(menu.value)
+      try {
+        localStorage.setItem(key, mode)
+      } catch {
+        // Private browsing still supports changing themes for this session.
+      }
+    }
+  }
+  try {
+    mode = localStorage.getItem(key) || fallback
+  } catch {
+    // Use the client default if storage is disabled.
+  }
+  apply(mode)
+  system.addEventListener('change', () => {
+    if (mode === 'auto') paint()
+  })
+  window.addEventListener('storage', (event) => {
+    if (event.key === key || event.key === null) apply(event.newValue)
+  })
+}
+
+// The desktop WebView and each LAN origin remember their own choice.
+export function screenPreference(warn) {
+  const key = 'aaphone.screenOnConnect'
+  let value = 'keep'
+  try {
+    const saved = localStorage.getItem(key)
+    if (saved === 'wake' || saved === 'off') value = saved
+  } catch {
+    // Private browsing may disable storage. The controls still work for this visit.
+  }
+  return {
+    get value() {
+      return value
+    },
+    bind(...menus) {
+      for (const menu of menus) {
+        menu.replaceChildren(
+          new Option('保持原状', 'keep'),
+          new Option('点亮屏幕', 'wake'),
+          new Option('仅关闭实体屏', 'off'),
+        )
+        menu.value = value
+        menu.onchange = () => {
+          value = menu.value
+          for (const other of menus) other.value = value
+          try {
+            localStorage.setItem(key, value)
+          } catch {
+            warn('无法保存到本机，屏幕设置仅本次有效')
+          }
+        }
+      }
+    },
+  }
+}
+
 // Keep the displayed automatic target in sync with VideoOptions::resolve.
 // Explicit targets are independent of resolution, codec and frame rate.
 export const minAutoMbps = 4
@@ -64,12 +144,11 @@ export function displayedFrames(previous, current, submitted) {
 }
 
 export function frameRate(label, bandwidth, report = () => {}) {
-  let timer, count, start, bytes, measured, native, previous
+  let timer, count, start, bytes, native, previous
   function reset() {
     clearInterval(timer)
     timer = native = previous = undefined
     count = bytes = 0
-    measured = false
     label.textContent = '— FPS'
     bandwidth.textContent = '— Mbps'
   }
@@ -83,7 +162,7 @@ export function frameRate(label, bandwidth, report = () => {}) {
       const shown = displayedFrames(previous, quality, count)
       previous = quality
       label.textContent = Math.round((shown * 1000) / elapsed) + ' FPS'
-      if (measured) bandwidth.textContent = formatBandwidth(bytes, elapsed)
+      bandwidth.textContent = formatBandwidth(bytes, elapsed)
       report(now)
       count = bytes = 0
       start = now
@@ -93,15 +172,8 @@ export function frameRate(label, bandwidth, report = () => {}) {
   return {
     reset,
     received(size) {
-      if (size === undefined) {
-        measured = false
-        bytes = 0
-        bandwidth.textContent = '— Mbps'
-        return
-      }
       if (!Number.isSafeInteger(size) || size < 0) return
       begin()
-      measured = true
       bytes += size
     },
     tick(frames = 1, video) {
@@ -115,74 +187,24 @@ export function frameRate(label, bandwidth, report = () => {}) {
   }
 }
 
-// packetsLost is an RTP sequence estimate. Late arrivals can reduce it.
-// A fresh receiver, missing counters and an idle second have no denominator.
-export function packetLoss(previous, sample) {
-  if (
-    !previous ||
-    !sample ||
-    previous.ssrc !== sample.ssrc ||
-    previous.id !== sample.id ||
-    !(sample.timestamp > previous.timestamp)
-  )
-    return
-  if (
-    ![previous.packetsReceived, previous.packetsLost, sample.packetsReceived, sample.packetsLost].every(
-      Number.isSafeInteger,
-    )
-  )
-    return
-  const received = sample.packetsReceived - previous.packetsReceived
-  const lost = sample.packetsLost - previous.packetsLost
-  if (
-    !Number.isSafeInteger(received) ||
-    !Number.isSafeInteger(lost) ||
-    received < 0 ||
-    received + lost <= 0
-  )
-    return
-  return (Math.max(0, lost) * 100) / (received + lost)
-}
-
-// Show only measured values for this session. An ICE RTT belongs to the
-// media path. A WebSocket Pong times the authenticated control connection.
-export function linkStats(path, protocol, delay, loss, info) {
-  let media, control, last, current, rtc
-  const fresh = (sample, now) => sample && now - sample.at < 4000
+// Expire stale timing samples even if the last video frame stays on screen.
+export function linkStats(path, protocol, delay, info) {
+  let last
   function render(now) {
-    const video = rtc && fresh(media, now)
-    const sample = video ? media : fresh(control, now) ? control : undefined
-    const ms = sample?.ms
+    const ms = last && now - last.at < 4000 ? last.ms : undefined
     delay.textContent = ms === undefined ? '— ms' : ms < 1 ? '<1 ms' : Math.round(ms) + ' ms'
     const still = path.textContent === '截图'
-    const source = video ? '视频 ICE' : rtc ? '控制通道' : 'WebSocket'
     delay.title = still
       ? '单张截图从请求到接收完成的耗时'
-      : source + '往返时间（RTT），不含手机处理与视频解码'
-    const percentage = packetLoss(last, current)
-    loss.textContent =
-      '丢包 ' +
-      (percentage === undefined
-        ? '—'
-        : percentage > 0 && percentage < 0.1
-          ? '<0.1%'
-          : Number(percentage.toFixed(1)) + '%')
-    last = current
+      : 'WebSocket 往返时间（RTT），不含手机处理与视频解码'
     if (!info.hidden) {
       info.textContent = still
         ? '截图请求耗时 ' + delay.textContent + '，包含手机采集和下载。'
-        : source +
-          ' 往返延迟 ' +
-          delay.textContent +
-          ' · ' +
-          (rtc
-            ? '视频 RTP ' + loss.textContent + '，无新包时显示 —。'
-            : 'TCP 重传由系统处理，无法读取丢包率。')
+        : 'WebSocket 往返延迟 ' + delay.textContent + '，不含手机处理与视频解码。'
     }
   }
   function reset() {
-    media = control = last = current = undefined
-    rtc = false
+    last = undefined
     path.textContent = '—'
     protocol.textContent = ''
     info.hidden = true
@@ -192,23 +214,16 @@ export function linkStats(path, protocol, delay, loss, info) {
   reset()
   return {
     reset,
-    route(name, transport) {
-      const next = transport?.toUpperCase() || '…'
-      if (name === path.textContent && next === protocol.textContent) return
-      rtc = name === 'WebRTC'
-      media = last = current = undefined
+    route(name) {
+      if (name === path.textContent) return
+      last = undefined
       path.textContent = name
-      protocol.textContent = next
+      protocol.textContent = 'TCP'
       info.hidden = false
-      loss.title = rtc ? '最近一秒视频 RTP 丢包率，无有效样本时显示 —' : 'TCP 不提供网络丢包率'
       render(performance.now())
     },
     timing(ms) {
-      if (Number.isFinite(ms) && ms >= 0) control = { ms, at: performance.now() }
-    },
-    receiver(sample, seconds) {
-      current = sample
-      if (Number.isFinite(seconds) && seconds >= 0) media = { ms: seconds * 1000, at: performance.now() }
+      if (Number.isFinite(ms) && ms >= 0) last = { ms, at: performance.now() }
     },
     render,
   }
@@ -259,7 +274,7 @@ export function rotationPanel({ select, force, status, apply }, request) {
       status.textContent = '无法确认方向，请检查手机连接和系统支持。'
     } finally {
       if (id === revision) {
-        apply.textContent = select.disabled ? '重新读取' : '应用方向'
+        apply.textContent = select.disabled ? '重新读取' : '应用'
         apply.disabled = false
       }
     }

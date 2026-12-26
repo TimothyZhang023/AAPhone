@@ -1,4 +1,8 @@
+mod reconnect;
+mod resources;
+mod transfer;
 use anyhow::{Context, Result, bail, ensure};
+pub use resources::Resources;
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -16,11 +20,15 @@ use tokio::{
     sync::Mutex,
     time::timeout,
 };
+pub use transfer::is_apk;
 
 #[derive(Clone, Debug)]
 pub struct Adb {
     path: Arc<PathBuf>,
+    local_server: bool,
+    pub(crate) port: Option<u16>,
     identities: Arc<Mutex<HashMap<String, Identity>>>,
+    resources: Arc<Mutex<resources::Sampler>>,
 }
 
 #[derive(Clone, Debug)]
@@ -131,6 +139,10 @@ pub fn parse_devices(output: &str) -> Vec<Device> {
 }
 
 pub fn resolve(devices: &[Device], requested: Option<&str>) -> Result<String> {
+    Ok(selected(devices, requested)?.serial.clone())
+}
+
+pub fn selected<'a>(devices: &'a [Device], requested: Option<&str>) -> Result<&'a Device> {
     if let Some(serial) = requested.filter(|s| !s.is_empty()) {
         let device = devices
             .iter()
@@ -141,7 +153,7 @@ pub fn resolve(devices: &[Device], requested: Option<&str>) -> Result<String> {
             "设备状态为 {}，请先解锁并确认调试连接",
             device.state
         );
-        return Ok(device.serial.clone());
+        return Ok(device);
     }
     let mut ready = devices.iter().filter(|d| d.state == "device");
     let first = ready
@@ -151,7 +163,7 @@ pub fn resolve(devices: &[Device], requested: Option<&str>) -> Result<String> {
         ready.next().is_none(),
         "发现多台设备，请指定 serial 或在 AAPhone 中选择设备"
     );
-    Ok(first.serial.clone())
+    Ok(first)
 }
 
 /// The target is a phone on a private network. The ADB server itself stays on loopback.
@@ -218,33 +230,57 @@ impl Adb {
             places.push(home.join("Android/Sdk/platform-tools"));
             places.push(home.join("Library/Android/sdk/platform-tools"));
         }
+        #[cfg(unix)]
+        places.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
         let paths = env::var_os("PATH").unwrap_or_default();
         places.extend(
             env::split_paths(&paths)
                 .filter(|p| p.join("scrcpy.exe").is_file() || p.join("scrcpy").is_file()),
         );
         places.extend(env::split_paths(&paths));
-        Self::at(
+        let mut adb = Self::at(
             places
                 .into_iter()
                 .map(|p| p.join(exe))
                 .find(|p| p.is_file())
                 .unwrap_or_else(|| exe.into()),
-        )
+        );
+        adb.local_server = true;
+        adb
     }
 
     pub fn at(path: PathBuf) -> Self {
         Self {
             path: Arc::new(path),
+            local_server: false,
+            port: None,
             identities: Arc::default(),
+            resources: Arc::default(),
         }
     }
+    pub(crate) fn with_port(mut self, port: Option<u16>) -> Self {
+        self.port = port;
+        self
+    }
+
+    pub fn server_port(&self) -> Result<u16> {
+        Ok(crate::transport::address(self.port)?.port())
+    }
+
     pub fn path(&self) -> &Path {
         self.path.as_path()
     }
 
     fn command(&self, serial: Option<&str>) -> Command {
         let mut cmd = Command::new(self.path());
+        if let Some(port) = self.port {
+            // Keep command-line and direct socket transports on the same loopback daemon.
+            cmd.env_remove("ADB_SERVER_SOCKET")
+                .env_remove("ANDROID_ADB_SERVER_ADDRESS")
+                .env_remove("ANDROID_ADB_SERVER_PORT")
+                .arg("-P")
+                .arg(port.to_string());
+        }
         #[cfg(windows)]
         {
             cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
@@ -291,7 +327,7 @@ impl Adb {
             .await
             .context("ADB 请求超时，请检查手机连接")??;
         if !out.status.success() {
-            if input.is_some() {
+            if args.first().is_some_and(|arg| arg.as_ref() == "pair") {
                 bail!("无线配对失败，请核对配对端口和配对码");
             }
             let msg = clean_message(if out.stderr.is_empty() {
@@ -304,19 +340,27 @@ impl Adb {
         Ok(out.stdout)
     }
 
-    pub async fn devices(&self) -> Result<Vec<Device>> {
-        // The monitor and the first MCP request can arrive together. Serialize discovery
-        // before spawning adb so both don't try to start a daemon on the same port.
-        let mut cache = self.identities.lock().await;
+    async fn list_devices(&self) -> Result<Vec<u8>> {
+        if self.local_server
+            && let Ok(bytes) = crate::transport::devices(self.port).await
+        {
+            return Ok(bytes);
+        }
         let args = &["devices", "-l"];
-        let output = match self.run(None, args, 9, None).await {
+        match self.run(None, args, 9, None).await {
             Err(e) if e.to_string().contains("failed to start daemon") => {
                 // Another process (for example the desktop) may have won the startup race.
                 tokio::time::sleep(Duration::from_millis(450)).await;
-                self.run(None, args, 9, None).await?
+                self.run(None, args, 9, None).await
             }
-            other => other?,
-        };
+            other => other,
+        }
+    }
+
+    pub async fn devices(&self) -> Result<Vec<Device>> {
+        // Serialize discovery so concurrent calls cannot both start the daemon.
+        let mut cache = self.identities.lock().await;
+        let output = self.list_devices().await?;
         let devices = parse_devices(&String::from_utf8_lossy(&output));
         // A new transport ID invalidates the cache even if a wireless address is reused.
         cache.retain(|serial, id| {
@@ -427,24 +471,31 @@ impl Adb {
 
     pub async fn install_companion(&self, serial: &str, apk: &Path) -> Result<()> {
         ensure!(apk.is_file(), "未找到随附的 AAPhone 安装包");
-        let out = self
-            .run(
-                Some(serial),
-                &[OsStr::new("install"), OsStr::new("-r"), apk.as_os_str()],
-                100,
-                None,
-            )
-            .await?;
-        ensure!(
-            String::from_utf8_lossy(&out).contains("Success"),
-            "安装未完成。{}",
-            clean_message(&out)
-        );
+        self.install_apk(serial, apk, 100).await?;
         self.shell(
             serial,
             &["am", "start", "-n", "dev.aaphone.bridge/.MainActivity"],
         )
         .await?;
+        Ok(())
+    }
+
+    async fn install_apk(&self, serial: &str, apk: &Path, seconds: u64) -> Result<()> {
+        let out = self
+            .run(
+                Some(serial),
+                &[OsStr::new("install"), OsStr::new("-r"), apk.as_os_str()],
+                seconds,
+                None,
+            )
+            .await?;
+        ensure!(
+            String::from_utf8_lossy(&out)
+                .lines()
+                .any(|line| line.trim() == "Success"),
+            "安装未完成。{}",
+            clean_message(&out)
+        );
         Ok(())
     }
 

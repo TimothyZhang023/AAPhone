@@ -1,17 +1,18 @@
-use super::{Service, access::Grant, audio, rtc, stream};
+use super::{Service, access::Grant, audio, stream};
 use aaphone_core::{
-    android::Action,
+    android::{Action, Key},
     mirror::{AudioCodec, VideoCodec, VideoConfig, VideoOptions},
 };
 use axum::{
     Extension, Json, Router,
     body::Body,
-    extract::{DefaultBodyLimit, Query, Request, State, WebSocketUpgrade},
+    extract::{DefaultBodyLimit, Query, Request, State, WebSocketUpgrade, ws::Message},
     http::{HeaderMap, Method, StatusCode as Code, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use futures_util::{SinkExt, StreamExt};
 use hyper::server::conn::http1;
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
@@ -59,17 +60,13 @@ pub(super) async fn run(listener: TcpListener, tls: TlsAcceptor, app: App) {
         };
         let _ = socket.set_nodelay(true);
         let tls = tls.clone();
-        let rtc_tcp = app.rtc_tcp.clone();
         let closed = app.shutdown.clone();
         let router = router.clone().layer(Extension(peer));
         tokio::spawn(async move {
             let _permit = permit;
             let connection = async {
-                let handshake = async {
-                    let socket = rtc_tcp.https(socket).await?;
-                    tls.accept(socket).await.ok()
-                };
-                let Ok(Some(socket)) = timeout(Duration::from_secs(6), handshake).await else {
+                let Ok(Ok(socket)) = timeout(Duration::from_secs(6), tls.accept(socket)).await
+                else {
                     return;
                 };
                 let mut builder = http1::Builder::new();
@@ -88,101 +85,65 @@ pub(super) async fn run(listener: TcpListener, tls: TlsAcceptor, app: App) {
     }
 }
 
-fn static_file(mime: &'static str, content: &'static str) -> Response {
-    ([(header::CONTENT_TYPE, mime)], content).into_response()
-}
-fn routes(app: App) -> Router {
-    Router::new()
-        .route(
+// Only these embedded web assets are public. No filesystem or desktop IPC route.
+fn assets() -> Router<App> {
+    const JS: &str = "text/javascript; charset=utf-8";
+    const CSS: &str = "text/css; charset=utf-8";
+    let mut router = Router::new();
+    for (path, mime, content) in [
+        (
             "/",
-            get(|| async {
-                static_file(
-                    "text/html; charset=utf-8",
-                    include_str!("../../../remote/index.html"),
-                )
-            }),
-        )
-        .route(
+            "text/html; charset=utf-8",
+            include_str!("../../../remote/index.html"),
+        ),
+        ("/theme.css", CSS, include_str!("../../../remote/theme.css")),
+        (
             "/remote.css",
-            get(|| async {
-                static_file(
-                    "text/css; charset=utf-8",
-                    include_str!("../../../remote/remote.css"),
-                )
-            }),
-        )
-        .route(
+            CSS,
+            include_str!("../../../remote/remote.css"),
+        ),
+        (
             "/remote.mjs",
-            get(|| async {
-                static_file(
-                    "text/javascript; charset=utf-8",
-                    include_str!("../../../remote/remote.mjs"),
-                )
-            }),
-        )
-        .route(
-            "/audio.mjs",
-            get(|| async {
-                static_file(
-                    "text/javascript; charset=utf-8",
-                    include_str!("../../../remote/audio.mjs"),
-                )
-            }),
-        )
-        .route(
-            "/input.mjs",
-            get(|| async {
-                static_file(
-                    "text/javascript; charset=utf-8",
-                    include_str!("../../../remote/input.mjs"),
-                )
-            }),
-        )
-        .route(
+            JS,
+            include_str!("../../../remote/remote.mjs"),
+        ),
+        ("/audio.mjs", JS, include_str!("../../../remote/audio.mjs")),
+        ("/input.mjs", JS, include_str!("../../../remote/input.mjs")),
+        (
             "/display.mjs",
-            get(|| async {
-                static_file(
-                    "text/javascript; charset=utf-8",
-                    include_str!("../../../remote/display.mjs"),
-                )
-            }),
-        )
-        .route(
-            "/rtc.mjs",
-            get(|| async {
-                static_file(
-                    "text/javascript; charset=utf-8",
-                    include_str!("../../../remote/rtc.mjs"),
-                )
-            }),
-        )
-        .route(
-            "/mse.mjs",
-            get(|| async {
-                static_file(
-                    "text/javascript; charset=utf-8",
-                    include_str!("../../../remote/mse.mjs"),
-                )
-            }),
-        )
-        .route(
+            JS,
+            include_str!("../../../remote/display.mjs"),
+        ),
+        (
+            "/resources.mjs",
+            JS,
+            include_str!("../../../remote/resources.mjs"),
+        ),
+        ("/mse.mjs", JS, include_str!("../../../remote/mse.mjs")),
+        (
             "/app.webmanifest",
-            get(|| async {
-                static_file(
-                    "application/manifest+json",
-                    include_str!("../../../remote/app.webmanifest"),
-                )
-            }),
-        )
-        .route(
-            "/icon.png",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "image/png")],
-                    include_bytes!("../../icons/icon.png").as_slice(),
-                )
-            }),
-        )
+            "application/manifest+json",
+            include_str!("../../../remote/app.webmanifest"),
+        ),
+    ] {
+        router = router.route(
+            path,
+            get(move || async move { ([(header::CONTENT_TYPE, mime)], content) }),
+        );
+    }
+    router.route(
+        "/icon.png",
+        get(|| async {
+            (
+                [(header::CONTENT_TYPE, "image/png")],
+                include_bytes!("../../icons/icon.png").as_slice(),
+            )
+        }),
+    )
+}
+
+fn routes(app: App) -> Router {
+    assets()
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/status", get(status))
@@ -191,6 +152,7 @@ fn routes(app: App) -> Router {
         .route("/api/rotation", post(rotation))
         .route("/api/stream", get(websocket))
         .route("/api/audio", get(sound))
+        .route("/api/display-off", get(display_off))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
@@ -206,7 +168,7 @@ fn approved(peer: Peer, method: &Method, path: &str, h: &HeaderMap) -> Option<St
         return None;
     }
     let origin = format!("https://{host}");
-    let stream = matches!(path, "/api/stream" | "/api/audio");
+    let stream = matches!(path, "/api/stream" | "/api/audio" | "/api/display-off");
     if let Some(value) = h.get(header::ORIGIN) {
         if value.to_str().ok()? != origin {
             return None;
@@ -279,8 +241,28 @@ async fn logout(
     Ok(([(header::SET_COOKIE, value)], Code::NO_CONTENT).into_response())
 }
 
-async fn status(State(app): State<App>) -> Json<Value> {
-    Json(json!({"model":app.model,"online":app.target().await.is_ok()}))
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct StatusOptions {
+    resources: bool,
+}
+
+async fn status(
+    State(app): State<App>,
+    Extension(grant): Extension<Grant>,
+    Query(options): Query<StatusOptions>,
+) -> Result<Json<Value>, Code> {
+    let target = tokio::select! {
+        _ = grant.ended() => return Err(Code::UNAUTHORIZED),
+        result = app.target() => result.ok(),
+    };
+    let resources = match &target {
+        Some(device) if options.resources => app.host.adb.resources(device).await,
+        _ => None,
+    };
+    Ok(Json(
+        json!({"model":app.model, "online":target.is_some(), "resources":resources}),
+    ))
 }
 async fn frame(
     State(app): State<App>,
@@ -346,7 +328,12 @@ async fn input(
     tokio::select! {
         biased;
         _=grant.ended()=>Err(Code::UNAUTHORIZED),
-        r=app.host.adb.act(&app.serial,action)=>r.map(|_|Code::NO_CONTENT).map_err(|_|Code::UNPROCESSABLE_ENTITY)
+        r=async {
+            if matches!(action, Action::Key { key: Key::Wake }) {
+                app.pool.displays.restore(&app.serial).await;
+            }
+            app.host.adb.act(&app.serial,action).await
+        }=>r.map(|_|Code::NO_CONTENT).map_err(|_|Code::UNPROCESSABLE_ENTITY)
     }
 }
 
@@ -359,15 +346,10 @@ struct StreamOptions {
     codec: VideoCodec,
     mbps: u16,
     adaptive: Option<String>,
-    rtc: Option<String>,
-    transport: Option<rtc::Transport>,
 }
 impl StreamOptions {
     fn resolve(self) -> Result<VideoConfig, Code> {
         if !matches!(self.jpeg.as_deref(), None | Some("1"))
-            || !matches!(self.rtc.as_deref(), None | Some("1"))
-            || self.rtc.is_some() && self.jpeg.is_some()
-            || self.transport.is_some() && self.rtc.is_none()
             || !matches!(self.adaptive.as_deref(), None | Some("1"))
             || (self.adaptive.is_some() && (self.jpeg.is_some() || self.mbps != 0))
         {
@@ -390,6 +372,55 @@ struct AudioOptions {
     codec: AudioCodec,
 }
 
+// This socket owns a display handle, never a video encoder. Closing a tab,
+// losing the connection or revoking the browser all release the handle.
+async fn display_off(
+    State(app): State<App>,
+    Extension(grant): Extension<Grant>,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, Code> {
+    app.target().await.map_err(|_| Code::CONFLICT)?;
+    Ok(upgrade
+        .max_message_size(32)
+        .max_frame_size(32)
+        .on_upgrade(move |socket| async move {
+            let Ok(_permit) = app.displays.try_acquire() else {
+                return;
+            };
+            let (mut output, mut input) = socket.split();
+            let incoming = async {
+                while let Ok(Some(Ok(Message::Text(text)))) =
+                    timeout(Duration::from_secs(15), input.next()).await
+                {
+                    if text != "keepalive" {
+                        break;
+                    }
+                }
+            };
+            let hold = async {
+                let Ok(_display) = app.pool.displays.blank(&app.host, &app.serial).await else {
+                    return;
+                };
+                if output.send(Message::Text("ready".into())).await.is_err() {
+                    return;
+                }
+                loop {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    if app.target().await.is_err() {
+                        break;
+                    }
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = app.shutdown.cancelled() => {},
+                _ = grant.ended() => {},
+                _ = incoming => {},
+                _ = hold => {},
+            }
+        }))
+}
+
 async fn sound(
     State(app): State<App>,
     Extension(grant): Extension<Grant>,
@@ -406,7 +437,6 @@ async fn sound(
 async fn websocket(
     State(app): State<App>,
     Extension(grant): Extension<Grant>,
-    Extension(peer): Extension<Peer>,
     Query(options): Query<StreamOptions>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Code> {
@@ -417,13 +447,6 @@ async fn websocket(
     } else {
         stream::Adaptation::Bitrate
     };
-    let endpoint = options.rtc.as_ref().map(|_| rtc::Endpoint {
-        local: peer.local,
-        peer: peer.ip,
-        codec: options.codec,
-        transport: options.transport,
-    });
-    let limit = if endpoint.is_some() { 32 * 1024 } else { 2048 };
     let config = options.resolve()?;
     // Two browsers may be watching while one replaces its socket to select
     // another quality. Let the closing connection release its slot first.
@@ -436,17 +459,32 @@ async fn websocket(
     .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     app.target().await.map_err(|_| Code::CONFLICT)?;
     Ok(upgrade
-        .max_message_size(limit)
-        .max_frame_size(limit)
+        .max_message_size(2048)
+        .max_frame_size(2048)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            stream::session(socket, app, grant, config, adaptation, endpoint).await;
+            stream::session(socket, app, grant, config, adaptation).await;
         }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn status_only_accepts_an_optional_resource_flag() {
+        fn parse(uri: &str) -> Option<bool> {
+            Query::<StatusOptions>::try_from_uri(&uri.parse().unwrap())
+                .ok()
+                .map(|q| q.resources)
+        }
+        assert_eq!(parse("/api/status"), Some(false));
+        assert_eq!(parse("/api/status?resources=true"), Some(true));
+        assert_eq!(parse("/api/status?resources=false"), Some(false));
+        assert_eq!(parse("/api/status?serial=other"), None);
+        assert_eq!(parse("/api/status?resources=other"), None);
+        assert_eq!(parse("/api/status?resources=true&resources=false"), None);
+    }
+
     #[test]
     fn validate_stream_query_before_allocating_a_video_slot() {
         fn parse(query: &str) -> Result<VideoConfig, Code> {
@@ -461,19 +499,9 @@ mod tests {
         assert_ne!(parse("codec=h265"), parse("codec=h264"));
         assert!(parse("size=1080&jpeg=1").unwrap().jpeg());
         assert_eq!(parse("codec=h265&adaptive=1"), parse("codec=h265"));
-        assert_eq!(parse("rtc=1"), parse(""));
-        assert_eq!(parse("rtc=1&codec=h265"), parse("codec=h265"));
-        assert!(parse("rtc=1&mbps=6&size=1080&fps=30").is_ok());
-        assert_eq!(parse("rtc=1&transport=tcp"), parse(""));
-        assert_eq!(parse("rtc=1&transport=udp&codec=h265"), parse("codec=h265"));
         for bad in [
+            "rtc=1",
             "transport=tcp",
-            "jpeg=1&transport=udp",
-            "rtc=1&transport=unknown",
-            "rtc=1&transport=udp&transport=tcp",
-            "rtc=0",
-            "rtc=1&jpeg=1",
-            "rtc=1&codec=h265&jpeg=1",
             "adaptive=0",
             "adaptive=1&mbps=8",
             "jpeg=1&adaptive=1",
@@ -527,6 +555,7 @@ mod tests {
         assert!(approved(peer, &Method::POST, "/api/input", &h).is_none());
         assert!(approved(peer, &Method::GET, "/api/stream", &h).is_none());
         assert!(approved(peer, &Method::GET, "/api/audio", &h).is_none());
+        assert!(approved(peer, &Method::GET, "/api/display-off", &h).is_none());
         h.insert(header::ORIGIN, "https://other.invalid".parse().unwrap());
         assert!(approved(peer, &Method::GET, "/api/stream", &h).is_none());
         assert!(approved(peer, &Method::GET, "/api/audio", &h).is_none());
@@ -535,6 +564,7 @@ mod tests {
         assert!(approved(peer, &Method::POST, "/api/input", &h).is_some());
         h.remove("x-aaphone");
         assert!(approved(peer, &Method::GET, "/api/audio", &h).is_some());
+        assert!(approved(peer, &Method::GET, "/api/display-off", &h).is_some());
         assert!(approved(peer, &Method::POST, "/api/input", &h).is_none());
         h.insert(header::HOST, "other.invalid".parse().unwrap());
         assert!(approved(peer, &Method::GET, "/", &h).is_none());

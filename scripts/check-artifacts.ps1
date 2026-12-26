@@ -55,6 +55,7 @@ $portable = $bundled + @(
     'crates/core/assets/scrcpy-LICENSE.txt'
     'scripts/install-plugin.ps1'
     'scripts/plugin-files.ps1'
+    'scripts/plugin-files.json'
     'scripts/check-phone.mjs'
     'scripts/check-codex.mjs'
     '.agents/plugins/marketplace.json'

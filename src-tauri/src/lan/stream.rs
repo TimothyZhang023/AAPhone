@@ -1,11 +1,10 @@
 use super::{
     Service,
     access::Grant,
-    flow::{AutoRate, TcpDelivery, UdpDelivery, Window},
-    rtc,
+    flow::{AutoRate, Window},
 };
 use crate::capture::{Controller, Feed, Frame};
-use aaphone_core::mirror::{MIN_AUTO_BITRATE, StreamInput, Touch, TouchAction, VideoConfig};
+use aaphone_core::mirror::{StreamInput, Touch, TouchAction, VideoConfig};
 use anyhow::Result;
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt, future::BoxFuture};
@@ -111,11 +110,7 @@ impl Active {
     }
 }
 
-pub(super) enum Feedback {
-    Path(&'static str),
-    Report { rtt: Option<Duration>, loss: f32 },
-    ReceiverLoss(u32),
-    Received(u64, Instant),
+enum Feedback {
     Delivered(u64, Instant),
     Pong(u32, Instant),
     Resync,
@@ -210,16 +205,16 @@ struct Switch<'a> {
 }
 
 impl<'a> Switch<'a> {
-    fn new(app: &'a Service, config: VideoConfig, rtc: bool) -> Self {
+    fn new(app: &'a Service, config: VideoConfig) -> Self {
         Self {
             rate: config.bitrate(),
-            opening: Box::pin(app.pool.viewer(&app.host.adb, &app.serial, config, rtc)),
+            opening: Box::pin(app.pool.viewer(&app.host.adb, &app.serial, config)),
             ready: None,
             deadline: Instant::now() + Duration::from_secs(5),
         }
     }
 
-    async fn next(&mut self, full: bool, tcp: bool) -> Result<Candidate> {
+    async fn next(&mut self, full: bool) -> Result<Candidate> {
         if self.ready.is_none() {
             self.ready = Some(timeout_at(self.deadline, &mut self.opening).await??);
         }
@@ -228,7 +223,6 @@ impl<'a> Switch<'a> {
             return std::future::pending().await;
         }
         let (feed, _) = self.ready.as_mut().unwrap();
-        feed.set_tcp(tcp);
         let first = timeout_at(self.deadline, feed.next_frame()).await??;
         let (feed, controller) = self.ready.take().unwrap();
         Ok((feed, controller, first))
@@ -241,37 +235,8 @@ pub(super) async fn session(
     grant: Grant,
     config: VideoConfig,
     adaptation: Adaptation,
-    endpoint: Option<rtc::Endpoint>,
 ) {
-    let link = if let Some(peer) = endpoint {
-        let result = tokio::select! {
-            _ = app.shutdown.cancelled() => return,
-            _ = grant.ended() => return,
-            result = timeout(Duration::from_secs(8), rtc::Link::open(&mut socket, peer, &app.rtc_tcp)) => result,
-        };
-        match result {
-            Ok(Ok(link)) if app.target().await.is_ok() => Some(link),
-            Err(_) => {
-                let _ = socket.send(Message::Text("rtc-timeout".into())).await;
-                return;
-            }
-            _ => {
-                let _ = socket.send(Message::Text("unavailable".into())).await;
-                return;
-            }
-        }
-    } else {
-        None
-    };
-    let config = if link.as_ref().is_some_and(rtc::Link::requires_baseline) {
-        config.h264_baseline()
-    } else {
-        config
-    };
-    let session = app
-        .pool
-        .viewer(&app.host.adb, &app.serial, config, link.is_some())
-        .await;
+    let session = app.pool.viewer(&app.host.adb, &app.serial, config).await;
     let Ok((mut video, control)) = session else {
         let _ = socket.send(Message::Text("unavailable".into())).await;
         return;
@@ -283,23 +248,11 @@ pub(super) async fn session(
         contact: None,
     });
     let (notify, mut feedback) = mpsc::channel(16);
-    let rtc = link.is_some();
-    video.set_tcp(!rtc);
-    let (media, packets) = mpsc::channel(1);
-    let relay = async {
-        if let Some(link) = link {
-            let _ = link.run(packets, notify.clone()).await;
-        } else {
-            std::future::pending::<()>().await;
-        }
-    };
     let frames = async {
         let mut probe = Probe::default();
         let mut ticks = interval(Duration::from_secs(1));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut window = Window::new(config.jpeg());
-        let mut tcp = None::<TcpDelivery>;
-        let mut udp = None::<UdpDelivery>;
         let scaled = adaptation == Adaptation::BitrateAndSize;
         let mut bitrate = AutoRate::new(
             config.bitrate(),
@@ -315,10 +268,7 @@ pub(super) async fn session(
                 .as_ref()
                 .map_or(bitrate.current(), |next| next.rate.min(bitrate.current()));
             let reducing = sending_rate < bitrate.current();
-            let blocked = tcp
-                .as_ref()
-                .and_then(|delivery| delivery.blocked_until(sending_rate, Instant::now()));
-            let full = blocked.is_some() || window.full(sending_rate);
+            let full = window.full(sending_rate);
             let frame = tokio::select! {
                 biased;
                 event = feedback.recv() => {
@@ -338,18 +288,6 @@ pub(super) async fn session(
                             }
                             continue;
                         }
-                        Some(Feedback::Path(transport)) => {
-                            tcp = (transport == "tcp").then(TcpDelivery::default);
-                            udp = (transport == "udp" && adaptation != Adaptation::Fixed)
-                                .then(UdpDelivery::default);
-                            video.set_tcp(tcp.is_some());
-                            let status = serde_json::json!({ "transport": transport });
-                            let send = output.send(Message::Text(status.to_string().into()));
-                            if !matches!(timeout(Duration::from_secs(5), send).await, Ok(Ok(()))) {
-                                break;
-                            }
-                            None
-                        }
                         Some(Feedback::Resync) => { video.resync(); None },
                         Some(Feedback::Delivered(sequence, at)) => {
                             let current = bitrate.current();
@@ -360,37 +298,13 @@ pub(super) async fn session(
                                 active.then(|| bitrate.observe(sample, at)).flatten()
                             })
                         }
-                        Some(Feedback::Received(total, at)) => tcp.as_mut()
-                            .and_then(|delivery| delivery.received(total, at, bitrate.current(), since.filter(|_|active)))
-                            .and_then(|kbps| bitrate.receiver_limit(kbps, at)),
-                        Some(Feedback::Report { rtt, loss }) => {
-                            let now = Instant::now();
-                            if let Some(udp) = &mut udp
-                                && since.is_some() && bitrate.current() == MIN_AUTO_BITRATE
-                            {
-                                udp.report(loss, rtt, now);
-                            }
-                            active.then(|| bitrate.observe_rtcp(rtt, loss, now)).flatten()
-                        }
-                        Some(Feedback::ReceiverLoss(kbps)) => {
-                            let now = Instant::now();
-                            if let Some(udp) = &mut udp && since.is_some() {
-                                udp.loss_hint(kbps, now);
-                            }
-                            active.then(|| bitrate.receiver_limit(kbps, now)).flatten()
-                        }
                         None => break,
                     };
-                    // Low loss while UDP is paced below the floor or TCP is
-                    // blocked on receiver progress is not spare capacity.
                     if let Some(rate) = target
-                        && (rate < bitrate.current() || (blocked.is_none()
-                            && udp.as_ref().and_then(|u| u.pacing(bitrate.current(), Instant::now()))
-                                .is_none_or(|pace| pace >= bitrate.current())
-                            && control.lock().await.contact.is_none()))
+                        && (rate < bitrate.current() || control.lock().await.contact.is_none())
                     {
                         let requested = config.for_bandwidth(rate, scaled);
-                        switching = Some(Switch::new(&app, requested, rtc));
+                        switching = Some(Switch::new(&app, requested));
                     }
                     continue;
                 }
@@ -404,7 +318,7 @@ pub(super) async fn session(
                     continue;
                 }
                 result = async {
-                    switching.as_mut().unwrap().next(full, !rtc || tcp.is_some()).await
+                    switching.as_mut().unwrap().next(full).await
                 }, if switching.is_some() => {
                     let rate = switching.take().unwrap().rate;
                     let mut active = control.lock().await;
@@ -430,7 +344,6 @@ pub(super) async fn session(
                     },
                     Err(_) => break,
                 },
-                _ = async { tokio::time::sleep_until(blocked.unwrap()).await }, if blocked.is_some() => continue,
                 _ = sleep(Duration::from_secs(8)), if full => break,
             };
             let now = Instant::now();
@@ -453,19 +366,6 @@ pub(super) async fn session(
                     last_report = Some(now);
                     reported = stats;
                 }
-                if rtc {
-                    if let Some(delivery) = tcp.as_mut() {
-                        delivery.push(frame.payload_size());
-                    }
-                    let pace = udp
-                        .as_ref()
-                        .and_then(|delivery| delivery.pacing(bitrate.current(), now));
-                    media
-                        .send((frame, bitrate.current(), pace))
-                        .await
-                        .map_err(|_| anyhow::anyhow!("media closed"))?;
-                    return Ok::<(), anyhow::Error>(());
-                }
                 let key = !config.jpeg() && frame.is_keyframe();
                 let mut bytes = 0;
                 for packet in frame.packets() {
@@ -478,7 +378,7 @@ pub(super) async fn session(
                 output
                     .send(Message::Ping(sequence.to_be_bytes().to_vec().into()))
                     .await?;
-                Ok(())
+                Ok::<(), axum::Error>(())
             };
             if !matches!(timeout(Duration::from_secs(5), send).await, Ok(Ok(()))) {
                 break;
@@ -495,23 +395,13 @@ pub(super) async fn session(
                 Message::Text(data) if data.as_str() == "sync" && !config.jpeg() => {
                     let _ = notify.try_send(Feedback::Resync);
                 }
-                Message::Text(data) if rtc && data.len() <= 16 && data.starts_with("rtc-loss:") => {
-                    if let Ok(kbps) = data[9..].parse() {
-                        let _ = notify.try_send(Feedback::ReceiverLoss(kbps));
-                    }
-                }
-                Message::Text(data) if rtc && data.len() <= 27 && data.starts_with("rtc-rx:") => {
-                    if let Ok(total) = data[7..].parse() {
-                        let _ = notify.try_send(Feedback::Received(total, Instant::now()));
-                    }
-                }
                 Message::Pong(bytes) if bytes.len() == 4 => {
                     if let Ok(id) = bytes.as_ref().try_into() {
                         let _ =
                             notify.try_send(Feedback::Pong(u32::from_be_bytes(id), Instant::now()));
                     }
                 }
-                Message::Pong(bytes) if !rtc => {
+                Message::Pong(bytes) if bytes.len() == 8 => {
                     if let Ok(id) = bytes.as_ref().try_into() {
                         let _ = notify
                             .try_send(Feedback::Delivered(u64::from_be_bytes(id), Instant::now()));
@@ -575,7 +465,6 @@ pub(super) async fn session(
         _=app.shutdown.cancelled()=>{},
         _=grant.ended()=>{},
         _=watch_target=>{},
-        _=relay=>{},
         _=frames=>{},
         _=gestures=>{},
         _=incoming=>{},

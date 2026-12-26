@@ -17,7 +17,11 @@ use uuid::Uuid;
 const COOKIE: &str = "__Host-aaphone";
 const SESSION_SECONDS: u64 = 8 * 60 * 60;
 const REMEMBER_SECONDS: u64 = 30 * 24 * 60 * 60;
-const FILE: &str = "lan-browsers.dpapi";
+const FILE: &str = if cfg!(windows) {
+    "lan-browsers.dpapi"
+} else {
+    "lan-browsers.secure"
+};
 type TokenId = [u8; 32];
 fn digest(raw: &str) -> TokenId {
     Sha256::digest(raw.as_bytes()).into()

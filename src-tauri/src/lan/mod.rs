@@ -7,7 +7,6 @@ use crate::capture::Pool;
 mod flow;
 mod http;
 mod identity;
-mod rtc;
 mod stream;
 use self::{access::Access, identity::Profile};
 use aaphone_core::Host;
@@ -26,8 +25,14 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-// A disposable test server must never take over an active desktop share.
-const PORT: u16 = if cfg!(test) { 18843 } else { 8843 };
+use crate::logs::record;
+use aaphone_core::preferences::{LogLevel, Preferences};
+
+async fn bind(port: u16) -> Result<TcpListener> {
+    TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
+        .await
+        .with_context(|| format!("无法监听局域网端口 {port}，请检查端口占用"))
+}
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 struct Network {
@@ -48,8 +53,8 @@ impl Network {
             && (8..=32).contains(&self.prefix)
             && ((u32::from(remote) ^ u32::from(self.ip)) >> (32 - self.prefix)) == 0
     }
-    fn url(self) -> String {
-        format!("https://{}:{PORT}", self.ip)
+    fn url(self, port: u16) -> String {
+        format!("https://{}:{port}", self.ip)
     }
 }
 
@@ -89,24 +94,22 @@ struct Service {
     serial: String,
     model: String,
     access: Access,
-    rtc_tcp: rtc::TcpHub,
     shutdown: CancellationToken,
     video: Arc<Semaphore>,
     audio: Semaphore,
+    displays: Semaphore,
     frames: Semaphore,
     input: Semaphore,
 }
 impl Service {
-    async fn target(&self) -> Result<()> {
-        ensure!(
-            !self.shutdown.is_cancelled() && self.host.target(None).await? == self.serial,
-            "分享的手机已断开或已切换"
-        );
-        Ok(())
+    async fn target(&self) -> Result<aaphone_core::adb::Device> {
+        ensure!(!self.shutdown.is_cancelled(), "分享已结束");
+        self.host.require_selected(&self.serial).await
     }
 }
 struct Running {
     service: Arc<Service>,
+    port: u16,
     task: JoinHandle<()>,
 }
 impl Drop for Running {
@@ -139,7 +142,7 @@ pub struct LanInfo {
     problem: Option<String>,
 }
 impl Inner {
-    fn status(&self) -> LanInfo {
+    fn status(&self, details: bool) -> LanInfo {
         let active = self.active.as_ref().filter(|s| !s.task.is_finished());
         let problem = if active.is_none() && self.profile.enabled && self.problem.is_none() {
             Some("监听已结束。请关闭后重新开启局域网访问。".to_string())
@@ -149,16 +152,17 @@ impl Inner {
         LanInfo {
             running: active.is_some(),
             enabled: self.profile.enabled,
-            url: active.map(|r| r.service.network.url()),
+            url: active.map(|r| r.service.network.url(r.port)),
             qr: active
-                .and_then(|r| qrcode::QrCode::new(r.service.network.url()).ok())
+                .filter(|_| details)
+                .and_then(|r| qrcode::QrCode::new(r.service.network.url(r.port)).ok())
                 .map(|code| {
                     code.into_colors()
                         .iter()
                         .map(|c| *c == qrcode::Color::Dark)
                         .collect()
                 }),
-            networks: networks(),
+            networks: if details { networks() } else { vec![] },
             fingerprint: self.profile.fingerprint(),
             model: self.profile.model.clone(),
             generated: self.profile.generated.is_some(),
@@ -184,11 +188,24 @@ impl Inner {
             Ok((profile, tls))
         })
         .await??;
-        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT))
-            .await
-            .context("无法监听局域网端口 8843，请检查端口占用")?;
+        let port = host.db.preferences()?.lan_port;
+        let listener = bind(port).await?;
         profile.save(&host.db.dir)?;
-        let access = Access::new(&profile, &host.db.dir);
+        self.profile = profile;
+        self.serve(host, network, port, listener, tls);
+        Ok(())
+    }
+
+    fn serve(
+        &mut self,
+        host: Host,
+        network: Network,
+        port: u16,
+        listener: TcpListener,
+        tls: tokio_rustls::TlsAcceptor,
+    ) {
+        let profile = &self.profile;
+        let access = Access::new(profile, &host.db.dir);
         let service = Arc::new(Service {
             pool: self.pool.clone(),
             host,
@@ -196,18 +213,21 @@ impl Inner {
             serial: profile.target.clone(),
             model: profile.model.clone(),
             access,
-            rtc_tcp: rtc::TcpHub::default(),
             shutdown: CancellationToken::new(),
             video: Arc::new(Semaphore::new(2)),
             audio: Semaphore::new(1),
+            displays: Semaphore::new(2),
             frames: Semaphore::new(2),
             input: Semaphore::new(1),
         });
         let task = tokio::spawn(http::run(listener, tls, service.clone()));
-        self.active = Some(Running { service, task });
+        self.active = Some(Running {
+            service,
+            task,
+            port,
+        });
         self.problem = None;
-        self.profile = profile;
-        Ok(())
+        record(LogLevel::Info, "lan.started");
     }
 }
 impl Lan {
@@ -217,6 +237,27 @@ impl Lan {
             ..Inner::default()
         })))
     }
+    // Stage the new socket before committing anything. An occupied port must
+    // leave the active session, stored port, QR code and all other settings intact.
+    pub async fn save_preferences(&self, host: &Host, prefs: Preferences) -> Result<()> {
+        prefs.validate()?;
+        let mut inner = self.0.lock().await;
+        let replacement = if let Some(running) = &inner.active
+            && running.port != prefs.lan_port
+            && !running.task.is_finished()
+        {
+            let socket = bind(prefs.lan_port).await?;
+            Some((running.service.network, socket, inner.profile.tls()?))
+        } else {
+            None
+        };
+        host.db.save_preferences(&prefs)?;
+        if let Some((network, socket, tls)) = replacement {
+            inner.serve(host.clone(), network, prefs.lan_port, socket, tls);
+        }
+        Ok(())
+    }
+
     pub async fn restore(self, host: Host) {
         let mut inner = self.0.lock().await;
         match Profile::load(&host.db.dir) {
@@ -226,10 +267,14 @@ impl Lan {
                     && let Some(network) = profile.network
                     && let Err(e) = inner.launch(host, profile, network).await
                 {
+                    record(LogLevel::Warn, "lan.restore_failed");
                     inner.problem = Some(e.to_string());
                 }
             }
-            Err(e) => inner.problem = Some(e.to_string()),
+            Err(e) => {
+                record(LogLevel::Warn, "lan.profile_unavailable");
+                inner.problem = Some(e.to_string());
+            }
         }
     }
 }
@@ -239,8 +284,8 @@ fn message(e: impl std::fmt::Display) -> String {
 }
 
 #[tauri::command]
-pub async fn lan_status(lan: State<'_, Lan>) -> Reply<LanInfo> {
-    Ok(lan.0.lock().await.status())
+pub async fn lan_status(lan: State<'_, Lan>, summary: Option<bool>) -> Reply<LanInfo> {
+    Ok(lan.0.lock().await.status(summary != Some(true)))
 }
 
 #[tauri::command]
@@ -251,21 +296,14 @@ pub async fn lan_enable(
     serial: String,
 ) -> Reply<LanInfo> {
     let mut inner = lan.0.lock().await;
+    record(LogLevel::Debug, "lan.start_requested");
     let network = networks()
         .into_iter()
         .find(|n| n.ip == ip)
         .ok_or("请选择当前网卡")?;
-    let devices = host.adb.devices().await.map_err(message)?;
-    if host.select(&devices, None).map_err(message)? != serial {
-        return Err("目标手机已切换，请重新确认".into());
-    }
+    let device = host.require_selected(&serial).await.map_err(message)?;
     let mut p = inner.profile.clone();
-    p.model = devices
-        .iter()
-        .find(|d| d.serial == serial)
-        .ok_or("请连接手机")?
-        .model
-        .clone();
+    p.model = device.model;
     if p.model == serial {
         p.model = "Android".into();
     }
@@ -279,7 +317,7 @@ pub async fn lan_enable(
         .launch(host.inner().clone(), p, network)
         .await
         .map_err(message)?;
-    Ok(inner.status())
+    Ok(inner.status(true))
 }
 
 #[tauri::command]
@@ -290,10 +328,11 @@ pub async fn lan_disable(lan: State<'_, Lan>, host: State<'_, Host>) -> Reply<La
         let _ = active.service.access.revoke_all();
         let _ = (&mut active.task).await;
     }
+    record(LogLevel::Info, "lan.stopped");
     inner.profile.enabled = false;
     inner.profile.save(&host.db.dir).map_err(message)?;
     inner.problem = None;
-    Ok(inner.status())
+    Ok(inner.status(true))
 }
 
 #[tauri::command]
@@ -327,7 +366,7 @@ pub async fn lan_change_password(
         active.service.access.replace(&p);
     }
     inner.profile = p;
-    Ok(inner.status())
+    Ok(inner.status(true))
 }
 
 #[tauri::command]
@@ -336,12 +375,62 @@ pub async fn lan_revoke(lan: State<'_, Lan>) -> Reply<LanInfo> {
     if let Some(active) = &inner.active {
         active.service.access.revoke_all().map_err(message)?;
     }
-    Ok(inner.status())
+    Ok(inner.status(true))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn live_port_change_updates_qr_and_preserves_service_on_bind_failure() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let host = Host {
+            db: aaphone_core::store::Store::open(dir.path())?,
+            adb: aaphone_core::adb::Adb::at(dir.path().join("not-an-adb")),
+        };
+        let lan = Lan::default();
+        let network = Network {
+            ip: Ipv4Addr::LOCALHOST,
+            prefix: 32,
+        };
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let old = listener.local_addr()?.port();
+        let prefs = Preferences {
+            lan_port: old,
+            ..Preferences::default()
+        };
+        host.db.save_preferences(&prefs)?;
+        let prev = {
+            let mut inner = lan.0.lock().await;
+            inner.profile.prepare(network)?;
+            inner.profile.enabled = true;
+            let tls = inner.profile.tls()?;
+            inner.serve(host.clone(), network, old, listener, tls);
+            inner.status(true)
+        };
+        let occupied = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+        let port = occupied.local_addr()?.port();
+        let changed = Preferences {
+            lan_port: port,
+            log_size_mb: 8,
+            ..prefs
+        };
+        assert!(lan.save_preferences(&host, changed).await.is_err());
+        assert_eq!(host.db.preferences()?, prefs);
+        let after_error = lan.0.lock().await.status(true);
+        assert!(after_error.running);
+        assert_eq!(after_error.url, prev.url);
+        assert_eq!(after_error.qr, prev.qr);
+        drop(occupied);
+        lan.save_preferences(&host, changed).await?;
+        let status = lan.0.lock().await.status(true);
+        assert!(status.running);
+        assert_eq!(status.url, Some(format!("https://127.0.0.1:{port}")));
+        assert_ne!(status.qr, prev.qr);
+        assert_eq!(host.db.preferences()?, changed);
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     #[ignore = "requires the selected phone, local Playwright browsers and a free port 18843"]
     async fn browser_phone_round_trip() -> Result<()> {
@@ -358,6 +447,11 @@ mod tests {
             .context("No matching LAN interface")?;
         let dir = tempfile::tempdir()?;
         host.db = Store::open(dir.path())?;
+        // A disposable test server must never take over an active desktop share.
+        host.db.save_preferences(&Preferences {
+            lan_port: 18843,
+            ..Preferences::default()
+        })?;
         host.db.save_settings(&Settings {
             selected: Some(serial.clone()),
             wireless: None,
@@ -412,7 +506,7 @@ mod tests {
         script.creation_flags(0x08000000);
         let mut child = script.spawn()?;
         // A disposable profile and a pipe keep the test credential out of argv, logs and source.
-        let fixture = serde_json::json!({"url":network.url(),"password":inner.profile.generated,
+        let fixture = serde_json::json!({"url":network.url(18843),"password":inner.profile.generated,
             "certificate":inner.profile.certificate});
         let mut pipe = child.stdin.take().unwrap();
         pipe.write_all(&serde_json::to_vec(&fixture)?).await?;

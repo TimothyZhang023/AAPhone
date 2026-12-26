@@ -2,10 +2,11 @@
 //! Only individually scoped ADB tunnels are used. Clipboard sync is disabled.
 mod audio;
 pub use audio::{Audio, AudioCodec};
+mod display;
+pub use display::{DisplayOff, Displays};
 mod packet;
 use crate::{adb::Adb, android::Key};
 use anyhow::{Context, Result, bail, ensure};
-pub use packet::VideoRecord;
 use serde::Deserialize;
 use std::{
     io::Write,
@@ -210,7 +211,6 @@ pub struct VideoConfig {
     fps: u16,
     bitrate: u32,
     jpeg: bool,
-    baseline: bool,
 }
 
 impl VideoOptions {
@@ -251,17 +251,10 @@ impl VideoOptions {
             fps,
             bitrate,
             jpeg,
-            baseline: false,
         })
     }
 }
 impl VideoConfig {
-    /// Limit Android to Baseline for H.264 receivers without High profile.
-    pub fn h264_baseline(mut self) -> Self {
-        self.baseline = self.codec == VideoCodec::H264 && !self.jpeg;
-        self
-    }
-
     pub fn jpeg(self) -> bool {
         self.jpeg
     }
@@ -284,8 +277,7 @@ impl VideoConfig {
         self.codec == VideoCodec::H265 && self.bitrate <= 4_000_000
     }
 
-    /// The desktop can borrow a compatible stream, even if RTC selected
-    /// a different AVC profile. Its decoder is fixed to the chosen codec.
+    /// Automatic previews may follow the bitrate of a compatible remote encoder.
     pub fn can_preview(self, other: Self, automatic: bool) -> bool {
         !other.jpeg
             && self.codec == other.codec
@@ -340,8 +332,6 @@ impl VideoConfig {
         // The JPEG converter always decodes the full chain locally.
         let profile = if self.jpeg {
             "profile=1,"
-        } else if self.baseline {
-            "profile=1,i-frame-interval=1,"
         } else if self.bitrate <= 8_000_000 {
             "i-frame-interval=1,"
         } else {
@@ -421,6 +411,7 @@ impl Drop for ServerJar {
 enum Channels {
     Mirror(Option<VideoConfig>),
     Output(AudioCodec),
+    Display,
 }
 
 impl Channels {
@@ -429,7 +420,7 @@ impl Channels {
             Self::Mirror(Some(video)) => {
                 format!("audio=false video=true {} control=true", video.arguments())
             }
-            Self::Mirror(None) => "audio=false video=false control=true".to_owned(),
+            Self::Mirror(None) | Self::Display => "audio=false video=false control=true".to_owned(),
             Self::Output(codec) => format!(
                 "audio=true video=false control=false audio_source=output audio_dup=false audio_codec={} audio_bit_rate=96000",
                 codec.name()
@@ -448,8 +439,9 @@ impl Channels {
         let remote = &jar.path;
         // All shell arguments here are generated constants, including the unique hex filename.
         let options = self.arguments();
+        let cleanup = matches!(self, Self::Display);
         let shell = format!(
-            "trap 'rm -f {remote}' EXIT; CLASSPATH={remote} app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid:08x} log_level=warn tunnel_forward=true {options} send_device_meta=false power_on=false clipboard_autosync=false cleanup=false"
+            "trap 'rm -f {remote}' EXIT; CLASSPATH={remote} app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid:08x} log_level=warn tunnel_forward=true {options} send_device_meta=false power_on=false clipboard_autosync=false cleanup={cleanup}"
         );
         let mut process = adb.launch(serial, &["shell", &shell])?;
         let result = timeout(Duration::from_secs(12), async {
@@ -458,7 +450,7 @@ impl Channels {
                 if let Some(exit) = process.try_wait()? {
                     bail!("手机端 scrcpy 服务已退出 ({exit})");
                 }
-                if let Ok(mut socket) = crate::transport::open(serial, &socket_name).await
+                if let Ok(mut socket) = crate::transport::open(adb.port, serial, &socket_name).await
                     && let Ok(0) = socket.read_u8().await
                 {
                     break socket;
@@ -466,7 +458,7 @@ impl Channels {
                 sleep(Duration::from_millis(65)).await;
             };
             let mut sockets = if let Self::Mirror(Some(config)) = self {
-                let second = crate::transport::open(serial, &socket_name).await?;
+                let second = crate::transport::open(adb.port, serial, &socket_name).await?;
                 let codec = first.read_u32().await?;
                 ensure!(
                     codec == config.codec.wire_id(),
@@ -481,15 +473,28 @@ impl Channels {
             if let Self::Output(codec) = self {
                 codec.verify(sockets.1.read_u32().await?)?;
             }
+            if cleanup {
+                // scrcpy's Android cleanup process unlinks its own jar once loaded.
+                // Never blank a panel before that process can restore it on disconnect.
+                while adb
+                    .shell(serial, &["test", "!", "-e", remote])
+                    .await
+                    .is_err()
+                {
+                    ensure!(process.try_wait()?.is_none(), "屏幕控制服务已退出");
+                    sleep(Duration::from_millis(80)).await;
+                }
+                jar.removed = true;
+            }
             Ok::<_, anyhow::Error>(sockets)
         })
         .await;
         // The server has loaded its classes. Keep the first video frame
         // off the critical path of a separate adb cleanup process. Short
         // control-only calls and startup failures still await cleanup.
-        if !matches!(self, Self::Mirror(None)) && matches!(result, Ok(Ok(_))) {
+        if !matches!(self, Self::Mirror(None) | Self::Display) && matches!(result, Ok(Ok(_))) {
             tokio::spawn(async move { jar.unlink().await });
-        } else {
+        } else if !jar.removed {
             jar.unlink().await;
         }
         let (video, socket) = result.context("启动 scrcpy 超时")??;
@@ -554,13 +559,9 @@ impl Video {
         ))
     }
 
-    pub async fn next_record(&mut self) -> Result<VideoRecord<'_>> {
-        VideoRecord::read(&mut self.socket).await
-    }
-
     /// Keep the wire header intact for the WebCodecs decoder. A session header has no payload.
     pub async fn next_packet(&mut self) -> Result<Vec<u8>> {
-        self.next_record().await?.wire().await
+        packet::read_video(&mut self.socket).await
     }
 }
 
@@ -963,22 +964,6 @@ mod tests {
                 );
             }
         }
-        let baseline = VideoOptions::avc(0, 60)
-            .resolve(false)
-            .unwrap()
-            .h264_baseline();
-        assert!(
-            baseline
-                .arguments()
-                .contains("profile=1,i-frame-interval=1,")
-        );
-        assert!(
-            baseline
-                .for_bandwidth(1_500_000, true)
-                .arguments()
-                .contains("profile=1,")
-        );
-        assert_ne!(baseline, VideoOptions::avc(0, 60).resolve(false).unwrap());
         let jpeg = auto.resolve(true).unwrap();
         assert_eq!(base.for_bandwidth(u32::MAX, false), base);
         assert_eq!(base.for_bandwidth(base.bitrate(), false), base);

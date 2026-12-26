@@ -3,7 +3,7 @@
 use crate::lan::compat::Converter;
 use aaphone_core::{
     adb::Adb,
-    mirror::{Control, StreamInput, TouchAction, Video, VideoConfig},
+    mirror::{Control, Displays, StreamInput, TouchAction, Video, VideoConfig},
 };
 use anyhow::{Context, Result};
 use axum::body::Bytes;
@@ -29,12 +29,14 @@ struct Key {
 }
 
 #[derive(Clone, Default)]
-pub struct Pool(Arc<Mutex<Sessions>>);
+pub struct Pool {
+    sessions: Arc<Mutex<Sessions>>,
+    pub displays: Displays,
+}
 
 struct Publisher {
     frames: broadcast::WeakSender<Frame>,
     remote_viewers: AtomicUsize,
-    rtc_viewers: Arc<AtomicUsize>,
     cadence: Arc<std::sync::Mutex<Cadence>>,
     control: Arc<Mutex<Input>>,
     task: JoinHandle<()>,
@@ -135,49 +137,8 @@ struct Format {
 }
 
 #[derive(Clone)]
-enum Payload {
-    Wire(Bytes),
-    // One shared sample, including parameter sets on keyframes. The wire
-    // length excludes that prefix, even for a desktop joining mid-stream.
-    Sample { header: [u8; 12], data: Arc<[u8]> },
-}
-
-impl Payload {
-    fn header(&self) -> &[u8] {
-        match self {
-            Self::Wire(data) => data,
-            Self::Sample { header, .. } => header,
-        }
-    }
-
-    fn wire(self) -> Bytes {
-        match self {
-            Self::Wire(data) => data,
-            Self::Sample { header, data } => {
-                let len = sample_len(&header);
-                let mut bytes = Vec::with_capacity(12 + len);
-                bytes.extend_from_slice(&header);
-                bytes.extend_from_slice(&data[data.len() - len..]);
-                bytes.into()
-            }
-        }
-    }
-}
-
-fn sample_len(header: &[u8; 12]) -> usize {
-    u32::from_be_bytes(header[8..].try_into().unwrap()) as usize
-}
-
-pub struct RtcSample {
-    pub config: Option<Bytes>,
-    pub timestamp: u64,
-    pub key: bool,
-    pub data: Arc<[u8]>,
-}
-
-#[derive(Clone)]
 pub struct Frame {
-    data: Payload,
+    data: Bytes,
     format: Option<Arc<Format>>,
     captured: Instant,
 }
@@ -194,37 +155,7 @@ impl Frame {
     }
 
     pub fn is_keyframe(&self) -> bool {
-        self.data.header()[0] & 0x20 != 0
-    }
-
-    pub fn payload_size(&self) -> usize {
-        match &self.data {
-            Payload::Wire(bytes) => bytes.len().saturating_sub(12),
-            Payload::Sample { header, .. } => sample_len(header),
-        }
-    }
-
-    pub fn into_sample(self, previous: &[u8]) -> RtcSample {
-        let key = self.is_keyframe();
-        let config = self.format.map(|f| f.config.slice(12..));
-        let timestamp =
-            u64::from_be_bytes(self.data.header()[..8].try_into().unwrap()) & ((1 << 61) - 1);
-        let data = match self.data {
-            Payload::Sample { data, .. } => data,
-            // A first RTC subscriber may catch a wire frame already being
-            // read for the desktop. Later samples use the shared allocation.
-            Payload::Wire(bytes) if key => {
-                let prefix = config.as_deref().unwrap_or(previous);
-                prefix.iter().chain(&bytes[12..]).copied().collect()
-            }
-            Payload::Wire(bytes) => Arc::from(&bytes[12..]),
-        };
-        RtcSample {
-            config,
-            timestamp,
-            key,
-            data,
-        }
+        self.data[0] & 0x20 != 0
     }
 
     pub fn packets(self) -> impl Iterator<Item = Bytes> {
@@ -232,9 +163,7 @@ impl Frame {
             Some(f) => (Some(f.session.clone()), Some(f.config.clone())),
             None => (None, None),
         };
-        [session, config, Some(self.data.wire())]
-            .into_iter()
-            .flatten()
+        [session, config, Some(self.data)].into_iter().flatten()
     }
 }
 
@@ -307,7 +236,8 @@ impl Cursor {
         if key {
             self.synced = Some(now);
             if changed {
-                self.large_start = self.low_rate_hevc && frame.payload_size() >= 96 * 1024;
+                self.large_start =
+                    self.low_rate_hevc && frame.data.len().saturating_sub(12) >= 96 * 1024;
             }
         }
         self.waiting = None;
@@ -324,7 +254,6 @@ impl Cursor {
 enum Viewer {
     Desktop { automatic: bool },
     Direct,
-    Rtc,
 }
 
 pub struct Feed {
@@ -340,9 +269,6 @@ impl Drop for Feed {
             self.publisher
                 .remote_viewers
                 .fetch_sub(1, Ordering::Relaxed);
-        }
-        if matches!(self.viewer, Viewer::Rtc) {
-            self.publisher.rtc_viewers.fetch_sub(1, Ordering::Relaxed);
         }
     }
 }
@@ -368,10 +294,6 @@ impl Feed {
 
     pub fn active_since(&self, now: Instant) -> Option<Instant> {
         self.publisher.cadence.lock().ok()?.active_since(now)
-    }
-
-    pub fn set_tcp(&mut self, enabled: bool) {
-        self.cursor.tcp = enabled;
     }
 
     pub fn drained_burst(&mut self, at: Instant) {
@@ -515,7 +437,7 @@ impl Pool {
         automatic: bool,
         actual: VideoConfig,
     ) -> bool {
-        self.0
+        self.sessions
             .try_lock()
             .is_ok_and(|s| desktop_config(&s, serial, requested, automatic) != actual)
     }
@@ -536,15 +458,8 @@ impl Pool {
         adb: &Adb,
         serial: &str,
         config: VideoConfig,
-        rtc: bool,
     ) -> Result<(Feed, Arc<Controller>)> {
-        self.acquire(
-            adb,
-            serial,
-            config,
-            if rtc { Viewer::Rtc } else { Viewer::Direct },
-        )
-        .await
+        self.acquire(adb, serial, config, Viewer::Direct).await
     }
 
     async fn acquire(
@@ -554,7 +469,7 @@ impl Pool {
         mut config: VideoConfig,
         viewer: Viewer,
     ) -> Result<(Feed, Arc<Controller>)> {
-        let mut sessions = self.0.lock().await;
+        let mut sessions = self.sessions.lock().await;
         sessions.retain(|_, v| v.strong_count() > 0);
         if let Viewer::Desktop { automatic } = viewer {
             config = desktop_config(&sessions, serial, config, automatic);
@@ -580,11 +495,9 @@ impl Pool {
             let (video, control) = Video::with_config(adb, serial, config).await?;
             let converter = jpeg.then(Converter::new).transpose()?;
             let (tx, frames) = broadcast::channel(if jpeg { 2 } else { 16 });
-            let rtc_viewers = Arc::new(AtomicUsize::new(0));
             let cadence = Arc::new(std::sync::Mutex::new(Cadence::default()));
             let publisher = Arc::new(Publisher {
                 remote_viewers: AtomicUsize::new(0),
-                rtc_viewers: rtc_viewers.clone(),
                 cadence: cadence.clone(),
                 frames: tx.downgrade(),
                 control: Arc::new(Mutex::new(Input {
@@ -593,7 +506,7 @@ impl Pool {
                     last_reset: None,
                 })),
                 task: tokio::spawn(async move {
-                    let _ = publish(video, tx, converter, cadence, rtc_viewers).await;
+                    let _ = publish(video, tx, converter, cadence).await;
                 }),
             });
             sessions.insert(key, Arc::downgrade(&publisher));
@@ -601,9 +514,6 @@ impl Pool {
         };
         if !matches!(viewer, Viewer::Desktop { .. }) {
             publisher.remote_viewers.fetch_add(1, Ordering::Relaxed);
-        }
-        if matches!(viewer, Viewer::Rtc) {
-            publisher.rtc_viewers.fetch_add(1, Ordering::Relaxed);
         }
         let controller = Arc::new(Controller {
             input: publisher.control.clone(),
@@ -615,6 +525,7 @@ impl Pool {
                 viewer,
                 frames,
                 cursor: Cursor {
+                    tcp: matches!(viewer, Viewer::Direct),
                     low_rate_hevc: config.low_rate_hevc(),
                     ..Default::default()
                 },
@@ -630,43 +541,33 @@ async fn publish(
     tx: broadcast::Sender<Frame>,
     mut converter: Option<Converter>,
     cadence: Arc<std::sync::Mutex<Cadence>>,
-    rtc_viewers: Arc<AtomicUsize>,
 ) -> Result<()> {
     let mut session = None;
     let mut format: Option<Arc<Format>> = None;
     loop {
-        let record = video.next_record().await?;
-        let data = if record.media()
-            && rtc_viewers.load(Ordering::Relaxed) > 0
-            && let Some(f) = &format
-        {
-            let (header, data) = record.sample(&f.config[12..]).await?;
-            Payload::Sample { header, data }
+        let packet = video.next_packet().await?;
+        let data = if let Some(c) = converter.take() {
+            let (next, image) = c.packet(packet).await?;
+            converter = Some(next);
+            let Some(bytes) = image else {
+                continue;
+            };
+            bytes.into()
+        } else if packet[0] & 0x80 != 0 {
+            session = Some(Bytes::from(packet));
+            format = None;
+            continue;
+        } else if packet[0] & 0x40 != 0 {
+            format = Some(Arc::new(Format {
+                session: session.clone().context("missing scrcpy session")?,
+                config: packet.into(),
+            }));
+            continue;
         } else {
-            let packet = record.wire().await?;
-            if let Some(c) = converter.take() {
-                let (next, image) = c.packet(packet).await?;
-                converter = Some(next);
-                let Some(bytes) = image else {
-                    continue;
-                };
-                Payload::Wire(bytes.into())
-            } else if packet[0] & 0x80 != 0 {
-                session = Some(Bytes::from(packet));
-                format = None;
+            if format.is_none() {
                 continue;
-            } else if packet[0] & 0x40 != 0 {
-                format = Some(Arc::new(Format {
-                    session: session.clone().context("missing scrcpy session")?,
-                    config: packet.into(),
-                }));
-                continue;
-            } else {
-                if format.is_none() {
-                    continue;
-                }
-                Payload::Wire(packet.into())
             }
+            packet.into()
         };
         let captured = Instant::now();
         if let Ok(mut cadence) = cadence.lock() {
@@ -684,47 +585,6 @@ async fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rtc_and_wire_viewers_share_one_sample_without_leaking_its_prefix() {
-        let config = Arc::new(Format {
-            session: Bytes::from_static(&[128, 0, 0, 0, 0, 0, 3, 0, 0, 0, 5, 0]),
-            config: Bytes::from_static(&[64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 10, 11]),
-        });
-        for key in [true, false] {
-            let flags = if key { 32 } else { 0 };
-            let header = [flags, 0, 0, 0, 0, 0, 1, 4, 0, 0, 0, 3];
-            let bytes = [&header[..], &[12, 13, 14]].concat();
-            let data: Arc<[u8]> = if key {
-                Arc::from([10, 11, 12, 13, 14])
-            } else {
-                Arc::from([12, 13, 14])
-            };
-            let sample = Frame {
-                data: Payload::Sample {
-                    header,
-                    data: data.clone(),
-                },
-                format: key.then(|| config.clone()),
-                captured: Instant::now(),
-            };
-            assert_eq!(sample.payload_size(), 3);
-            let a = sample.clone().into_sample(&[]);
-            let b = sample.clone().into_sample(&[]);
-            assert!(Arc::ptr_eq(&data, &a.data) && Arc::ptr_eq(&data, &b.data));
-            assert_eq!(a.timestamp, 260);
-            assert_eq!(a.key, key);
-            assert_eq!(a.config.as_deref(), key.then_some(&[10, 11][..]));
-            let wire = Frame {
-                data: Payload::Wire(bytes.clone().into()),
-                ..sample.clone()
-            };
-            assert_eq!(wire.clone().into_sample(&[]).data, data);
-            let packets = sample.packets().collect::<Vec<_>>();
-            assert_eq!(packets, wire.packets().collect::<Vec<_>>());
-            assert_eq!(packets.last().unwrap().as_ref(), bytes);
-        }
-    }
 
     #[test]
     fn sparse_refreshes_and_the_first_burst_do_not_prove_network_load() {
@@ -777,7 +637,6 @@ mod tests {
         assert_eq!(pick(true, &[lower, full]), full);
         assert_eq!(pick(true, &[]), full);
         assert_eq!(pick(true, &[scaled]), full);
-        assert_eq!(pick(false, &[full.h264_baseline()]), full.h264_baseline());
         for v in [pick(false, &[web]), pick(true, &[hevc])] {
             assert_eq!(v.bitrate(), full.bitrate());
             assert_eq!(v.fps(), 30);
@@ -795,7 +654,7 @@ mod tests {
 
     fn frame(format: Option<&Arc<Format>>, flags: u8, captured: Instant) -> Frame {
         Frame {
-            data: Payload::Wire(Bytes::from(vec![flags])),
+            data: Bytes::from(vec![flags]),
             format: format.cloned(),
             captured,
         }
@@ -928,7 +787,7 @@ mod tests {
         let t = Instant::now();
         let f = format(1);
         let opening = Frame {
-            data: Payload::Wire(Bytes::from(vec![0x20; 170 * 1024])),
+            data: Bytes::from(vec![0x20; 170 * 1024]),
             ..frame(Some(&f), 0x20, t)
         };
         for (tcp, low_rate_hevc) in [(true, true), (true, false), (false, true)] {

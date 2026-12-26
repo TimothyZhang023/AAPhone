@@ -3,5 +3,5 @@
   "identifier": "main-window",
   "description": "Local AAPhone control window",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-set-theme"]
 }

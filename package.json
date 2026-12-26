@@ -1,6 +1,6 @@
 {
   "name": "aaphone",
-  "version": "0.3.13",
+  "version": "0.3.14",
   "private": true,
   "type": "module",
   "scripts": {
@@ -18,8 +18,6 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
-    "@yume-chan/scrcpy": "2.3.0",
-    "@yume-chan/scrcpy-decoder-webcodecs": "2.5.3",
     "lucide": "^1.94.0"
   },
   "devDependencies": {

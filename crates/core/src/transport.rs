@@ -65,17 +65,49 @@ async fn request(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), service: &s
     }
 }
 
-async fn connect(serial: &str, service: &str) -> Result<TcpStream> {
-    let addr = server_address(
+pub(crate) fn address(port: Option<u16>) -> Result<SocketAddr> {
+    if let Some(port) = port {
+        ensure!(port >= 1024, "ADB 服务端口无效");
+        return Ok(SocketAddr::from(([127, 0, 0, 1], port)));
+    }
+    server_address(
         env::var("ADB_SERVER_SOCKET").ok().as_deref(),
         env::var("ANDROID_ADB_SERVER_ADDRESS").ok().as_deref(),
         env::var("ANDROID_ADB_SERVER_PORT").ok().as_deref(),
-    )?;
+    )
+}
+
+async fn server(port: Option<u16>) -> Result<TcpStream> {
+    let stream = TcpStream::connect(address(port)?)
+        .await
+        .context("本机 ADB 服务不可用")?;
+    stream.set_nodelay(true)?;
+    Ok(stream)
+}
+
+async fn list(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> Result<Vec<u8>> {
+    request(stream, "host:devices-l").await?;
+    let mut header = [0; 4];
+    stream.read_exact(&mut header).await?;
+    let len = usize::from_str_radix(std::str::from_utf8(&header)?, 16)?;
+    let mut bytes = vec![0; len];
+    stream.read_exact(&mut bytes).await?;
+    Ok(bytes)
+}
+
+// Ask the running daemon for a fresh list. Never cache device selection
+// between commands; use the CLI to start the daemon if necessary.
+pub(crate) async fn devices(port: Option<u16>) -> Result<Vec<u8>> {
+    timeout(Duration::from_millis(500), async {
+        list(&mut server(port).await?).await
+    })
+    .await
+    .context("ADB 设备列表超时")?
+}
+
+async fn connect(port: Option<u16>, serial: &str, service: &str) -> Result<TcpStream> {
     timeout(Duration::from_secs(4), async {
-        let mut stream = TcpStream::connect(addr)
-            .await
-            .context("本机 ADB 服务不可用")?;
-        stream.set_nodelay(true)?;
+        let mut stream = server(port).await?;
         request(&mut stream, &format!("host:transport:{serial}")).await?;
         request(&mut stream, service).await?;
         Ok::<_, anyhow::Error>(stream)
@@ -84,15 +116,19 @@ async fn connect(serial: &str, service: &str) -> Result<TcpStream> {
     .context("连接 ADB 设备服务超时")?
 }
 
-pub(crate) async fn open(serial: &str, name: &str) -> Result<TcpStream> {
-    connect(serial, &format!("localabstract:{name}")).await
+pub(crate) async fn open(port: Option<u16>, serial: &str, name: &str) -> Result<TcpStream> {
+    connect(port, serial, &format!("localabstract:{name}")).await
 }
 
 // Only for small, read-only, compile-time probes on a selected device.
 // Reuse the local server rather than starting an adb.exe on each cold tap.
-pub(crate) async fn probe(serial: &str, command: &'static str) -> Result<String> {
+pub(crate) async fn probe(
+    port: Option<u16>,
+    serial: &str,
+    command: &'static str,
+) -> Result<String> {
     timeout(Duration::from_secs(1), async {
-        let stream = connect(serial, &format!("exec:{command}")).await?;
+        let stream = connect(port, serial, &format!("exec:{command}")).await?;
         let mut bytes = Vec::new();
         stream.take(8193).read_to_end(&mut bytes).await?;
         ensure!(bytes.len() <= 8192, "设备状态响应过长");
@@ -128,6 +164,26 @@ mod tests {
         ] {
             assert!(server_address(Some(spec), None, None).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn device_list_is_framed_and_truncation_is_rejected() -> Result<()> {
+        for (reply, expected) in [
+            (&b"OKAY0009A\tdevice\n"[..], Some(&b"A\tdevice\n"[..])),
+            (b"OKAY0000", Some(b"")),
+            (b"OKAY0009A", None),
+            (b"OKAYxxxx", None),
+            (b"FAIL0000", None),
+        ] {
+            let (mut client, mut daemon) = tokio::io::duplex(64);
+            daemon.write_all(reply).await?;
+            daemon.shutdown().await?;
+            assert_eq!(list(&mut client).await.ok().as_deref(), expected);
+            let mut command = [0; 18];
+            daemon.read_exact(&mut command).await?;
+            assert_eq!(&command, b"000ehost:devices-l");
+        }
+        Ok(())
     }
 
     #[tokio::test]

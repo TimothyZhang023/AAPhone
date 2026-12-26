@@ -8,6 +8,8 @@ import assert from 'node:assert/strict'
 const cwd = fileURLToPath(new URL('../', import.meta.url))
 const checkDots = process.argv.includes('--dots')
 const checkPhone = process.argv.includes('--phone')
+const discoveryOnly = process.argv.includes('--discovery-only')
+assert(!(discoveryOnly && checkPhone), 'Choose either discovery or phone checks')
 const host = spawn('codex', ['app-server', '--listen', 'stdio://'], {
   cwd,
   windowsHide: true,
@@ -65,7 +67,7 @@ host.stdin.on('error', fail)
 host.on('exit', (code) => fail(new Error('Codex exited ' + code)))
 try {
   await call('initialize', {
-    clientInfo: { name: 'aaphone_check', version: '0.3.13' },
+    clientInfo: { name: 'aaphone_check', version: '0.3.14' },
     capabilities: { experimentalApi: true },
   })
   send({ method: 'initialized' })
@@ -133,45 +135,50 @@ try {
   assert(tools.includes('android_devices'))
   assert(tools.includes('android_rotation'))
   assert(tools.includes('notifications_wait'))
-  const run = async (tool, args = {}) => {
-    const result = await call('mcpServer/tool/call', {
-      server: server.name,
-      threadId,
-      tool,
-      arguments: args,
-    })
-    assert(!result.isError && result.structuredContent, tool + ' failed in Codex')
-    return result.structuredContent
-  }
-  const { devices, active } = await run('android_devices')
-  assert(Array.isArray(devices))
-  console.log('android_devices returned', devices.length, 'devices')
-  let status = await run('notifications_status')
-  assert(Number.isInteger(status.next_cursor))
-  if (checkPhone) {
-    const phone = devices.find((d) => d.serial === active && d.state === 'device')
-    assert(phone && ['usb', 'wireless'].includes(phone.transport), 'Choose a connected phone in AAPhone')
-    if (process.env.AAPHONE_PHONE_SERIAL) {
-      assert(active === process.env.AAPHONE_PHONE_SERIAL, 'Unexpected phone selected')
+  if (!discoveryOnly) {
+    const run = async (tool, args = {}) => {
+      const result = await call('mcpServer/tool/call', {
+        server: server.name,
+        threadId,
+        tool,
+        arguments: args,
+      })
+      assert(!result.isError && result.structuredContent, tool + ' failed in Codex')
+      return result.structuredContent
     }
-    const info = await run('android_info', { serial: active })
-    assert(info.serial === active && info.width > 0 && info.height > 0, 'Missing phone details')
-    console.log(
-      'Active phone',
-      info.model,
-      phone.transport,
-      'Android',
-      info.android,
-      info.width + '×' + info.height,
-    )
-    const live = () => status.receiver.serial === active && status.receiver.state === 'live'
-    for (let attempt = 0; attempt < 20 && !live(); attempt++) {
-      await delay(500)
-      status = await run('notifications_status')
+    const { devices, active } = await run('android_devices')
+    assert(Array.isArray(devices))
+    console.log('android_devices returned', devices.length, 'devices')
+    let status = await run('notifications_status')
+    assert(Number.isInteger(status.next_cursor))
+    if (checkPhone) {
+      const phone = devices.find((d) => d.serial === active && d.state === 'device')
+      assert(
+        phone && ['usb', 'wireless'].includes(phone.transport),
+        'Choose a connected phone in AAPhone',
+      )
+      if (process.env.AAPHONE_PHONE_SERIAL) {
+        assert(active === process.env.AAPHONE_PHONE_SERIAL, 'Unexpected phone selected')
+      }
+      const info = await run('android_info', { serial: active })
+      assert(info.serial === active && info.width > 0 && info.height > 0, 'Missing phone details')
+      console.log(
+        'Active phone',
+        info.model,
+        phone.transport,
+        'Android',
+        info.android,
+        info.width + '×' + info.height,
+      )
+      const live = () => status.receiver.serial === active && status.receiver.state === 'live'
+      for (let attempt = 0; attempt < 20 && !live(); attempt++) {
+        await delay(500)
+        status = await run('notifications_status')
+      }
+      assert(live(), 'Phone receiver not live. Check notification access and sync settings')
     }
-    assert(live(), 'Phone receiver not live. Check notification access and sync settings')
+    console.log('Notification receiver', status.receiver.state)
   }
-  console.log('Notification receiver', status.receiver.state)
 } finally {
   for (const { timer } of pending.values()) clearTimeout(timer)
   host.stdin.end()

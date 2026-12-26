@@ -5,7 +5,7 @@ description: '通过 AAPhone 和本机 ADB 操作已授权的 Android 实体手�
 
 # AAPhone
 
-使用连接手机的 Windows 电脑上的 AAPhone 工具。Dot 在云端时，把这些步骤交给已连接电脑上的本地 Codex 任务。优先调用插件提供的 MCP 工具。如果只有本地文件和命令执行能力，用本技能目录下的 [调用脚本](scripts/phone.mjs)，例如在技能目录运行 `node scripts/phone.mjs android_devices`。脚本接收一个 JSON 参数对象，传 `-` 时从标准输入读取。用 `node scripts/phone.mjs --list` 查看实装工具和参数。
+使用连接手机的电脑上的 AAPhone 本地工具。Dot 在云端时，把这些步骤交给已连接电脑上的本地 Codex 任务。优先调用插件提供的 MCP 工具。如果只有本地文件和命令执行能力，用本技能目录下的 [调用脚本](scripts/phone.mjs)，例如在技能目录运行 `node scripts/phone.mjs android_devices`。脚本接收一个 JSON 参数对象，传 `-` 时从标准输入读取。用 `node scripts/phone.mjs --list` 查看实装工具和参数。
 
 ## 目标设备
 

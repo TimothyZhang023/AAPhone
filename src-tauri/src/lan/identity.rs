@@ -15,9 +15,13 @@ use tokio_rustls::{
 };
 use uuid::Uuid;
 
-const FILE: &str = "lan.dpapi";
+const FILE: &str = if cfg!(windows) {
+    "lan.dpapi"
+} else {
+    "lan.secure"
+};
 
-// This record is encrypted as a unit for the current Windows user before it touches disk.
+// The OS protects this record as a unit for the current user.
 // Only generated passwords are recoverable. User-chosen ones are stored as an Argon2id hash.
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub(super) struct Profile {
@@ -52,12 +56,12 @@ pub(super) fn read_private<T: serde::de::DeserializeOwned>(path: &Path) -> Resul
         "局域网配置文件异常"
     );
     let plain =
-        protect(std::fs::read(path)?, false).context("无法用当前 Windows 帐户解密局域网配置")?;
+        protect(path, std::fs::read(path)?, false).context("无法读取当前用户的局域网凭据")?;
     Ok(Some(serde_json::from_slice(&plain)?))
 }
 
 pub(super) fn write_private(path: &Path, record: &impl Serialize) -> Result<()> {
-    let bytes = protect(serde_json::to_vec(record)?, true)?;
+    let bytes = protect(path, serde_json::to_vec(record)?, true)?;
     let mut file = tempfile::NamedTempFile::new_in(path.parent().context("局域网配置路径异常")?)?;
     file.write_all(&bytes)?;
     file.as_file().sync_all()?;
@@ -163,7 +167,7 @@ impl Profile {
 }
 
 #[cfg(windows)]
-fn protect(mut data: Vec<u8>, encrypt: bool) -> Result<Vec<u8>> {
+fn protect(_: &Path, mut data: Vec<u8>, encrypt: bool) -> Result<Vec<u8>> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{
         Foundation::LocalFree,
@@ -196,13 +200,55 @@ fn protect(mut data: Vec<u8>, encrypt: bool) -> Result<Vec<u8>> {
 }
 
 #[cfg(not(windows))]
-fn protect(_: Vec<u8>, _: bool) -> Result<Vec<u8>> {
-    anyhow::bail!("此版本的局域网访问需要 Windows 凭据保护")
+fn protect(path: &Path, data: Vec<u8>, encrypt: bool) -> Result<Vec<u8>> {
+    // The disk file is only a marker. Never fall back to plaintext on a
+    // locked keychain or a desktop without a Secret Service provider.
+    let parent = path
+        .parent()
+        .context("局域网配置路径异常")?
+        .canonicalize()?;
+    let id = parent.join(path.file_name().context("局域网配置文件名异常")?);
+    let account = Sha256::digest(id.as_os_str().as_encoded_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join("");
+    let entry = keyring::Entry::new("dev.aaphone.desktop", &account)?;
+    secret_record(&entry, data, encrypt)
+}
+
+#[cfg(not(windows))]
+fn secret_record(entry: &keyring::Entry, data: Vec<u8>, encrypt: bool) -> Result<Vec<u8>> {
+    const MARKER: &[u8] = b"AAPhone OS credential v1";
+    if encrypt {
+        entry
+            .set_secret(&data)
+            .context("无法保存凭据，请解锁系统钥匙串或启用 Secret Service")?;
+        Ok(MARKER.to_vec())
+    } else {
+        ensure!(data == MARKER, "局域网凭据标记无效");
+        Ok(entry
+            .get_secret()
+            .context("请解锁系统钥匙串或启用 Secret Service")?)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(windows))]
+    fn unix_files_contain_only_a_marker() -> Result<()> {
+        let entry =
+            keyring::Entry::new_with_credential(Box::<keyring::mock::MockCredential>::default());
+        let secret = b"synthetic-profile".to_vec();
+        let marker = secret_record(&entry, secret.clone(), true)?;
+        assert_ne!(marker, secret);
+        assert!(secret_record(&entry, Vec::new(), false).is_err());
+        assert_eq!(secret_record(&entry, marker, false)?, secret);
+        Ok(())
+    }
 
     #[test]
     fn generated_and_custom_passwords_can_be_rotated() -> Result<()> {

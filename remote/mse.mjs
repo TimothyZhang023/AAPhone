@@ -1,5 +1,18 @@
 import { presentedFrames } from './display.mjs'
 
+// scrcpy stores 61 bits of microsecond time below the three packet flags.
+// Read the two words directly to avoid allocating BigInts for every frame.
+export function videoTimestamp(header) {
+  return (header.getUint32(0) & 0x1fffffff) * 0x100000000 + header.getUint32(4)
+}
+
+// Delta frames keep their view into the received packet. Only a keyframe
+// needs a new buffer to prefix the codec parameters.
+export function videoChunk(config, bytes, key, timestamp) {
+  const data = key ? concat(config, bytes) : bytes
+  return { type: key ? 'key' : 'delta', timestamp, data, transfer: [data.buffer] }
+}
+
 // Minimal ISO BMFF writer for the single AVC or HEVC track emitted by scrcpy.
 // The phone encoder is configured with no B-frames. Samples arrive in decode
 // order and DTS equals PTS. Never decode pixels or run another encoder here.

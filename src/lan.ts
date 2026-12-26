@@ -1,5 +1,6 @@
 import { call, desktop } from './api'
 import type { Devices } from './device'
+import { settings } from './settings'
 import {
   $,
   bind,
@@ -58,14 +59,14 @@ export function initLan(devices: Devices) {
     $('lan').hidden = true
     return
   }
-  async function current() {
-    const data = await call<LanInfo>('lan_status')
+  async function current(summary = false) {
+    const data = await call<LanInfo>('lan_status', { summary })
     mark(data)
     return data
   }
-  void current().catch(() => {})
+  void current(true).catch(() => {})
   const refresh = window.setInterval(() => {
-    if (!document.hidden) void current().catch(() => {})
+    if (!document.hidden) void current(true).catch(() => {})
   }, 6000)
   window.addEventListener('pagehide', () => window.clearInterval(refresh))
   const render = async () => {
@@ -77,6 +78,7 @@ export function initLan(devices: Devices) {
       mark(next)
       if (active()) await render()
     }
+    foot.append(button('端口设置', () => settings(devices, 'network'), 'btn flat', 'Settings2'))
     if (info.problem) body.append(note(info.problem, 'callout warn'))
     if (!info.running) {
       const serial = devices.current
@@ -126,7 +128,7 @@ export function initLan(devices: Devices) {
         clearInterval(timer)
         return
       }
-      const live = await current().catch(() => null)
+      const live = await current(true).catch(() => null)
       if (live && active()) count.querySelector('strong')!.textContent = String(live.sessions)
     }, 3000)
 

@@ -183,7 +183,10 @@ impl Store {
             .map_err(|_| anyhow::anyhow!("通知数据库锁不可用"))
     }
 
-    fn setting<T: serde::de::DeserializeOwned + Default>(&self, name: &str) -> Result<T> {
+    pub(crate) fn setting<T: serde::de::DeserializeOwned + Default>(
+        &self,
+        name: &str,
+    ) -> Result<T> {
         let raw = self
             .lock()?
             .query_row("SELECT value FROM config WHERE key=?1", [name], |row| {
@@ -196,7 +199,7 @@ impl Store {
         })
     }
 
-    fn set<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
+    pub(crate) fn set<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
         self.lock()?.execute(
             "INSERT OR REPLACE INTO config VALUES(?1,?2)",
             [name, &serde_json::to_string(value)?],

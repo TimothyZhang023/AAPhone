@@ -1,20 +1,17 @@
-use crate::capture::{Controller, Pool};
+mod preferences;
+pub use preferences::*;
+mod preview;
 use aaphone_core::{
     Host,
-    adb::resolve,
-    android::{Action, Info, Node},
-    mirror::{StreamInput, VideoConfig, VideoOptions},
+    adb::{resolve, selected},
+    android::{Node, Overview},
     rotation::{Change, Rotation},
     store::{Page, Query, now},
 };
-use anyhow::Result;
+pub use preview::*;
 use serde_json::{Value, json};
-use std::{io::Write, sync::Arc};
-use tauri::{
-    AppHandle, Manager, State,
-    ipc::{Channel, Response},
-};
-use tokio::{sync::Mutex, task::JoinHandle};
+use std::io::Write;
+use tauri::{AppHandle, Manager, State, ipc::Response};
 
 type Reply<T> = Result<T, String>;
 
@@ -24,90 +21,11 @@ pub async fn phone_rotation(
     serial: String,
     change: Change,
 ) -> Reply<Rotation> {
-    let target = host.target(Some(&serial)).await.map_err(message)?;
-    host.adb.rotation(&target, change).await.map_err(message)
+    host.require_selected(&serial).await.map_err(message)?;
+    host.adb.rotation(&serial, change).await.map_err(message)
 }
 fn message(e: impl std::fmt::Display) -> String {
     e.to_string()
-}
-
-struct Running {
-    serial: String,
-    id: u32,
-    options: VideoOptions,
-    effective: VideoConfig,
-    control: Option<Arc<Controller>>,
-    task: JoinHandle<()>,
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-#[derive(Default)]
-pub struct MirrorSlot(Mutex<Option<Running>>, Pool);
-
-impl MirrorSlot {
-    pub fn new(pool: Pool) -> Self {
-        Self(Mutex::new(None), pool)
-    }
-    async fn close(&self, id: u32) {
-        let mut slot = self.0.lock().await;
-        if slot.as_ref().is_some_and(|v| v.id == id) {
-            slot.take();
-        }
-    }
-
-    // The frontend keeps its decoder when only the selection preference changes.
-    // Keep the matching video and control sockets alive for that decoder too.
-    async fn retain_target(&self, target: Option<&str>) {
-        let mut slot = self.0.lock().await;
-        if slot
-            .as_ref()
-            .is_some_and(|v| Some(v.serial.as_str()) != target)
-        {
-            slot.take();
-        }
-    }
-
-    async fn controller(&self, serial: &str, id: Option<u32>) -> Option<Arc<Controller>> {
-        let slot = self.0.lock().await;
-        slot.as_ref()
-            .filter(|running| {
-                !running.task.is_finished()
-                    && running.serial == serial
-                    && id.is_none_or(|id| running.id == id)
-            })
-            .and_then(|running| running.control.clone())
-    }
-
-    // WebView2 can freeze page timers before its visibilitychange delay
-    // expires. Release both native resources even if JS never runs.
-    pub async fn suspend(&self) {
-        if let Some(running) = self.0.lock().await.as_mut() {
-            running.task.abort();
-            running.control.take();
-        }
-    }
-
-    fn reconfigure(&self) -> Option<u32> {
-        let slot = self.0.try_lock().ok()?;
-        let running = slot.as_ref()?;
-        if running.control.is_none() {
-            return Some(running.id);
-        }
-        let requested = running.options.resolve(false).ok()?;
-        self.1
-            .desktop_changed(
-                &running.serial,
-                requested,
-                running.options.mbps == 0,
-                running.effective,
-            )
-            .then_some(running.id)
-    }
 }
 
 #[tauri::command]
@@ -115,17 +33,29 @@ pub async fn status(
     host: State<'_, Host>,
     mirror: State<'_, MirrorSlot>,
     window: tauri::Window,
+    resources: Option<bool>,
 ) -> Reply<Value> {
-    let minimized = window.is_minimized().unwrap_or(false);
-    let settings = host.db.settings().map_err(message)?;
+    let minimized = !window.is_visible().unwrap_or(true) || window.is_minimized().unwrap_or(false);
     let result = host.adb.devices().await;
+    let settings = host.db.settings().map_err(message)?;
     let error = result.as_ref().err().map(message);
     let devices = result.unwrap_or_default();
-    let serial = host.select(&devices, None).ok();
+    let active = selected(&devices, settings.selected.as_deref()).ok();
+    let serial = active.map(|d| d.serial.as_str());
+    mirror.retain_display(serial).await;
+    let resources = match active {
+        Some(device) if !minimized && resources == Some(true) => host.adb.resources(device).await,
+        _ => None,
+    };
     let receiver = host.db.link().map_err(message)?;
+    crate::logs::connection(
+        error.is_none(),
+        active.is_some(),
+        receiver.state == "live" && receiver.serial.as_deref() == serial,
+    );
     Ok(
         json!({"devices":devices,"selected":settings.selected,"active":serial,"wireless":settings.wireless,
-        "minimized":minimized,"reconfigurePreview":mirror.reconfigure(),
+        "supportsDrop":cfg!(windows),"minimized":minimized,"resources":resources,"reconfigurePreview":mirror.reconfigure(),
         "receiver":receiver,"adb":host.adb.path(),"error":error,"version":env!("CARGO_PKG_VERSION")}),
     )
 }
@@ -189,46 +119,31 @@ pub async fn forget_wireless(host: State<'_, Host>) -> Reply<()> {
 }
 
 #[tauri::command]
-pub async fn device_info(host: State<'_, Host>, serial: String) -> Reply<Info> {
-    let serial = host.target(Some(&serial)).await.map_err(message)?;
-    host.adb.info(&serial).await.map_err(message)
-}
-
-#[tauri::command]
-pub async fn device_action(
-    host: State<'_, Host>,
-    mirror: State<'_, MirrorSlot>,
-    serial: String,
-    action: Action,
-) -> Reply<Value> {
-    let serial = host.target(Some(&serial)).await.map_err(message)?;
-    if let Action::Text {
-        ref text,
-        paste: true,
-    } = action
-        && let Some(ctrl) = mirror.controller(&serial, None).await
-    {
-        ctrl.paste(text).await.map_err(message)?;
-        return Ok(json!({"serial":serial,"dispatched":true,"clipboard_replaced":true}));
-    }
-    host.adb.act(&serial, action).await.map_err(message)
+pub async fn device_info(host: State<'_, Host>, serial: String) -> Reply<Overview> {
+    host.require_selected(&serial).await.map_err(message)?;
+    host.adb.overview(&serial).await.map_err(message)
 }
 
 #[tauri::command]
 pub async fn apps(host: State<'_, Host>, serial: String, system: bool) -> Reply<Vec<String>> {
-    let serial = host.target(Some(&serial)).await.map_err(message)?;
+    host.require_selected(&serial).await.map_err(message)?;
     host.adb.apps(&serial, system, None).await.map_err(message)
 }
 
 #[tauri::command]
 pub async fn nodes(host: State<'_, Host>, serial: String) -> Reply<Vec<Node>> {
-    let serial = host.target(Some(&serial)).await.map_err(message)?;
+    host.require_selected(&serial).await.map_err(message)?;
     host.adb.nodes(&serial).await.map_err(message)
 }
 
 #[tauri::command]
-pub async fn install_companion(host: State<'_, Host>, serial: String) -> Reply<()> {
-    let serial = host.target(Some(&serial)).await.map_err(message)?;
+pub async fn install_companion(
+    host: State<'_, Host>,
+    drops: State<'_, crate::drop_files::Drops>,
+    serial: String,
+) -> Reply<()> {
+    let _guard = drops.exclusive()?;
+    host.require_selected(&serial).await.map_err(message)?;
     let mut apk = tempfile::Builder::new()
         .prefix("aaphone-")
         .suffix(".apk")
@@ -255,7 +170,7 @@ pub fn clear_notifications(host: State<'_, Host>, serial: Option<String>) -> Rep
 
 #[tauri::command]
 pub async fn screen(host: State<'_, Host>, serial: String) -> Reply<Response> {
-    let serial = host.target(Some(&serial)).await.map_err(message)?;
+    host.require_selected(&serial).await.map_err(message)?;
     Ok(Response::new(
         host.adb.screenshot(&serial).await.map_err(message)?,
     ))
@@ -263,7 +178,7 @@ pub async fn screen(host: State<'_, Host>, serial: String) -> Reply<Response> {
 
 #[tauri::command]
 pub async fn save_screen(host: State<'_, Host>, app: AppHandle, serial: String) -> Reply<String> {
-    let serial = host.target(Some(&serial)).await.map_err(message)?;
+    host.require_selected(&serial).await.map_err(message)?;
     let png = host.adb.screenshot(&serial).await.map_err(message)?;
     let folder = app.path().picture_dir().map_err(message)?.join("AAPhone");
     tokio::fs::create_dir_all(&folder).await.map_err(message)?;
@@ -273,132 +188,20 @@ pub async fn save_screen(host: State<'_, Host>, app: AppHandle, serial: String) 
 }
 
 #[tauri::command]
-pub async fn mirror_start(
-    host: State<'_, Host>,
-    mirror: State<'_, MirrorSlot>,
-    serial: String,
-    id: u32,
-    options: VideoOptions,
-    frames: Channel<Response>,
-) -> Reply<Value> {
-    let config = options.resolve(false).map_err(message)?;
-    let mut slot = mirror.0.lock().await;
-    slot.take();
-    let serial = host.target(Some(&serial)).await.map_err(message)?;
-    let (mut video, control) = mirror
-        .1
-        .subscribe(&host.adb, &serial, config, options.mbps == 0)
-        .await
-        .map_err(message)?;
-    let effective = video.config();
-    let task = tokio::spawn(async move {
-        while let Ok(frame) = video.next_frame().await {
-            for bytes in frame.packets() {
-                if frames.send(Response::new(Vec::<u8>::from(bytes))).is_err() {
-                    return;
-                }
-            }
-        }
-        let _ = frames.send(Response::new(Vec::<u8>::new()));
-    });
-    *slot = Some(Running {
-        serial,
-        id,
-        options,
-        effective,
-        control: Some(control),
-        task,
-    });
-    Ok(json!({"bitrate":effective.bitrate(),"fps":effective.fps()}))
-}
-
-#[tauri::command]
-pub async fn mirror_stop(mirror: State<'_, MirrorSlot>, id: u32) -> Reply<()> {
-    mirror.close(id).await;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn touch(
-    mirror: State<'_, MirrorSlot>,
-    serial: String,
-    id: u32,
-    event: StreamInput,
-) -> Reply<()> {
-    let Some(controller) = mirror.controller(&serial, Some(id)).await else {
-        return Err("预览会话已结束".into());
-    };
-    controller.input(event).await.map_err(message)
-}
-
-#[tauri::command]
-pub fn diagnostics(host: State<'_, Host>) -> Reply<Value> {
-    let path = host
-        .db
-        .dir
-        .join("marketplace/plugins/aaphone/bin/aaphone-mcp.exe");
+pub fn diagnostics(host: State<'_, Host>, app: AppHandle) -> Reply<Value> {
+    // The marketplace installer uses the OS data directory even when a
+    // developer overrides AAPHONE_DATA_DIR for an isolated database.
+    let plugin = app
+        .path()
+        .local_data_dir()
+        .map_err(message)?
+        .join("AAPhone/marketplace/plugins/aaphone");
+    let path = plugin
+        .join("bin")
+        .join(format!("aaphone-mcp{}", std::env::consts::EXE_SUFFIX));
     let stored = host.db.dir.join("notifications.sqlite3");
     let license = include_str!("../../crates/core/assets/scrcpy-LICENSE.txt");
-    Ok(json!({"database":stored,"plugin_files":path.is_file(),"license":license}))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use aaphone_core::{adb::Adb, store::Store};
-    use std::time::Duration;
-
-    #[tokio::test]
-    #[ignore = "requires one explicitly selected phone with an H.264 encoder"]
-    async fn selection_preserves_same_phone_stream() -> Result<()> {
-        let serial = std::env::var("AAPHONE_PHONE_SERIAL")?;
-        let dir = tempfile::tempdir()?;
-        let host = Host {
-            adb: Adb::discover(),
-            db: Store::open(dir.path())?,
-        };
-        anyhow::ensure!(host.target(None).await? == serial, "请只连接指定的实体手机");
-        let mirror = MirrorSlot::default();
-        let config = VideoOptions::avc(720, 30).resolve(false)?;
-        let (mut video, control) = mirror.1.subscribe(&host.adb, &serial, config, true).await?;
-        tokio::time::timeout(Duration::from_secs(10), video.next_frame()).await??;
-        let (mut remote, _remote_control) =
-            mirror.1.viewer(&host.adb, &serial, config, false).await?;
-        assert!(video.shares_with(&remote));
-        tokio::time::timeout(Duration::from_secs(8), async {
-            let mut flags = 0;
-            while flags != 0xe0 {
-                for packet in remote.next_frame().await?.packets() {
-                    flags |= packet[0] & 0xe0;
-                }
-            }
-            Ok::<_, anyhow::Error>(())
-        })
-        .await??;
-        drop(remote);
-        tokio::time::timeout(Duration::from_secs(8), video.next_frame()).await??;
-        *mirror.0.lock().await = Some(Running {
-            serial: serial.clone(),
-            id: 7,
-            options: VideoOptions::avc(720, 30),
-            effective: config,
-            control: Some(control),
-            task: tokio::spawn(async move { while video.next_frame().await.is_ok() {} }),
-        });
-        for selected in [Some(serial.clone()), None] {
-            save_selection(&host, &mirror, selected)
-                .await
-                .map_err(anyhow::Error::msg)?;
-            assert!(mirror.controller(&serial, Some(7)).await.is_some());
-        }
-        mirror.close(6).await;
-        assert!(mirror.controller(&serial, Some(7)).await.is_some());
-        mirror.suspend().await;
-        assert!(mirror.controller(&serial, Some(7)).await.is_none());
-        assert_eq!(mirror.reconfigure(), Some(7));
-        mirror.retain_target(Some("other-phone")).await;
-        assert!(mirror.reconfigure().is_none());
-        assert!(mirror.controller(&serial, None).await.is_none());
-        Ok(())
-    }
+    Ok(json!({"database":stored, "windows":cfg!(windows),
+        "plugin_files":path.is_file() && plugin.join(".mcp.json").is_file() && plugin.join("plugin.json").is_file(),
+        "plugin_dir":plugin, "license":license}))
 }

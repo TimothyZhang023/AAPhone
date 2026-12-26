@@ -1,4 +1,78 @@
+@import '../remote/theme.css';
 @import './controls.css';
+
+#drop-zone {
+  position: fixed;
+  inset: 16px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--pale) 95%, transparent);
+  box-shadow: 0 0 0 20px color-mix(in srgb, var(--surface) 80%, transparent);
+  border: 2px dashed var(--green);
+  border-radius: 20px;
+  text-align: center;
+  pointer-events: none;
+}
+#drop-zone svg {
+  width: 48px;
+  height: 48px;
+  color: var(--accent);
+}
+#drop-title {
+  font-size: 22px;
+}
+#drop-device {
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+#transfer {
+  position: fixed;
+  z-index: 15;
+  right: 18px;
+  bottom: 18px;
+  width: min(350px, 90vw);
+  padding: 15px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: 0 5px 22px #17272122;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+#dismiss-transfer {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+#transfer-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 25px;
+  color: var(--accent);
+}
+#transfer-state svg {
+  flex: none;
+}
+#transfer-details:not(:empty) {
+  margin-top: 8px;
+  max-height: 25vh;
+  overflow: auto;
+  color: var(--muted);
+  line-height: 1.65;
+  user-select: text;
+}
+#transfer.failed #transfer-state,
+.transfer-error {
+  color: var(--danger);
+}
 
 #lan-live {
   display: inline-flex;
@@ -81,16 +155,8 @@
 :root {
   font-family: 'Segoe UI Variable', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
   font-size: 14px;
-  color: #182429;
-  background: #f3f6f6;
-  --ink: #182429;
-  --muted: #65727a;
-  --faint: #859096;
-  --line: #e3e8e9;
-  --tint: #f4f7f7;
-  --accent: #087761;
-  --green: #0c987a;
-  --pale: #e6f6f0;
+  color: var(--ink);
+  background: var(--tint);
   --pad: clamp(17px, 1.8vw, 28px);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -113,7 +179,7 @@ dl {
 body {
   height: 100dvh;
   display: grid;
-  grid-template-rows: 66px minmax(0, 1fr);
+  grid-template-rows: 58px minmax(0, 1fr);
   overflow: hidden;
   user-select: none;
 }
@@ -141,7 +207,7 @@ svg {
   align-items: center;
   gap: 14px;
   padding: 0 var(--pad);
-  background: #fff;
+  background: var(--surface);
   border-bottom: 1px solid var(--line);
   position: relative;
   z-index: 2;
@@ -179,7 +245,7 @@ svg {
   display: inline-block;
   width: 7px;
   height: 7px;
-  background: #aab3b7;
+  background: var(--faint);
   border-radius: 50%;
   flex: none;
 }
@@ -197,7 +263,7 @@ svg {
 }
 .rail,
 .inbox {
-  background: white;
+  background: var(--surface);
   min-width: 0;
   min-height: 0;
 }
@@ -237,13 +303,13 @@ svg {
   padding: 12px 10px 12px 11px;
   border-radius: 12px;
   border: 1px solid var(--line);
-  background: #fcfdfd;
+  background: var(--surface);
   box-shadow: 0 1px 2px #28383804;
 }
 .device:hover,
 .companion-open:hover {
-  border-color: #b9d6ce;
-  background: #f6fbf9;
+  border-color: var(--highlight);
+  background: var(--hover);
 }
 .device-symbol,
 .app-logo,
@@ -255,8 +321,8 @@ svg {
   width: 34px;
   height: 37px;
   border-radius: 9px;
-  background: #edf1f2;
-  color: #657986;
+  background: var(--tint);
+  color: var(--muted);
 }
 .device.online .device-symbol,
 .app-logo {
@@ -316,7 +382,7 @@ svg {
   justify-content: space-between;
 }
 .facts dd {
-  color: #27363a;
+  color: var(--ink);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -346,7 +412,7 @@ svg {
   border: 1px solid var(--line);
   font-size: 12.5px;
   font-weight: 500;
-  color: #37454d;
+  color: var(--text);
 }
 .grid-actions button svg {
   width: 20px;
@@ -355,9 +421,9 @@ svg {
 .grid-actions button:hover:not(:disabled),
 .hardware button:hover:not(:disabled),
 .nav-keys button:hover:not(:disabled) {
-  border-color: #acd3c8;
+  border-color: var(--highlight);
   color: var(--accent);
-  background: #eff9f5;
+  background: var(--hover);
 }
 .hardware,
 .nav-keys {
@@ -376,7 +442,7 @@ svg {
   display: grid;
   place-items: center;
   border-radius: 8px;
-  color: #4b5a61;
+  color: var(--text);
   height: 100%;
 }
 .rail .companion {
@@ -397,9 +463,9 @@ svg {
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-rows: 60px minmax(0, 1fr);
-  background-color: #eff3f3;
-  background-image: radial-gradient(#c4ccce83 0.85px, transparent 1px);
+  grid-template-rows: 48px minmax(0, 1fr);
+  background-color: var(--stage);
+  background-image: radial-gradient(var(--dot) 0.85px, transparent 1px);
   background-size: 16px 16px;
   position: relative;
 }
@@ -412,10 +478,10 @@ svg {
 }
 .stage-tools .icon-btn,
 .quality {
-  background: #ffffffcf;
-  border: 1px solid #dce3e4;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 9px;
-  color: #3d4c51;
+  color: var(--text);
   height: 32px;
 }
 .quality {
@@ -444,7 +510,7 @@ svg {
 .stream-state {
   font-size: 12px;
   gap: 8px;
-  text-shadow: 0 1px white;
+  font-weight: 550;
 }
 .stream-state .metrics {
   display: flex;
@@ -497,7 +563,8 @@ svg {
   flex: none;
   box-sizing: content-box;
   border: 6px solid #172024;
-  padding-bottom: 40px;
+  --nav-height: 32px;
+  padding-bottom: var(--nav-height);
   outline: 1.5px solid #4d575a;
   box-shadow:
     0 3px 0 1px #101a1e,
@@ -537,6 +604,7 @@ svg {
   pointer-events: none;
 }
 #display,
+#media-display,
 .veil {
   border-radius: var(--corner, 24px) var(--corner, 24px) 0 0;
   width: 100%;
@@ -548,6 +616,13 @@ svg {
   outline: 0;
   background: #172226;
 }
+#media-display {
+  position: absolute;
+  inset: 0;
+  height: calc(100% - var(--nav-height));
+  pointer-events: none;
+  object-fit: fill;
+}
 .ready #display {
   cursor: pointer;
 }
@@ -558,7 +633,7 @@ svg {
   box-shadow: 0 0 0 3px #54daba;
 }
 .veil {
-  height: calc(100% - 40px);
+  height: calc(100% - var(--nav-height));
   position: absolute;
   inset: 0;
   display: flex;
@@ -577,7 +652,7 @@ svg {
 .phone .nav-keys {
   position: absolute;
   width: 100%;
-  height: 40px;
+  height: var(--nav-height);
   bottom: 0;
   left: 0;
   background: #07090a;
@@ -600,6 +675,12 @@ svg {
 .nav-keys button svg.back {
   transform: rotate(-90deg);
 }
+body.focus {
+  grid-template-rows: minmax(0, 1fr);
+}
+.focus .topbar {
+  display: none;
+}
 .focus .workspace {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -608,7 +689,7 @@ svg {
   display: none;
 }
 .focus .stage {
-  grid-template-rows: 50px minmax(0, 1fr);
+  grid-template-rows: 44px minmax(0, 1fr);
 }
 .offline {
   max-width: min(85%, 330px);
@@ -643,8 +724,8 @@ svg {
   position: absolute;
   inset: 13px;
   border-radius: 50%;
-  background: #dbece6b3;
-  box-shadow: 0 0 0 11px #e5f0ece0;
+  background: var(--pale);
+  box-shadow: 0 0 0 11px color-mix(in srgb, var(--pale) 55%, transparent);
 }
 .outline-phone {
   display: flex;
@@ -654,8 +735,8 @@ svg {
   width: 76px;
   height: 133px;
   border-radius: 18px;
-  background: linear-gradient(45deg, #fcfefe, #ecf5f0);
-  border: 3px solid #336359;
+  background: linear-gradient(45deg, var(--surface), var(--hover));
+  border: 3px solid var(--accent);
   box-shadow:
     0 5px #8ca9a2,
     0 16px 17px -12px #3f6d5e4a;
@@ -688,7 +769,7 @@ svg {
   display: grid;
   place-items: center;
   background: var(--accent);
-  color: #fff;
+  color: var(--primary-text);
   width: 43px;
   height: 43px;
   border-radius: 14px;
@@ -738,11 +819,11 @@ svg {
 .search {
   border: 1px solid var(--line);
   border-radius: 9px;
-  background: #fafbfb;
+  background: var(--tint);
   padding: 0 10px;
   flex: 1;
   height: 36px;
-  color: #829096;
+  color: var(--faint);
 }
 .search input {
   min-width: 0;
@@ -808,7 +889,7 @@ svg {
   width: 37px;
   height: 37px;
   stroke-width: 1.4;
-  color: #9aabaa;
+  color: var(--faint);
   margin-bottom: 17px;
 }
 .inbox-empty strong {
@@ -824,7 +905,7 @@ svg {
 }
 .day {
   font-size: 12px;
-  color: #77868d;
+  color: var(--muted);
   font-weight: 500;
   margin: 11px 0 2px;
   line-height: 18px;
@@ -840,13 +921,13 @@ svg {
   padding: 16px 0 17px;
   text-align: left;
   position: relative;
-  border-bottom: 1px solid #edf0f1;
+  border-bottom: 1px solid var(--line);
 }
 .message:hover {
-  background: #f8fbfa;
+  background: var(--hover);
   box-shadow:
-    9px 0 #f8fbfa,
-    -9px 0 #f8fbfa;
+    9px 0 var(--hover),
+    -9px 0 var(--hover);
 }
 .origin {
   width: 33px;
@@ -891,7 +972,7 @@ svg {
 }
 .message-head time {
   flex: none;
-  color: #829098;
+  color: var(--faint);
   font-variant-numeric: tabular-nums;
 }
 .message-body strong,
@@ -907,7 +988,7 @@ svg {
   font-weight: 600;
   font-size: 13.5px;
   line-height: 1.58;
-  color: #1f2b31;
+  color: var(--ink);
 }
 .redacted .message-body strong {
   color: var(--muted);
@@ -915,7 +996,7 @@ svg {
 }
 .message-body p {
   margin-top: 3px;
-  color: #58656d;
+  color: var(--text);
   line-height: 1.6;
   font-size: 13px;
 }
@@ -962,7 +1043,16 @@ svg {
     padding-inline: 16px;
   }
 }
-@media (max-height: 780px) {
+@media (max-height: 940px) {
+  .rail:has(#resources:not([hidden])) section {
+    padding-block: 13px;
+  }
+  .rail:has(#resources:not([hidden])) .grid-actions button {
+    height: 55px;
+    gap: 6px;
+  }
+}
+@media (max-height: 805px) {
   body {
     grid-template-rows: 56px minmax(0, 1fr);
   }
@@ -990,13 +1080,23 @@ svg {
     height: 39px;
   }
   .stage {
-    grid-template-rows: 51px minmax(0, 1fr);
+    grid-template-rows: 46px minmax(0, 1fr);
   }
   .rail .companion {
     padding-block: 8px;
   }
 }
-@media (max-height: 670px) {
+@media (max-height: 766px) {
+  .rail:has(#resources:not([hidden])) .grid-actions button {
+    height: 39px;
+    flex-direction: row;
+    font-size: 12px;
+  }
+  .rail:has(#resources:not([hidden])) section {
+    padding-block: 9px;
+  }
+}
+@media (max-height: 700px) {
   .grid-actions button {
     height: 43px;
     flex-direction: row;
@@ -1012,7 +1112,44 @@ svg {
     padding-bottom: 12px;
   }
   .facts {
-    gap: 7px;
+    gap: 4px;
     font-size: 12.5px;
+  }
+  .rail:has(#resources:not([hidden])) section {
+    padding-block: 6px;
+  }
+  .rail:has(#resources:not([hidden])) .grid-actions button {
+    height: 34px;
+  }
+  .device {
+    margin-block: 4px 8px;
+    padding-block: 5px;
+  }
+  .grid-actions {
+    margin-block: 6px;
+    gap: 5px;
+  }
+  .hardware {
+    height: 34px;
+    padding: 2px;
+  }
+  .companion-open {
+    padding-block: 2px;
+  }
+}
+@media (max-width: 990px) {
+  .topbar {
+    gap: 8px;
+  }
+  .topbar .btn {
+    padding-inline: 8px;
+  }
+  .divider {
+    margin-inline: 2px;
+  }
+}
+@media (min-height: 1300px) {
+  .workspace {
+    grid-template-columns: 212px minmax(0, 1fr) 287px;
   }
 }

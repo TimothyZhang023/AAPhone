@@ -47,8 +47,23 @@ test('isolated Dots skill and native skill match their directories and invocatio
     assert.ok(read(skill + 'agents/openai.yaml').includes('$' + name))
     assert.ok(md.includes('android_devices') && md.includes('notifications_wait'))
   }
-  const dotsFiles = read('scripts/plugin-files.ps1').split('$dotsPluginFiles = @(')[1]
+  const dotsFiles = json('scripts/plugin-files.json').dots.join('\n')
   assert.doesNotMatch(dotsFiles, /\.exe|mcp\.json|\.apk|\.mjs|\.sqlite/)
+})
+
+test('desktop permissions cover only local event subscriptions and theme changes', () => {
+  const capability = json('src-tauri/capabilities/main.json')
+  assert.equal(capability.remote, undefined)
+  assert.deepEqual(capability.windows, ['main'])
+  assert.deepEqual(capability.permissions.toSorted(), [
+    'core:event:allow-listen',
+    'core:event:allow-unlisten',
+    'core:window:allow-set-theme',
+  ])
+  assert.doesNotMatch(
+    json('src-tauri/tauri.conf.json').app.security.csp,
+    /asset:|asset\.localhost|unsafe-eval/,
+  )
 })
 
 test('Android listener uses the platform binding, no network or backup permissions', () => {
