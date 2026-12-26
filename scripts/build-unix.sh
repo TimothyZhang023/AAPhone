@@ -106,8 +106,10 @@ NODE
 else
   installer="AAPhone_${version}_$arch.dmg"
   app="$release/bundle/macos/AAPhone.app"
-  lipo -verify_arch "$machine" "$app/Contents/MacOS/aaphone"
-  lipo -verify_arch "$machine" "$plugin"
+  # lipo treats all arguments after -verify_arch as architecture names.
+  for bin in "$app/Contents/MacOS/aaphone" "$plugin"; do
+    lipo "$bin" -verify_arch "$machine"
+  done
   codesign --force --sign - --timestamp=none "$plugin"
   codesign --verify --deep --strict "$app"
   ditto "$app" "$package/AAPhone.app"

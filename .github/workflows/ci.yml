@@ -69,6 +69,9 @@ jobs:
             cargo-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Run checks and build the APK, desktop app, installer and plugins
+        env:
+          # Release Gradle's cache locks before setup-java archives them on Windows.
+          GRADLE_OPTS: -Dorg.gradle.daemon=false
         run: ./scripts/build.ps1 -CleanInstall -Check -Installer
 
       - name: Verify packages and SHA-256 checksums
