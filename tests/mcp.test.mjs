@@ -1,21 +1,24 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { LocalClient } from '../plugins/aaphone/skills/android-phone/scripts/phone.mjs'
 
-const bin =
-  process.env.AAPHONE_MCP_BIN ||
-  resolve('target/debug/aaphone-mcp' + (process.platform === 'win32' ? '.exe' : ''))
+const executable = process.platform === 'win32' ? 'aaphone-mcp.exe' : 'aaphone-mcp'
+const bin = process.env.AAPHONE_MCP_BIN || resolve('target/debug', executable)
 const uri = 'aaphone://notifications/recent'
+
+function isolatedEnv(dir) {
+  return { ...process.env, AAPHONE_DATA_DIR: dir, AAPHONE_ADB: join(dir, 'nonexistent-adb') }
+}
 
 async function setup(t) {
   const dir = await mkdtemp(join(tmpdir(), 'aaphone-mcp-test-'))
   const clients = []
-  const env = { ...process.env, AAPHONE_DATA_DIR: dir }
-  env.AAPHONE_ADB = join(dir, 'nonexistent-adb')
+  const env = isolatedEnv(dir)
   t.after(async () => {
     for (const client of clients) {
       if (client.child.exitCode !== null || client.child.signalCode || !client.child.pid) continue
@@ -31,6 +34,27 @@ async function setup(t) {
     return client
   }
 }
+
+test('phone CLI lists tools when the plugin directory is reached through a link', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'aaphone-cli-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 4 }))
+  const root = join(dir, 'plugin')
+  const link = join(dir, 'linked plugin')
+  const scripts = 'skills/android-phone/scripts'
+  await mkdir(join(root, scripts), { recursive: true })
+  await mkdir(join(root, 'bin'))
+  await copyFile(resolve('plugins/aaphone', scripts, 'phone.mjs'), join(root, scripts, 'phone.mjs'))
+  await copyFile(bin, join(root, 'bin', executable))
+  await symlink(root, link, process.platform === 'win32' ? 'junction' : 'dir')
+  const output = execFileSync(process.execPath, [join(link, scripts, 'phone.mjs'), '--list'], {
+    env: isolatedEnv(dir),
+    encoding: 'utf8',
+    timeout: 15000,
+    windowsHide: true,
+  })
+  assert.ok(output.trim(), 'The linked CLI must not exit silently')
+  assert.ok(JSON.parse(output).some((tool) => tool.name === 'android_devices'))
+})
 
 test('MCP advertises typed Android tools and a single subscribable resource', async (t) => {
   const client = (await setup(t))()

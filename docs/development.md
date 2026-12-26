@@ -4,13 +4,15 @@
 
 所有命令从仓库根目录执行。常规构建和自动测试无需连接手机。真机测试有独立入口，先确认目标设备与授权范围。
 
+CI 使用 Node.js 24。插件脚本通过 [`import.meta.main`](https://nodejs.org/api/esm.html#importmetamain) 判断是否由命令行直接启动。使用 24.x 时，版本应为 24.2 或更高。
+
 ## Windows 首次构建
 
 使用 PowerShell 7，准备以下工具。
 
 | 用途       | 依赖                                                                                        |
 | ---------- | ------------------------------------------------------------------------------------------- |
-| 前端       | Node.js 24、npm、Edge                                                                       |
+| 前端       | Node.js 24.2 或更高版本、npm、Edge                                                          |
 | 桌面与 MCP | Rust MSVC 工具链、rustfmt、Clippy、Visual Studio C++ 构建工具、Windows SDK、CMake、WebView2 |
 | Android    | JDK 17 或 21，Android SDK Platform 36、Build Tools 36.0.0、Platform Tools                   |
 
@@ -36,7 +38,7 @@ Tauri 编译时嵌入 `src-tauri/resources/aaphone.apk`，所以要先生成手�
 
 ## Linux 与 macOS
 
-准备 Node.js 24、Rust、rustfmt、Clippy 以及[对应系统的 Tauri 依赖](https://v2.tauri.app/start/prerequisites/)。Ubuntu 软件包清单见 [CI 配置](https://github.com/TimothyZhang023/AAPhone/blob/main/.github/workflows/ci.yml)。macOS 需安装 Xcode 命令行工具。
+准备 Node.js 24.2 或更高版本、Rust、rustfmt、Clippy 以及[对应系统的 Tauri 依赖](https://v2.tauri.app/start/prerequisites/)。Ubuntu 软件包清单见 [CI 配置](https://github.com/TimothyZhang023/AAPhone/blob/main/.github/workflows/ci.yml)。macOS 需安装 Xcode 命令行工具。
 
 把同版本、已核验的手机端 APK 放在 `src-tauri/resources/aaphone.apk`，在目标系统运行下列命令。
 

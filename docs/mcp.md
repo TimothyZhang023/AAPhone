@@ -6,7 +6,7 @@
 
 ## 安装插件
 
-先安装并登录支持插件的 Codex CLI，准备 Node.js 24。解压对应系统的**便携包**，在包根目录执行。桌面安装程序只安装应用。
+安装并登录支持插件的 Codex CLI，准备 [Node.js 24.2 或更高版本](https://nodejs.org/zh-cn/download)。解压对应系统的**便携包**，在包根目录执行。桌面安装程序只安装应用。
 
 Windows 使用 PowerShell 7。
 

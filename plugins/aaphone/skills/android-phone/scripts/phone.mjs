@@ -1,7 +1,7 @@
 // No package installation needed. Stdio adapter for a local task without native MCP discovery.
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { writeFile } from 'node:fs/promises'
 
 const program = process.platform === 'win32' ? 'aaphone-mcp.exe' : 'aaphone-mcp'
@@ -123,7 +123,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+if (import.meta.main) {
   main().catch((error) => {
     console.error(error.message)
     process.exitCode = 1
