@@ -30,6 +30,8 @@ const FILES: &[(&str, &str, &str)] = &[
     asset!("client.mjs", JS),
     asset!("device.mjs", JS),
     asset!("display.mjs", JS),
+    asset!("i18n.mjs", JS),
+    asset!("messages.mjs", JS),
     asset!("input.mjs", JS),
     asset!("layout.mjs", JS),
     asset!("login.mjs", JS),

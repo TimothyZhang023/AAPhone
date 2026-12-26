@@ -1,13 +1,14 @@
+import { onLanguageChange, t } from './i18n.mjs'
 // One list for the desktop toolbar, browser shortcuts and both settings forms.
 export function resolutionMenu(select, style = 'toolbar') {
   const current = select.value
   select.replaceChildren(
-    new Option('原画', '0'),
-    new Option('随窗口', 'window'),
+    new Option(t('Native'), '0'),
+    new Option(t('Fit'), 'window'),
     ...[720, 1080, 1600, 1920].map(
       (size) =>
         new Option(
-          (style === 'detail' ? '最长边 ' : '') + size + (style === 'compact' ? '' : ' px'),
+          (style === 'detail' ? t('Longest edge ') : '') + size + (style === 'compact' ? '' : ' px'),
           String(size),
         ),
     ),
@@ -99,7 +100,7 @@ export function bindTheme(fallback, changed = () => {}) {
   const menus = document.querySelectorAll('select[data-theme-menu]')
   const system = matchMedia('(prefers-color-scheme: dark)')
   const meta = document.querySelector('meta[name="theme-color"]')
-  const labels = { light: '浅色', dark: '深色', auto: '自适应' }
+  const labels = { light: 'Light', dark: 'Dark', auto: 'Auto' }
   let mode = fallback
   function paint() {
     const theme = mode === 'auto' ? (system.matches ? 'dark' : 'light') : mode
@@ -113,8 +114,15 @@ export function bindTheme(fallback, changed = () => {}) {
     paint()
     changed(mode)
   }
+  function refreshLabels() {
+    for (const menu of menus) {
+      menu.replaceChildren(...Object.entries(labels).map(([id, text]) => new Option(t(text), id)))
+      menu.value = mode
+    }
+  }
+  refreshLabels()
+  onLanguageChange(refreshLabels)
   for (const menu of menus) {
-    menu.replaceChildren(...Object.entries(labels).map(([id, text]) => new Option(text, id)))
     menu.onchange = () => {
       apply(menu.value)
       try {
@@ -144,9 +152,9 @@ export function screenMode(value) {
 
 export function fillScreenMenu(menu, value) {
   menu.replaceChildren(
-    new Option('保持原状', 'keep'),
-    new Option('点亮屏幕', 'wake'),
-    new Option('仅关闭实体屏', 'off'),
+    new Option(t('Keep as is'), 'keep'),
+    new Option(t('Wake screen on connect'), 'wake'),
+    new Option(t('Turn off display only'), 'off'),
   )
   menu.value = screenMode(value)
 }
@@ -160,13 +168,13 @@ export function targetMbps(size, fps, mbps = 0) {
 }
 export function streamSummary(codec, width, height, size, fps, mbps) {
   const name = codec === 'h265' ? 'H.265' : 'H.264'
-  return name + ' · ' + width + ' × ' + height + ' · 目标 ' + targetMbps(size, fps, mbps) + ' Mbps'
+  return name + ' · ' + width + ' × ' + height + t(' · target {0} Mbps', targetMbps(size, fps, mbps))
 }
 
 export function bitrateMenu(select, size, fps, mbps) {
   const auto = targetMbps(size, fps)
   select.replaceChildren(
-    new Option('自动 · ' + auto + ' Mbps', '0'),
+    new Option(t('Auto · {0} Mbps', auto), '0'),
     ...[1, 2, 4, 6, 8, 12, 16, 20, 24, 32, 48].map((n) => new Option(n + ' Mbps', String(n))),
   )
   select.value = String(mbps)
@@ -262,22 +270,30 @@ export function frameRate(label, bandwidth, report = () => {}) {
 
 // Expire stale timing samples even if the last video frame stays on screen.
 export function linkStats(path, protocol, delay, info) {
-  let last
+  let last, route
+  onLanguageChange(() => {
+    if (route) path.textContent = route === 'JPEG' ? route : t(route)
+    render(performance.now())
+  })
   function render(now) {
     const ms = last && now - last.at < 4000 ? last.ms : undefined
     delay.textContent = ms === undefined ? '— ms' : ms < 1 ? '<1 ms' : Math.round(ms) + ' ms'
-    const still = path.textContent === '截图'
+    const still = route === 'Screenshot'
     delay.title = still
-      ? '单张截图从请求到接收完成的耗时'
-      : 'WebSocket 往返时间（RTT），不含手机处理与视频解码'
+      ? t('Time from requesting a screenshot to receiving it')
+      : t('WebSocket round-trip time (RTT), excluding phone processing and video decoding')
     if (!info.hidden) {
       info.textContent = still
-        ? '截图请求耗时 ' + delay.textContent + '，包含手机采集和下载。'
-        : 'WebSocket 往返延迟 ' + delay.textContent + '，不含手机处理与视频解码。'
+        ? t('Screenshot request took {0}, including capture and download.', delay.textContent)
+        : t(
+            'WebSocket round trip took {0}, excluding phone processing and video decoding.',
+            delay.textContent,
+          )
     }
   }
   function reset() {
     last = undefined
+    route = undefined
     path.textContent = '—'
     protocol.textContent = ''
     info.hidden = true
@@ -288,9 +304,10 @@ export function linkStats(path, protocol, delay, info) {
   return {
     reset,
     route(name) {
-      if (name === path.textContent) return
+      if (name === route) return
       last = undefined
-      path.textContent = name
+      route = name
+      path.textContent = name === 'JPEG' ? name : t(name)
       protocol.textContent = 'TCP'
       info.hidden = false
       render(performance.now())
@@ -302,18 +319,44 @@ export function linkStats(path, protocol, delay, info) {
   }
 }
 
-const labels = {
-  auto: '自动旋转',
-  lock: '锁定当前方向',
-  portrait: '竖屏',
-  landscape: '横屏',
-  reverse_landscape: '反向横屏',
-  reverse_portrait: '倒置竖屏',
-}
+const rotationLabels = () => ({
+  auto: t('Auto-rotate'),
+  lock: t('Lock current rotation'),
+  portrait: t('Portrait'),
+  landscape: t('Landscape'),
+  reverse_landscape: t('Reverse landscape'),
+  reverse_portrait: t('Reverse portrait'),
+})
 
 // The lock belongs to display 0 on Android. Never infer it from the browser viewport.
 export function rotationPanel({ select, force, status, apply }, request) {
-  select.replaceChildren(...Object.entries(labels).map(([value, name]) => new Option(name, value)))
+  let labels, lastResult
+  function describe(result) {
+    const current = labels[result.actual]
+    const fixed = result.mode !== 'auto'
+    status.textContent = [
+      fixed ? t('Locked to {0}', labels[result.mode]) : labels.auto,
+      current && t('Current orientation · {0}', current),
+      fixed && current && result.mode !== result.actual && t('The app selected a different orientation'),
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
+  function relabel() {
+    labels = rotationLabels()
+    const previous = select.value
+    select.replaceChildren(...Object.entries(labels).map(([value, name]) => new Option(name, value)))
+    if (previous) select.value = previous
+    if (lastResult) {
+      describe(lastResult)
+      apply.textContent = t('Apply')
+    }
+    if (lastResult === null) {
+      status.textContent = t("Can't read rotation. Check the connection and phone support.")
+      apply.textContent = t('Check again')
+    }
+  }
+  relabel()
   let supported = false,
     revision = 0
   function update() {
@@ -324,30 +367,24 @@ export function rotationPanel({ select, force, status, apply }, request) {
   async function sync(change) {
     const id = ++revision
     apply.disabled = select.disabled = force.disabled = true
-    status.textContent = change ? '正在应用…' : '正在读取手机方向…'
+    status.textContent = change ? t('Applying…') : t('Reading phone rotation…')
     try {
       const result = await request(change || {})
       if (id !== revision) return
       select.value = result.mode
       supported = typeof result.forced === 'boolean'
       force.checked = !!result.forced
-      const current = labels[result.actual]
-      const fixed = result.mode !== 'auto'
-      status.textContent = [
-        fixed ? '已锁定' + labels[result.mode] : labels.auto,
-        current && '当前' + current,
-        fixed && current && result.mode !== result.actual && '应用指定了其他方向',
-      ]
-        .filter(Boolean)
-        .join(' · ')
+      lastResult = result
+      describe(result)
       select.disabled = false
       update()
     } catch {
       if (id !== revision) return
-      status.textContent = '无法确认方向，请检查手机连接和系统支持。'
+      lastResult = null
+      status.textContent = t("Can't read rotation. Check the connection and phone support.")
     } finally {
       if (id === revision) {
-        apply.textContent = select.disabled ? '重新读取' : '应用'
+        apply.textContent = select.disabled ? t('Check again') : t('Apply')
         apply.disabled = false
       }
     }
@@ -361,5 +398,5 @@ export function rotationPanel({ select, force, status, apply }, request) {
             ...(supported ? { force: force.checked } : {}),
           },
     )
-  return () => sync()
+  return Object.assign(() => sync(), { relabel })
 }

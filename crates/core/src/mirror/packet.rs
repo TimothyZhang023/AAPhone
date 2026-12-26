@@ -5,7 +5,10 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub(super) async fn read_video(stream: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>> {
     let mut header = [0; 12];
-    stream.read_exact(&mut header).await.context("投屏已断开")?;
+    stream
+        .read_exact(&mut header)
+        .await
+        .context("Mirroring disconnected.")?;
     read_wire(stream, header, payload_size(&header)?).await
 }
 
@@ -20,7 +23,10 @@ pub(super) async fn read_wire<R: AsyncRead + Unpin>(
     // intermediate full-frame buffer, even with fragmented ADB reads.
     let mut limited = stream.take(len as u64);
     while limited.limit() != 0 {
-        ensure!(limited.read_buf(&mut data).await? > 0, "媒体帧不完整");
+        ensure!(
+            limited.read_buf(&mut data).await? > 0,
+            "Incomplete media frame."
+        );
     }
     Ok(data)
 }

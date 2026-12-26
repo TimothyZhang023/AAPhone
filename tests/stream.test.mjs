@@ -110,7 +110,7 @@ test('direct and screenshot timings expire and never leak into the next connecti
   const [path, protocol, delay, details] = Array.from({ length: 4 }, () => ({}))
   const hud = linkStats(path, protocol, delay, details)
   assert.equal(details.hidden, true)
-  hud.route('直传')
+  hud.route('Direct')
   assert.equal(protocol.textContent, 'TCP')
   assert.equal(delay.textContent, '— ms')
   hud.timing(49)
@@ -124,12 +124,12 @@ test('direct and screenshot timings expire and never leak into the next connecti
   hud.timing(0)
   hud.render(performance.now())
   assert.equal(delay.textContent, '<1 ms')
-  hud.route('截图')
+  hud.route('Screenshot')
   assert.equal(delay.textContent, '— ms')
   hud.timing(175)
-  hud.route('截图')
+  hud.route('Screenshot')
   hud.render(performance.now())
-  assert.match(details.textContent, /截图请求耗时 175 ms/)
+  assert.match(details.textContent, /Screenshot request took 175 ms/)
   hud.reset()
   assert.equal(details.hidden, true)
   assert.equal(protocol.textContent, '')
@@ -265,7 +265,7 @@ test('automatic targets start at 4 Mbps or higher while explicit targets stay fi
       assert.equal(targetMbps(size, fps, 8), 8)
     }
   }
-  assert.equal(streamSummary('h265', 1072, 2400, 0, 60, 8), 'H.265 · 1072 × 2400 · 目标 8 Mbps')
+  assert.equal(streamSummary('h265', 1072, 2400, 0, 60, 8), 'H.265 · 1072 × 2400 · target 8 Mbps')
 })
 
 test('stalled MediaSource discards unappended predictions and resumes on a contiguous keyframe', () => {

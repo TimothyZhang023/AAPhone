@@ -1,4 +1,5 @@
 // Explicit acceptance test. The Rust test starts a real HTTPS server with a disposable password.
+import { companionLabels } from '../scripts/companion-labels.mjs'
 import { strict as assert } from 'node:assert'
 import { X509Certificate } from 'node:crypto'
 import { request } from 'node:https'
@@ -91,20 +92,23 @@ async function assertPicture(page, limit = 0) {
 }
 
 // Use a temporary editor in the companion. Never save the filter or touch the clipboard.
-async function verifyWebInput(page, mobile) {
+async function verifyWebInput(page, mobile, labels) {
   const nodes = async () => {
     await guard()
     return (await call('android_ui')).nodes.filter((n) => n.package === pkg && n.enabled)
   }
   const editor = (items) => items.find((n) => n.class === 'android.widget.EditText')
   const has = (items, t) => items.some((n) => n.text === t)
-  const all = '来源范围 · 全部应用'
+  const all = labels.source_filter.replace('%1$s', labels.all_apps)
   assert(has(await nodes(), all), 'Input check needs default notification scope')
-  await press(page, '选择来源应用', mobile)
+  await press(page, labels.select_sources, mobile)
   try {
     const dialog = await nodes()
     const field = editor(dialog)
-    assert(field && has(dialog, '取消') && has(dialog, '只同步这些包名'), 'Missing temporary editor')
+    assert(
+      field && has(dialog, labels.cancel) && has(dialog, labels.package_title),
+      'Missing temporary editor',
+    )
     const info = await guard()
     const [x, y] = field.center
     const rect = await page.locator('#display').boundingBox()
@@ -139,13 +143,13 @@ async function verifyWebInput(page, mobile) {
     )
   } finally {
     let items = await nodes()
-    if (editor(items) && has(items, '取消')) {
+    if (editor(items) && has(items, labels.cancel)) {
       await call('android_key', { key: 'back' })
       await delay(600)
       items = await nodes()
     }
-    if (editor(items) && has(items, '取消')) {
-      await call('android_tap_node', { selector: '取消' })
+    if (editor(items) && has(items, labels.cancel)) {
+      await call('android_tap_node', { selector: labels.cancel })
       await delay(600)
       items = await nodes()
     }
@@ -153,7 +157,7 @@ async function verifyWebInput(page, mobile) {
   }
   console.log('Keyboard, Backspace, cursor, Delete, cancel and original scope PASS')
 }
-async function browserTest(engine, mobile) {
+async function browserTest(engine, mobile, labels) {
   const browser = await engine.launch(mobile ? {} : { channel: process.env.AAPHONE_BROWSER || 'msedge' })
   try {
     const page = await browser.newPage({
@@ -209,6 +213,8 @@ async function browserTest(engine, mobile) {
     page.setDefaultTimeout(18000)
     await page.goto(url)
     await page.locator('#password').waitFor()
+    assert.equal(await page.inputValue('#login-language'), 'en')
+    await page.selectOption('#login-language', 'zh-CN')
     assert.equal(await page.locator('#remote').isVisible(), false)
     await page.fill('#password', 'wrong-local-test')
     await page.click('#connect')
@@ -343,13 +349,13 @@ async function browserTest(engine, mobile) {
       }
       console.log('Mobile fullscreen fills safe area, gesture edges clear')
     }
-    await press(page, '后台运行设置', mobile)
+    await press(page, labels.background_settings, mobile)
     if (mobile)
       assert(
         (await page.locator('input:focus,textarea:focus,[contenteditable]:focus').count()) === 0,
         'Touch focused a local editor',
       )
-    await target('返回主页')
+    await target(labels.guide_back)
     if (!(await page.locator('#leave').isVisible())) await page.click('#handle')
     await page.click('#leave')
     await page.locator('#fullscreen').waitFor()
@@ -363,12 +369,12 @@ async function browserTest(engine, mobile) {
     }
     await delay(600)
     await assertPicture(page)
-    await press(page, '返回主页', mobile)
-    await target('发送测试通知')
+    await press(page, labels.guide_back, mobile)
+    await target(labels.send_test)
     assert.equal(streams, connected, 'Live stream restarted during interaction')
     assert(liveFrames >= 4, 'Too few frames for the two screen changes')
     assert.equal(await page.locator('#state').getAttribute('data-mode'), mode)
-    if (process.env.AAPHONE_WEB_INPUT === '1') await verifyWebInput(page, mobile)
+    if (process.env.AAPHONE_WEB_INPUT === '1') await verifyWebInput(page, mobile, labels)
     for (const size of [1920, 1600, 1080, 720, 0]) {
       await page.selectOption('#quality', String(size))
       await assertPicture(page, size)
@@ -380,11 +386,11 @@ async function browserTest(engine, mobile) {
       }
       assert.equal(await page.locator('#state').getAttribute('data-mode'), mode)
       if (size === 720) {
-        await press(page, '后台运行设置', mobile)
-        await target('返回主页')
+        await press(page, labels.background_settings, mobile)
+        await target(labels.guide_back)
       } else if (!size) {
-        await press(page, '返回主页', mobile)
-        await target('发送测试通知')
+        await press(page, labels.guide_back, mobile)
+        await target(labels.send_test)
       }
     }
     if (hevc) {
@@ -409,16 +415,14 @@ async function browserTest(engine, mobile) {
     await page.click('#tools [data-close]')
     await page.locator('#state[data-mode="still"]').waitFor({ state: 'attached' })
     const cursor = (await client.call('notifications_status')).structuredContent.next_cursor
-    await press(page, '发送测试通知', mobile)
+    await press(page, labels.send_test, mobile)
     const result = await call('notifications_wait', {
       after_id: cursor,
       package: pkg,
-      keyword: 'AAPhone 连接测试',
+      keyword: labels.test_title,
       timeout_ms: 14000,
     })
-    assert(
-      !result.timed_out && result.items.length === 1 && result.items[0].title === 'AAPhone 连接测试',
-    )
+    assert(!result.timed_out && result.items.length === 1 && result.items[0].title === labels.test_title)
     await page.click('#more')
     await page.click('#logout')
     await page.locator('#password').waitFor()
@@ -464,8 +468,10 @@ try {
     if (process.env.AAPHONE_WEB_ENGINE && process.env.AAPHONE_WEB_ENGINE !== engine.name()) continue
     await call('android_panel', { panel: 'companion' })
     await delay(850)
-    await target('发送测试通知')
-    await browserTest(engine, mobile)
+    await guard()
+    const labels = companionLabels((await call('android_ui')).nodes)
+    await target(labels.send_test)
+    await browserTest(engine, mobile, labels)
   }
 } finally {
   client.close()

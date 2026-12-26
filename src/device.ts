@@ -1,3 +1,5 @@
+import { onLanguageChange, t } from '../remote/i18n.mjs'
+import { diagnostic } from './diagnostics'
 import {
   $,
   bind,
@@ -59,7 +61,7 @@ export class Devices {
     return this.state?.version ?? '—'
   }
   get adb() {
-    return this.state?.adb ?? '未找到'
+    return this.state?.adb ?? t('Not found')
   }
   get current() {
     return this.connection.current
@@ -75,6 +77,10 @@ export class Devices {
   }
 
   constructor() {
+    onLanguageChange(() => {
+      this.rendered = ''
+      if (this.state) this.render(this.state)
+    })
     bind('devices', () => this.connectDialog())
     bind('switch-device', () => this.connectDialog())
     bind('offline-connect', () => this.connectDialog(!this.state?.devices.length))
@@ -98,13 +104,14 @@ export class Devices {
   }
 
   private target() {
-    if (!this.current) throw new Error('请先连接并选择一台手机')
+    if (!this.current) throw new Error(t('Connect and select a phone first'))
     return this.current
   }
 
   async operate(op: Action, expected?: string) {
     const device = this.target()
-    if (expected && device !== expected) throw new Error('目标手机已切换，请重新打开此对话框')
+    if (expected && device !== expected)
+      throw new Error(t('The selected phone changed. Reopen this dialog.'))
     await action(device, op)
     this.detailsAt = 0
   }
@@ -127,9 +134,11 @@ export class Devices {
     if (manual) $('refresh').classList.add('busy')
     try {
       if (!desktop) {
-        $('connection-label').textContent = '网页预览'
-        $('empty-title').textContent = '请打开 AAPhone 桌面端'
-        $('empty-message').textContent = '设备连接和通知记录由本机 Rust 服务提供。'
+        $('connection-label').textContent = t('Web preview')
+        $('empty-title').textContent = t('Open AAPhone on your computer')
+        $('empty-message').textContent = t(
+          'The local Rust service manages device connections and notification history.',
+        )
         $('offline-connect').hidden = true
         return
       }
@@ -142,7 +151,7 @@ export class Devices {
       this.resources(next.active && !next.minimized ? next.resources : null)
       if (connected) {
         void connectScreen(connected, this.preferences.screen).catch((e) => {
-          if (this.current === connected) error('未能设置手机屏幕 · ' + String(e))
+          if (this.current === connected) error(t("Couldn't set the phone display · {0}", String(e)))
         })
       }
       this.preview.setDevice(
@@ -176,7 +185,11 @@ export class Devices {
           })
       }
       if (visible && !next.minimized) await this.onRefresh?.(manual ? undefined : next.inboxRevision)
-      if (manual) toast(next.error ?? '已刷新 · ' + next.devices.length + ' 台设备', !!next.error)
+      if (manual)
+        toast(
+          next.error ? diagnostic(next.error) : t('Devices found · {0}', next.devices.length),
+          !!next.error,
+        )
     } catch (e) {
       this.resources(null)
       if (manual || !this.state) error(e)
@@ -203,19 +216,23 @@ export class Devices {
     const many = state.devices.filter((d) => d.state === 'device').length > 1
     $('connection').classList.toggle('online', !!device)
     $('connection-label').textContent = device
-      ? '已连接'
+      ? t('Connected')
       : state.error
-        ? 'ADB 不可用'
+        ? t('ADB unavailable')
         : state.selected
-          ? '等待重连'
+          ? t('Reconnecting')
           : many
-            ? '选择设备'
+            ? t('Select device')
             : pending
-              ? '等待授权'
-              : '未连接'
-    $('model').textContent = device ? device.model : state.selected ? '设备已断开' : '未选择设备'
+              ? t('Awaiting approval')
+              : t('Disconnected')
+    $('model').textContent = device
+      ? device.model
+      : state.selected
+        ? t('Device offline')
+        : t('No device selected')
     $('model').title = device?.model ?? ''
-    $('serial').textContent = device?.serial ?? state.selected ?? '选择或连接一台手机'
+    $('serial').textContent = device?.serial ?? state.selected ?? t('Connect or select a phone')
     $('serial').title = $('serial').textContent ?? ''
     $('switch-device').classList.toggle('online', !!device)
     $('transport').textContent = device ? transports[device.transport] : '—'
@@ -232,49 +249,53 @@ export class Devices {
     } else battery.textContent = '—'
     const link = state.receiver
     const sync = this.current && link.serial === this.current ? link.state : 'offline'
-    $('sync-state').textContent = receiverLabels[sync] ?? '正在检查手机端'
+    $('sync-state').textContent = receiverLabels[sync] ?? t('Checking Android app')
     $('sync').classList.toggle('online', this.live)
-    $('sync').title = link.detail ?? '查看手机端设置'
+    $('sync').title = link.detail ? diagnostic(link.detail) : t('View Android app settings')
     $('companion-status').textContent = this.live
-      ? '通知已连接'
+      ? t('Sync active')
       : sync === 'missing'
-        ? '点击安装 APK'
-        : '安装与权限管理'
+        ? t('Install APK')
+        : t('Setup & access')
     if (!device) {
       $('empty-title').textContent = state.error
-        ? '无法启动 ADB'
+        ? t("Can't start ADB")
         : state.selected
-          ? '等待所选设备'
+          ? t('Waiting for your device')
           : many
-            ? '选择要控制的手机'
+            ? t('Choose a phone to control')
             : pending
-              ? '请在手机上确认调试'
-              : '等待手机连接'
-      $('empty-message').textContent =
-        state.error ??
-        (state.selected
-          ? '正在等待 ' + state.selected + ' 重连，也可以手动选择其他设备。'
+              ? t('Allow debugging on your phone')
+              : t('Waiting for a phone')
+      $('empty-message').textContent = state.error
+        ? diagnostic(state.error)
+        : state.selected
+          ? t('Waiting for {0} to reconnect. You can also select another phone.', state.selected)
           : many
-            ? '多台设备同时在线，请先选择目标。'
+            ? t('Multiple devices are online. Choose one to continue.')
             : pending
-              ? '解锁手机并允许此电脑进行 USB 调试，连接将自动继续。'
-              : '用数据线连接手机并开启 USB 调试。已授权的手机会自动连接。')
+              ? t(
+                  'Unlock your phone and allow USB debugging for this computer. AAPhone will continue automatically.',
+                )
+              : t(
+                  'Connect a USB data cable and enable USB debugging. An authorized phone connects automatically.',
+                )
       const choose = !!state.devices.length || !!state.selected
       $('offline-connect').replaceChildren(
         icon(choose ? 'Smartphone' : 'Wifi'),
-        document.createTextNode(choose ? '选择设备' : '无线连接'),
+        document.createTextNode(choose ? t('Select device') : t('Connect wirelessly')),
       )
     }
   }
 
   async reconnect(serial = this.selected) {
     await this.connection.reconnect(serial)
-    toast('已请求重新连接当前手机')
+    toast(t('Requested a reconnect to the current phone'))
   }
 
   async restartAdb() {
     await this.connection.restartAdb()
-    toast('本机 ADB 服务已重启')
+    toast(t('Local ADB service restarted'))
   }
 
   connectDialog(wireless = false) {
@@ -283,40 +304,44 @@ export class Devices {
 
   async capture() {
     const file = await call<string>('save_screen', { serial: this.target() })
-    toast('截图已保存至 ' + file)
+    toast(t('Screenshot saved to {0}', file))
   }
 
   private inputDialog(initial = '') {
     const serial = this.target()
-    const active = show('输入文字')
+    const active = show(t('Type text'))
     const text = el('textarea', 'field')
     text.rows = 4
     text.value = initial
     text.maxLength = 2048
-    text.placeholder = '输入要写入手机的文字'
-    text.setAttribute('aria-label', '输入文字')
-    const paste = check('使用手机剪贴板粘贴')
-    const warning = note('请先点选手机上的输入框。此操作只输入文字，不会按下发送键。')
+    text.placeholder = t('Text to type on your phone')
+    text.setAttribute('aria-label', t('Type text'))
+    const paste = check(t('Paste using the phone clipboard'))
+    const warning = note(
+      t('Select an input field on your phone first. This types your text without sending it.'),
+    )
     function sync() {
       const needs = /[^ -~]|%s/.test(text.value) || text.value.length > 1024
       if (needs) paste.control.checked = true
       paste.control.disabled = needs
       warning.textContent = paste.control.checked
-        ? '粘贴会覆盖手机剪贴板，适用于中文和多行文字。请先选中手机输入框。'
-        : '请先选中手机输入框。仅输入文字，不会自动提交。'
+        ? t(
+            'Pasting replaces the phone clipboard and supports non-ASCII and multiline text. Select an input field first.',
+          )
+        : t('Select an input field first. You can review the text before sending it.')
     }
     sync()
     text.oninput = sync
     paste.control.onchange = sync
     body.append(text, paste.holder, warning)
     const submit = button(
-      '写入手机',
+      t('Type on phone'),
       async () => {
-        if (!text.value) throw new Error('请填写文字')
-        if (text.value.length > text.maxLength) throw new Error('请缩短到 2048 个字符以内')
+        if (!text.value) throw new Error(t('Enter some text'))
+        if (text.value.length > text.maxLength) throw new Error(t('Use 2,048 characters or fewer'))
         await this.operate({ op: 'text', text: text.value, paste: paste.control.checked }, serial)
         if (active()) close()
-        toast('输入请求已发送，请核对手机画面')
+        toast(t('Text input requested. Check your phone.'))
       },
       'btn primary',
       'Keyboard',
@@ -327,15 +352,15 @@ export class Devices {
         submit.click()
       }
     }
-    foot.append(button('取消', close), submit)
+    foot.append(button(t('Cancel'), close), submit)
     text.focus()
   }
 
   async apps() {
     const serial = this.target()
-    const active = show('启动应用')
-    const box = input('搜索包名', '', 'search')
-    const system = check('包含系统应用')
+    const active = show(t('Open app'))
+    const box = input(t('Search package names'), '', 'search')
+    const system = check(t('Include system apps'))
     const list = el('div', 'choice-list')
     body.append(box, system.holder, list)
     let apps: string[] = []
@@ -354,11 +379,11 @@ export class Devices {
         row.append(icon('AppWindow'), el('span', 'flex-text', name), icon('ArrowUpRight'))
         list.append(row)
       }
-      if (!matches.length) list.append(note('未找到匹配的应用包名。'))
+      if (!matches.length) list.append(note(t('No matching package names.')))
     }
     const load = async () => {
       system.control.disabled = true
-      list.replaceChildren(note('正在读取应用列表…'))
+      list.replaceChildren(note(t('Loading apps…')))
       try {
         apps = await call<string[]>('apps', { serial, system: system.control.checked })
         draw()
@@ -374,11 +399,14 @@ export class Devices {
 
   async nodes() {
     const serial = this.target()
-    const active = show('界面元素', true)
+    const active = show(t('UI elements'), true)
     const list = el('div', 'choice-list')
-    list.append(note('正在读取当前界面…'))
-    body.append(note('选择元素会点击该条目在手机上的中心坐标。界面变化后请先刷新。'), list)
-    foot.append(button('刷新', () => this.nodes(), 'btn', 'RefreshCw'))
+    list.append(note(t('Reading the current screen…')))
+    body.append(
+      note(t('Select an element to tap its center on the phone. Refresh if the screen changes.')),
+      list,
+    )
+    foot.append(button(t('Refresh'), () => this.nodes(), 'btn', 'RefreshCw'))
     const nodes = await call<UiNode[]>('nodes', { serial })
     if (!active()) return
     list.replaceChildren()
@@ -395,7 +423,11 @@ export class Devices {
       row.disabled = !item.enabled || item.sensitive
       const text = el('div', 'device-copy')
       text.append(
-        el('strong', '', item.text || item.description || item.class),
+        el(
+          'strong',
+          '',
+          item.sensitive ? diagnostic('[Hidden]') : item.text || item.description || item.class,
+        ),
         el('small', '', item.resource || item.class),
       )
       row.append(
@@ -405,50 +437,60 @@ export class Devices {
       )
       list.append(row)
     }
-    if (!nodes.length) list.append(note('当前界面没有可用的元素。'))
+    if (!nodes.length) list.append(note(t('No accessible elements on this screen.')))
   }
 
   companion() {
-    const active = show('手机端应用', true)
+    const active = show(t('Android app'), true)
     const serial = this.current
     const link = this.receiver
     const state = link?.serial === serial ? link?.state : 'offline'
-    body.append(line('通知通道', receiverLabels[state ?? 'offline'] ?? '连接中'))
+    body.append(line(t('Notification channel'), receiverLabels[state ?? 'offline'] ?? t('Connecting')))
     const background = this.live ? link?.background : undefined
     if (background) {
       body.append(
-        line('手机常驻服务', background.running ? '运行中' : '未开启'),
+        line(t('Background service'), background.running ? t('Running') : t('Off')),
         line(
-          '系统电池优化',
-          background.restricted ? '后台受限' : background.battery_exempt ? '已解除' : '仍在优化',
+          t('Battery optimization'),
+          background.restricted
+            ? t('Background restricted')
+            : background.battery_exempt
+              ? t('Unrestricted')
+              : t('Optimized'),
         ),
       )
     }
-    if (serial && link?.detail && link.serial === serial) body.append(note(link.detail, 'callout'))
+    if (serial && link?.detail && link.serial === serial)
+      body.append(note(diagnostic(link.detail), 'callout'))
     body.append(
       note(
-        '在手机端开启通知访问。若切回桌面后连接中断，请打开「后台运行设置」，开启常驻服务，将 AAPhone 的省电策略设为无限制并检查自启动。',
+        t(
+          'Grant notification access on your phone. If sync stops in the background, open Background settings, enable the service, allow unrestricted battery use and check auto-start.',
+        ),
       ),
       note(
-        '通知经授权的 ADB 连接传到电脑。手机端没有联网权限。电脑上的本地插件可读取已同步的记录，查询结果可进入你使用的模型会话。',
+        t(
+          'Notifications reach this computer over authorized ADB. The Android app has no internet permission. Local plugins can read synced notifications and include query results in model conversations.',
+        ),
       ),
     )
     if (!serial) {
-      foot.append(button('连接手机', () => this.connectDialog(), 'btn primary', 'Cable'))
+      foot.append(button(t('Connect to your phone'), () => this.connectDialog(), 'btn primary', 'Cable'))
       return
     }
     const install = button(
-      state === 'missing' ? '安装手机端' : '安装或更新',
+      state === 'missing' ? t('Install Android app') : t('Install or update'),
       async () => {
-        if (serial !== this.current) throw new Error('目标手机已切换，请重新打开此对话框')
-        install.textContent = '请在手机上确认安装…'
+        if (serial !== this.current)
+          throw new Error(t('The selected phone changed. Reopen this dialog.'))
+        install.textContent = t('Confirm installation on your phone…')
         try {
           await call('install_companion', { serial })
           if (active()) close()
-          toast('已安装，请在手机端管理通知访问')
+          toast(t('Installed. Manage notification access on your phone.'))
           await this.refresh()
         } finally {
-          install.textContent = '安装或更新'
+          install.textContent = t('Install or update')
         }
       },
       state === 'missing' ? 'btn primary' : 'btn',
@@ -458,7 +500,7 @@ export class Devices {
     if (state !== 'missing')
       foot.append(
         button(
-          '后台运行设置',
+          t('Background settings'),
           async () => {
             await this.operate({ op: 'background_settings' }, serial)
             if (active()) close()
@@ -466,7 +508,7 @@ export class Devices {
           'btn',
         ),
         button(
-          '打开手机端',
+          t('Open Android app'),
           async () => {
             await this.operate({ op: 'companion' }, serial)
             if (active()) close()

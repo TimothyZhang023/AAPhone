@@ -1,4 +1,6 @@
 import './style.css'
+import { bindLanguage } from '../remote/i18n.mjs'
+import { desktopChinese } from './messages'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { bindTheme } from '../remote/display.mjs'
 import { desktop } from './api'
@@ -10,6 +12,7 @@ import { Inbox } from './inbox'
 import { initLan } from './lan'
 import { initFileDrop } from './drop'
 
+bindLanguage(desktopChinese)
 bindTheme('light', (mode) => {
   if (desktop)
     void getCurrentWindow()

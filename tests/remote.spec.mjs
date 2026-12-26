@@ -12,14 +12,26 @@ const assets = new Map([
   ['/app.webmanifest', 'remote/app.webmanifest'],
 ])
 for (const name of readdirSync(new URL('../remote/', import.meta.url))) {
-  if (/^[a-z-]+\.(mjs|css)$/.test(name)) assets.set('/' + name, 'remote/' + name)
+  if (/^[a-z0-9-]+\.(mjs|css)$/.test(name)) assets.set('/' + name, 'remote/' + name)
 }
 
 // Static page, mocked network boundary. Never connect to an ADB server, real LAN or phone here.
 async function fixture(
   page,
-  { live = false, hevc = false, avc = false, audio, nativeFullscreen = false, autofill = false } = {},
+  {
+    language = 'zh-CN',
+    live = false,
+    hevc = false,
+    avc = false,
+    audio,
+    nativeFullscreen = false,
+    autofill = false,
+  } = {},
 ) {
+  if (language === 'zh-CN')
+    await page.addInitScript(() => {
+      if (!localStorage.getItem('aaphone.language')) localStorage.setItem('aaphone.language', 'zh-CN')
+    })
   const actions = []
   const events = []
   const streams = []
@@ -221,7 +233,8 @@ async function fixture(
 
 test('the login card fits portrait and landscape without a display setting', async ({ page }) => {
   const { actions, requests } = await fixture(page)
-  await expect(page.locator('#login-form select')).toHaveCount(1)
+  await expect(page.locator('#login-form select')).toHaveCount(2)
+  await expect(page.locator('#login-language')).toHaveValue('zh-CN')
   await expect(page.locator('#login-theme')).toBeVisible()
   await expect(page.locator('#login-form')).not.toContainText('连接时手机屏幕')
   for (const [width, height] of [
@@ -313,6 +326,10 @@ test('password stays masked and editable on failed login without changing the se
   await expect(page.locator('#remember')).toBeChecked()
   await password.fill('typo')
   await page.click('#connect')
+  await expect(page.locator('#error')).toContainText('密码不正确')
+  await page.selectOption('#login-language', 'en')
+  await expect(page.locator('#error')).toHaveText('Incorrect password. Try again.')
+  await page.selectOption('#login-language', 'zh-CN')
   await expect(page.locator('#error')).toContainText('密码不正确')
   await expect(password).toHaveValue('typo')
   await expect(page.locator('#remember')).toBeChecked()
@@ -971,6 +988,13 @@ test('unavailable HEVC offers explicit H.264 recovery and never selects JPEG', a
   await page.selectOption('#stream-mode', 'h265')
   await expect(page.locator('#hint')).toContainText('H.265')
   await expect(page.locator('#stream-details')).toContainText('H.265')
+  const attempts = requests.streams.length
+  await page.selectOption('#language', 'en')
+  await expect(page.locator('#hint')).toContainText('H.265')
+  await expect(page.locator('#hint')).toContainText('Retry or change the video mode')
+  expect(requests.streams).toHaveLength(attempts)
+  await page.selectOption('#language', 'zh-CN')
+  await expect(page.locator('#hint')).toContainText('H.265')
   await page.click('#tools [data-close]')
   await expect(page.locator('#use-avc')).toBeVisible()
   await page.click('#try-again')
@@ -2359,4 +2383,111 @@ test('the mobile editor keeps text and confirmation above a floating keyboard in
   } finally {
     await page.close()
   }
+})
+
+test('English is the browser default and changing language preserves autofill and a live stream', async ({
+  page,
+}) => {
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.stack))
+  const { requests, login, events, actions } = await fixture(page, {
+    language: 'en',
+    live: true,
+    autofill: true,
+  })
+  const html = page.locator('html')
+  await expect(html).toHaveAttribute('lang', 'en')
+  await expect(page.locator('#login-language')).toHaveValue('en')
+  await expect(page.locator('#connect')).toHaveText('Connect')
+  await expect(page.locator('#show-password')).toHaveAccessibleName('Show password')
+  await page.check('#remember')
+  await page.selectOption('#login-language', 'zh-CN')
+  await expect(page.locator('#password')).toHaveValue('test-fixture')
+  await expect(page.locator('#remember')).toBeChecked()
+  await expect(page.locator('#connect')).toHaveText('连接')
+  await expect(page.locator('#show-password')).toHaveAccessibleName('显示密码')
+  expect(requests.credentials).toEqual([])
+  await login()
+  await expect(page.locator('#display')).toBeVisible()
+  await page.click('#more')
+  const started = requests.streams.length
+  const prev = [...events]
+  const quality = await page.inputValue('#quality')
+  await expect(page.locator('#language')).toHaveValue('zh-CN')
+  await page.selectOption('#language', 'en')
+  expect(errors).toEqual([])
+  await expect(html).toHaveAttribute('lang', 'en')
+  await expect(page.locator('#language')).toHaveValue('en')
+  await expect(page.locator('#settings-title')).toHaveText('Settings and controls')
+  await expect(page.locator('#stream-mode option:checked')).toHaveText('JPEG (compat.)')
+  await expect(page.locator('#stream-mode')).toHaveValue('jpeg')
+  await expect(page.locator('#quality')).toHaveValue(quality)
+  await expect(page.locator('#connection-label')).toHaveText('Connected')
+  await expect(page.locator('#theme option:checked')).toHaveText('Dark')
+  await expect(page.locator('#connect-screen option:checked')).toHaveText('Keep as is')
+  await expect(page.locator('#state')).toHaveText('JPEG')
+  expect(requests.streams).toHaveLength(started)
+  expect(events).toEqual(prev)
+  expect(actions).toEqual([])
+  await page.selectOption('#language', 'zh-CN')
+  await page.click('#logout')
+  await expect(page.locator('#login-language')).toHaveValue('zh-CN')
+  await page.reload()
+  await expect(page.locator('#connect')).toHaveText('连接')
+})
+
+test('English login fits a small phone in portrait and landscape', async ({ page }) => {
+  await fixture(page, { language: 'en' })
+  for (const [width, height] of [
+    [320, 568],
+    [390, 844],
+    [568, 320],
+    [844, 390],
+  ]) {
+    await page.setViewportSize({ width, height })
+    await expect(page.locator('#connect')).toBeInViewport({ ratio: 1 })
+    await expect(page.locator('#password')).toBeInViewport({ ratio: 1 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+  }
+})
+
+test('language stays usable without storage and preserves the password field', async ({ page }) => {
+  await page.addInitScript(() => {
+    const set = Storage.prototype.setItem
+    Storage.prototype.setItem = function (name, value) {
+      if (name === 'aaphone.language') throw new DOMException('Unavailable', 'QuotaExceededError')
+      set.call(this, name, value)
+    }
+  })
+  const { requests } = await fixture(page, { language: 'en', autofill: true })
+  await page.selectOption('#login-language', 'zh-CN')
+  await expect(page.locator('#toast')).toContainText('本次语言切换仅当前会话有效')
+  await expect(page.locator('#password')).toHaveValue('test-fixture')
+  await page.selectOption('#login-language', 'en')
+  await expect(page.locator('#toast')).toContainText('Language changed for this session only')
+  expect(requests.credentials).toEqual([])
+})
+
+test('a language change on mobile preserves unsent text and leaves the phone untouched', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  const { login, actions, requests } = await fixture(page, { language: 'en', live: true })
+  await login()
+  await expect(page.locator('#display')).toBeVisible()
+  await page.click('#more')
+  await page.selectOption('#language', 'zh-CN')
+  await expect(page.locator('#language')).toHaveValue('zh-CN')
+  await page.click('#compose')
+  const text = page.locator('#text')
+  await text.fill('Connected 中文 {1} $&')
+  const count = requests.streams.length
+  await page.evaluate(() =>
+    window.dispatchEvent(new StorageEvent('storage', { key: 'aaphone.language', newValue: 'en' })),
+  )
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+  await expect(text).toHaveValue('Connected 中文 {1} $&')
+  await expect(page.locator('#language')).toHaveValue('en')
+  expect(requests.streams).toHaveLength(count)
+  expect(actions).toEqual([])
 })

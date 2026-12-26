@@ -1,140 +1,157 @@
-# 使用 AAPhone
+# Using AAPhone
 
-[返回首页](../README.md) · [浏览器访问](#浏览器访问) · [画面与声音](#画面与声音) · [通知同步](#通知同步) · [连接与排查](#连接与排查)
+**English** · [简体中文](guide.zh-CN.md)
 
-先让电脑通过 USB 或无线调试连上手机。只在电脑上用时，保持「局域网访问」关闭即可。选择了具体手机后，断线时 AAPhone 会等它回来。要重新自动选择，点「连接设备 → 恢复自动选择」。
+[Home](../README.md) · [Language](#language) · [Browser access](#browser-access) · [Video and audio](#video-and-audio) · [Notifications](#notification-sync) · [Troubleshooting](#connections-and-troubleshooting)
 
-## 无线连接
+Connect the computer to the phone over [USB](../README.md#mirror-your-first-phone) or wireless debugging. Leave **LAN access** off if you only need the desktop app. Once you select a phone, AAPhone waits for that device after a disconnect. Choose **Connect device → Select automatically** to return to automatic selection.
 
-Android 11 及以上可用[无线调试](https://developer.android.com/tools/adb#connect-to-a-device-over-wi-fi)。手机和电脑需能在同一网络中互相访问。
+## Language
 
-1. 手机打开「开发者选项 → 无线调试 → 使用配对码配对设备」。
-2. 电脑打开「连接设备 → 无线调试 → 首次连接 · 使用配对码」，输入手机弹窗中的 **IP 和配对端口**、六位配对码，点「配对」。
-3. 回到手机无线调试主页，找到 **IP 和连接端口**。把这一组地址填到电脑的「连接地址」，点「连接」。
+Each client starts in English. You can choose **简体中文** independently on the desktop, in a browser and on Android. Switching language leaves the shared phone, screen behavior and notification scope unchanged.
 
-已配对可以直接做第 3 步。勾选记住地址后会自动重试。换网或端口变化时，重新选择发现的地址或手动更新。
+| Client            | Where to change the language                                                                                                                                                                                               |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Desktop and tray  | Open **App settings → General → Language** and click **Save settings**. **Restore defaults** selects English when you save.                                                                                                |
+| Browser           | Use the selector on the sign-in page or **Display settings → Language** after connecting. On a phone, open **⋯ → Video & audio → Language**. The browser remembers the choice for that site if local storage is available. |
+| Android companion | Tap **Language · 中文** at the top of the home screen. In Chinese the button reads **语言 · English**. The choice also applies to AAPhone service and test notifications.                                                  |
 
-## 电脑操作
+The selected language applies to AAPhone controls and messages. App names, the mirrored screen, notifications, paths, user input and external error details keep their original text.
 
-| 操作             | 方法                                                                                                                             |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| 点击、长按、滑动 | 鼠标左键点击、按住或拖动。右键返回，滚轮上下滚动，Shift + 滚轮横向滚动。                                                         |
-| 打字             | 先点手机输入框。英文和数字可直接输入，中文或多行文字用「输入文字」，核对后确认。粘贴会覆盖手机剪贴板，输入完成后仍需自行发送。   |
-| 放大画面         | 点「专注模式」收起两侧面板，Esc 恢复。窗口较窄时可从顶栏重新打开面板。                                                           |
-| 截图             | 桌面截图存到系统「图片」下的 `AAPhone` 文件夹，网页截图由浏览器下载。受保护画面可能为空白。                                      |
-| 外观             | 顶栏可选浅色、深色、自适应。桌面默认浅色，网页默认深色，分别记住选择。                                                           |
-| 后台运行         | 在「应用设置 → 通用」开启托盘。隐藏窗口会暂停本地预览，保留通知和已开启的分享。`--tray` 启动到托盘，`--minimized` 启动到任务栏。 |
+## Wireless debugging
 
-## 实体屏与方向
+[Wireless debugging](https://developer.android.com/tools/adb#connect-to-a-device-over-wi-fi) requires Android 11 or later. The phone and computer must be able to reach each other on the same network.
 
-| 连接时手机屏幕 | 结果                                                                       |
-| -------------- | -------------------------------------------------------------------------- |
-| 保持原状       | 默认选项，保持手机当前状态。                                               |
-| 点亮屏幕       | 唤醒手机，锁屏仍需自行解锁。                                               |
-| 仅关闭实体屏   | 手机面板变黑，投屏和操作继续。休眠中的手机可能先短暂亮屏，部分机型不支持。 |
+1. On the phone, open **Developer options → Wireless debugging → Pair device with pairing code**.
+2. On the computer, choose **Connect device → Wireless debugging → First connection · Pair with a code**. Enter the **IP and pairing port** from the dialog and its six-digit code. Click **Pair**.
+3. Return to the main Wireless debugging page. Enter the **IP and connection port** under **Connection address** on the computer, then click **Connect**.
 
-- **桌面**在「应用设置 → 通用」选择后点「保存设置」。也可在「连接设备」或「投屏与方向设置」直接选择，快捷入口自动保存。更改成功且当前手机仍在线时，自动重连该手机一次。
-- **网页**在登录后的「手机屏幕与方向」或「⋯ → 手机控制」选择。每个浏览器单独记忆，下次连接生效，不触发电脑端 ADB 重连。
-- **恢复显示**可点桌面太阳图标或网页「唤醒屏幕」。最后一个关屏连接释放时，手机端会尝试恢复显示。「手机休眠」则可能触发锁屏，系统锁屏超时仍有效。
-- **锁定方向**时选择横屏、竖屏或锁定当前方向，再点「应用」。应用仍强制旋转时可勾选「覆盖应用方向」。这是手机系统设置，断线后仍保留。选「自动旋转」并应用可解除锁定和覆盖。
+For an already paired phone, start at step 3. Select **Remember this address and reconnect automatically** for retries. If the network or port changes, choose a newly discovered address or update it manually.
 
-## 浏览器访问
+## Desktop controls
 
-1. 让浏览器设备和电脑连接同一可信局域网。保持电脑程序运行，确认目标手机。手机用 USB 连接时，手机自身无需接入该 Wi-Fi。
-2. 在电脑点「局域网访问」，选择网卡并开启分享。扫码或打开显示的 HTTPS 地址。二维码只包含网址。
-3. 首次访问可能提示证书不受信任。在电脑展开证书指纹，核对浏览器显示的 SHA-256 指纹。来源不明或指纹不符时停止连接。
-4. 使用自动生成的密码时，点电脑端「查看密码」或「复制密码」，在浏览器中输入后点「连接」。自定义密码至少 12 个字符，保存后无法查看。
+| Task                     | How                                                                                                                                                                                                           |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tap, long-press or swipe | Click, hold or drag with the left mouse button. Right-click goes back. Scroll with the wheel or hold Shift for horizontal scrolling.                                                                          |
+| Type                     | Click a phone text field. Type letters and numbers directly. Use **Type text** for Chinese or multiline text. Review and confirm. Pasting replaces the phone clipboard. Send the message yourself when ready. |
+| Enlarge the preview      | **Focus mode** hides the side panels. Press Esc to restore them. On narrow windows, use the top bar to reopen a panel.                                                                                        |
+| Take a screenshot        | Desktop saves it in `Pictures/AAPhone`. The browser downloads it. Protected screens can appear blank.                                                                                                         |
+| Change the theme         | Choose **Light**, **Dark** or **Auto**. Desktop defaults to light and web to dark. Each remembers its own theme.                                                                                              |
+| Run in the background    | Configure the tray in **App settings → General**. Hiding pauses the local preview while notifications and existing shares continue. Use `--tray` to start in the tray or `--minimized` for the taskbar.       |
 
-**记住密码**由浏览器或系统密码管理器负责。首次登录时选择保存，以后用同一个浏览器和相同的 HTTPS 地址打开。
+## Phone display and rotation
 
-**保持登录**由 AAPhone 管理。普通会话最长 8 小时，电脑端重启后需重新登录。自己的设备可勾选「在此浏览器保持登录 30 天」。来源 IP 变化后仍需登录。
+| Phone screen on connect | Result                                                                                                                             |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Keep as is              | The default leaves the current physical display state unchanged.                                                                   |
+| Wake screen on connect  | Wakes the phone. Unlock it yourself if needed.                                                                                     |
+| Turn off display only   | The physical panel goes dark while mirroring and control continue. A sleeping phone may briefly light up. Support varies by model. |
 
-分享仅针对启用时选中的手机。登录者能看到屏幕及其中的通知，也能操作手机。网页「退出登录」只撤销当前会话。电脑端断开所有浏览器、改密或关闭分享可撤销全部会话。启用中的分享会随桌面端重启恢复。
+**Desktop.** Choose a mode in **App settings → General** and save, or use the automatic-save selector under **Connect device** or **Display and rotation**. A change reconnects the current phone once over ADB if it is still online.
 
-### 手机网页
+**Web.** After sign-in, choose **Screen and rotation** or **⋯ → Controls**. The browser saves its own preference for the next connection without restarting desktop ADB.
 
-- 点「⋯」使用返回、主屏幕、最近任务、输入、截图和暂停。菜单下方提供「画面与声音」「手机控制」「连接状态」。
-- 点「全屏」放大画面。空白不足时工具栏折叠为可拖动的「⋯」。轻点展开后即可退出全屏。浏览器不支持原生全屏时使用页内放大。
-- 滑动后直接抬手可惯性滚动，想停在当前位置就先停一下再抬手。输入文字时可以直接用 Android 键盘。
+**Restore the display.** Use the sun icon on desktop or **Wake screen** on the web. AAPhone tries to restore the physical display when the last display-off session ends. **Sleep** can lock the phone. Android lock timeouts still apply.
 
-## 画面与声音
+**Rotate the phone.** Choose portrait, landscape or the current orientation and click **Apply**. If an app still rotates, use the override option. These Android settings persist after disconnection. Select **Auto-rotate** and apply it to clear both the lock and the override.
 
-桌面打开「投屏与方向设置」。电脑网页用右侧「投屏设置」，手机网页用「⋯ → 画面与声音」。
+## Browser access
 
-| 场景               | 推荐设置                                                                                                  |
-| ------------------ | --------------------------------------------------------------------------------------------------------- |
-| USB 直连，优先流畅 | 保持默认 H.264、最长边 1600 px、60 FPS。小窗口可改「随窗口」，减少手机编码量。                            |
-| 阅读细字           | 选「原画」。无线和网页默认使用此档，仍有视频压缩。                                                        |
-| 网络不稳           | 先用自动码率。网页可勾选「弱网时允许降低分辨率」，刷新后恢复关闭。需要更省带宽时可手选 720 px 或 30 FPS。 |
-| H.265 无法播放     | 切回 H.264。直传仍不可用时，网页可手选 JPEG 兼容模式，两端都可选截图模式。                                |
-| 只用网页           | 最小化桌面窗口，释放本地预览，分享和通知保持运行。                                                        |
+1. Put the computer and browser on a trusted LAN. Keep the desktop app running and check the selected phone. A USB-connected phone can stay off that Wi-Fi network.
+2. Open **LAN access**, select a network adapter and start sharing. Scan the QR code or open the displayed HTTPS URL. The code contains only the URL.
+3. On first use the browser may warn about the certificate. Expand the fingerprint on the computer and compare its SHA-256 value with the browser's certificate. Stop if the source is unclear or the fingerprints differ.
+4. For a generated password, select **View password** or **Copy password** on the computer. Enter it in the browser and click **Connect**. A custom password needs at least 12 characters and cannot be displayed after saving.
 
-「随窗口」在画面尺寸稳定后按物理像素选档，固定档可选 720、1080、1600、1920 px。帧率上限可选 60、30、15 FPS。网页直传的自动目标最低为 4 Mbps，网络更慢时会跳过积压画面。手动预设可选 1 至 48 Mbps。JPEG 由电脑转码，最高 20 FPS，CPU 和带宽开销较高。
+**Password autofill** belongs to the browser or system password manager. Accept its offer to save at first sign-in. Use the same browser and HTTPS address next time.
 
-**切换声音**用工具栏扬声器或「声音输出」。桌面默认由手机播放，网页默认由浏览器播放。安卓系统音频采集需要 [Android 11 或更高版本](https://github.com/Genymobile/scrcpy/blob/v5.0.1/doc/audio.md)，Android 11 开始采集时请解锁。浏览器阻止自动播放时点「开启声音」。
+**Stay signed in** controls the AAPhone session. A normal session lasts up to eight hours and ends if the desktop service restarts. On a personal device, select **Stay signed in for 30 days on this browser**. A source IP change requires a new sign-in.
 
-同一时间只有一个窗口能接管声音，切换画质通常会保留声音。暂停、进入后台或断线会释放声音，手机可能恢复外放。需要保持安静时，先暂停手机上的内容。
+A share stays with the phone selected when sharing began. Anyone signed in can see the screen, including visible notifications, and control that phone. **Sign out** ends the current session. Disconnect all browsers, change the password or turn off sharing on the computer to revoke every session. An enabled share resumes on desktop restart.
 
-### 性能读数
+### Mobile browser
 
-- **CPU 和内存**在桌面和宽屏网页的左栏。手机网页点「⋯ → 连接状态」。约两秒更新一次，CPU 首次需要两个样本。面板隐藏后停止采样，不支持的指标自动隐藏。
-- **手机 CPU**是整机占用。手机播放视频时还要解码、合成画面并为投屏编码。电脑优先请求硬件解码，实际解码器由系统决定。想减轻手机负担并保持流畅，先保留 60 FPS，把分辨率调到「随窗口」或 1080 px。
-- **FPS 和码率**分别显示提交绘制的帧率与实际收到的视频数据量。静止时两项可能为零。自动码率的 4 Mbps 下限只约束目标。
-- **网页延迟**在直传和 JPEG 模式下测量浏览器与电脑之间的往返时间，截图模式测量单次截图请求耗时。触摸到画面响应还涉及手机处理、编码和解码。
+- Tap **⋯** for Back, Home, Recents, typing, screenshots and pause. The tabs below are **Video & audio**, **Controls** and **Status**.
+- Use **Full screen** for the largest picture. When space is tight, the controls collapse into a movable **⋯** handle. Tap it to reveal the exit control. Browsers without native fullscreen use an expanded page view.
+- Release a moving swipe for momentum. Pause briefly before lifting your finger to stop in place. The Android keyboard on the mirrored screen also works.
 
-## 文件与应用
+## Video and audio
 
-仅 Windows 桌面支持拖入。先选好手机，再把 1 至 100 个文件从资源管理器拖入窗口。松开前确认目标和 APK 数量。文件夹不支持，切换或断开手机会停止剩余传输。
+On desktop, open **Display and rotation**. On desktop web use **Display settings** on the right. On mobile web open **⋯ → Video & audio**.
 
-| 拖入内容         | 处理方式                                                           |
-| ---------------- | ------------------------------------------------------------------ |
-| 普通文件         | 保存到手机「下载」`/sdcard/Download/`，重名自动编号，保留原文件。  |
-| `.apk`           | 自动发起安装或更新，不自动启动。只拖入可信安装包，手机提示时确认。 |
-| `.apks`、`.xapk` | 按普通文件保存。                                                   |
+| Goal                                 | Suggested settings                                                                                                                           |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Smooth USB video                     | Start with the defaults of H.264, a 1600 px long edge and 60 FPS. For a small window, **Fit** reduces phone encoding work.                   |
+| Read fine text                       | Choose **Native**, the default for wireless and web. Video compression still applies.                                                        |
+| Handle a slow connection             | Start with automatic bitrate. On the web, **Lower resolution on slow networks** resets on refresh. Try 720 px or 30 FPS for lower bandwidth. |
+| Recover from H.265 playback problems | Switch to H.264. If direct video still fails, try **JPEG (compat.)** on web or **Snapshots** on either client.                               |
+| Use the browser only                 | Minimize the desktop window to suspend the local preview. Sharing and notifications stay active.                                             |
 
-## 通知同步
+**Fit** chooses a preset based on physical pixels after the window settles. Fixed sizes are 720, 1080, 1600 and 1920 px. FPS caps are 60, 30 and 15. Automatic direct web streaming targets at least 4 Mbps and skips queued frames on slower links. Manual presets range from 1 to 48 Mbps. JPEG uses computer-side conversion at up to 20 FPS and costs more CPU and bandwidth.
 
-1. 在桌面点「手机端应用 → 安装手机端」，已有应用时选「安装或更新」。手机端需要 Android 8.0 及以上。
-2. 在手机的 AAPhone 里点「开启通知访问」，按系统提示授权。可按包名限制来源，或只同步标题。
-3. 等电脑右侧显示「实时同步中」，在手机点「发送测试通知」。电脑出现测试记录即表示链路正常。发送测试需要允许 AAPhone 显示通知。
-4. 桌面通知中心可搜索历史、测试匹配条件和清除记录。要让 Dot 等待新消息，见[通知查询与等待](mcp.md#通知查询与等待)。
+Use the speaker button or **Audio output** to switch sound. Desktop defaults to the phone speaker and web to the browser. System audio capture requires [Android 11 or later](https://github.com/Genymobile/scrcpy/blob/v5.0.1/doc/audio.md). On Android 11, unlock the screen when starting capture. If the browser blocks autoplay, enable sound manually.
 
-**切到后台后中断**时，打开「手机端应用 → 后台运行设置」，开启常驻服务，点「退到后台并测试」。约 12 秒后手机发出测试通知，返回引导页查看电脑回执。仍收不到时，先确认电脑在线、ADB 已连接及通知访问有效，再检查 AAPhone 的自启动和电池限制。放宽限制可能增加耗电。
+Only one window at a time can take over audio. Changing quality usually keeps it active. Pausing, moving into the background or disconnecting releases it. The phone speaker may resume, so pause the source first if you need silence.
 
-常驻通知中的「停止常驻」只结束常驻服务。要暂停同步，请关闭手机主页的同步开关。电脑端和 MCP 至少有一个在运行时才会接收通知。
+### Performance readings
 
-## 连接与排查
+- **CPU and memory** appear on the left on desktop and wide web screens. On mobile use **⋯ → Status**. Samples arrive about every two seconds. CPU needs two samples. Hidden panels stop sampling and unsupported metrics stay hidden.
+- **Phone CPU** covers the whole device. During playback the phone decodes video, composes the screen and encodes the mirror stream. The computer requests hardware decoding when available. Its system chooses the actual decoder. To ease the load on the phone, keep 60 FPS and try **Fit** or 1080 px.
+- **FPS and bitrate** show frames submitted for display and video bytes received over time. Both may fall to zero on a still screen. The 4 Mbps floor applies only to the automatic target.
+- **Web latency** measures the browser-to-computer round trip for direct and JPEG streams or one request in snapshot mode. Touch response also includes phone processing, encoding and decoding.
 
-电脑右上角齿轮打开「应用设置」。修改后点「保存设置」。「恢复默认」先填入默认值，保存后才生效。
+## Files and apps
 
-| 现象             | 处理方式                                                                                                                                  |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| 找不到手机       | 确认数据线支持传输，运行 `adb devices`，解锁手机查看授权提示。多个版本并存时，将 `AAPHONE_ADB` 设为目标程序的绝对路径，再重开桌面和插件。 |
-| 一台手机掉线     | 在设备列表或托盘点「重连当前手机」。无线连接先核对端口。                                                                                  |
-| 所有设备都无响应 | 「连接与端口 → 重启 ADB 服务」会中断共用服务的所有手机及开发工具，确认其他任务可中断后再用。                                              |
-| 浏览器打不开     | 检查电脑是否休眠、分享网卡、访客网络隔离和专用网络的防火墙规则。换网后重新选择网卡，使用新网址。                                          |
-| 浏览器忘记登录   | 确认使用相同的浏览器和地址，检查来源 IP 是否变化、会话是否过期或已撤销。自定义密码保存后不能查看，忘记时在电脑重新设置。                  |
-| 声音仍在手机上   | 先关闭其他窗口的声音接管，再点「重试声音」。                                                                                              |
-| 需要定位问题     | 「本地日志 → 打开日志目录」。默认 Info、UTC 时间、每份 5 MB，最多保留 3 份。「关于」可查 ADB 路径、数据库和插件目录。                     |
+On Windows desktop, select a phone and drag 1–100 files from Explorer into the window. Check the target and APK count before dropping. Folders are unsupported. A phone switch or disconnection stops the remaining transfers.
 
-「连接与端口」的两个值都在电脑上。自定义端口须在 1024 至 65535 之间，不能相同，也不要填入手机显示的无线调试端口。
+| File               | Result                                                                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| Regular file       | Saved under `/sdcard/Download/` on the phone. A numbered name preserves existing files.                                         |
+| `.apk`             | Starts installation or update automatically. The app stays closed. Drop only trusted APKs and confirm on the phone if prompted. |
+| `.apks` or `.xapk` | Saved as a regular file.                                                                                                        |
 
-- **局域网 HTTPS**默认 `8843`。修改成功后使用新网址或二维码。新端口被占用时原分享继续运行。
-- **本机 ADB 服务**留空跟随系统，通常为 `5037`。修改后从托盘退出并重启桌面端和本地插件。Windows 启动 ADB 时默认给子进程设置 `ADB_LIBUSB=1`，已设置的环境变量优先。
+## Notification sync
 
-## 数据与隐私
+1. Choose **Android app → Install Android app** on the desktop, or **Install or update** if present. The companion requires Android 8.0 or later.
+2. In AAPhone on Android, tap **Allow notification access** and approve it in system settings. Limit sources by package name or choose **Sync titles only**.
+3. When the desktop shows **Syncing**, tap **Send test notification** on Android. Check that it arrives on the computer. Posting a test requires permission to show notifications.
+4. Use the desktop inbox to search history, test filters and clear records. See [notification queries and waits](mcp.md#notification-queries-and-waits) to let a Dot wait for a match.
 
-| 数据         | 保存与清理                                                                                                 |
-| ------------ | ---------------------------------------------------------------------------------------------------------- |
-| 手机待发通知 | 最多 300 条。超过 24 小时的记录在下次访问时清理。暂停或更改同步范围会清空队列。                            |
-| 电脑通知历史 | 本机 `notifications.sqlite3` 保留最近 7 天、最多 5000 条，未另行加密。清除电脑历史与清空手机队列互相独立。 |
-| 网页登录     | 密码不会写入网页本地存储。保持登录使用会话 Cookie，电脑通过系统凭据服务保护会话摘要。                      |
-| 运行日志     | 只记录预定义事件，排除通知正文、截图、剪贴板、文件名、密码、配对码及命令输出。                             |
+If sync stops in the background, open **Android app → Background settings**, start the background service and tap **Test in background**. The phone sends a test after about 12 seconds. Return to the guide to check for delivery confirmation. If missing, check the computer, ADB and notification access, then autostart and battery restrictions. Relaxing battery restrictions can increase power usage.
 
-建议只同步需要的应用。敏感信息过滤可能遗漏内容，交给模型的截图、界面和通知可能进入会话。不要把 ADB 或网页端口转发到公网。
+**Stop service** in the ongoing notification only stops the foreground service. Use the main sync switch to pause all sync. At least one of the desktop app or local MCP server must be running to receive notifications.
 
-| 系统    | 默认应用数据目录                                          |
-| ------- | --------------------------------------------------------- |
-| Windows | `%LOCALAPPDATA%\AAPhone`                                  |
-| Linux   | `$XDG_DATA_HOME/AAPhone`，通常为 `~/.local/share/AAPhone` |
-| macOS   | `~/Library/Application Support/AAPhone`                   |
+## Connections and troubleshooting
+
+Open **App settings** in the top right. **Restore defaults** stages the values. Changes take effect on **Save settings**.
+
+| Problem                           | Try this                                                                                                                                                                                                                  |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Missing phone                     | Use a data cable, run `adb devices` and unlock the phone for the authorization prompt. If several ADB versions are installed, set `AAPHONE_ADB` to the desired executable's absolute path and restart the app and plugin. |
+| One phone disconnected            | Choose **Reconnect phone** in the device list or tray. For wireless, check the port first.                                                                                                                                |
+| All devices unresponsive          | **Connections → Restart ADB server** interrupts every phone and developer tool sharing that server. Check other tasks before continuing.                                                                                  |
+| Browser cannot connect            | Check computer sleep, the shared adapter, guest network isolation and private network firewall rules. After network changes select the adapter again and use the new URL.                                                 |
+| Browser asks for a password again | Check the browser, URL, source IP and session expiry or revocation. Reset a forgotten custom password on the computer.                                                                                                    |
+| Audio still plays on the phone    | Release audio in other windows and choose **Retry audio**.                                                                                                                                                                |
+| Need diagnostic information       | Use **Local logs → Open log folder**. Defaults are Info level, UTC timestamps, 5 MB per file and up to three files. **About** shows ADB, database and plugin paths.                                                       |
+
+Both ports under **Connections** belong to the computer. Set distinct values from 1024 to 65535. Keep the phone's wireless debugging ports separate.
+
+- **LAN HTTPS port** defaults to `8843`. After a successful change use the new URL or QR code. If the new port is busy, the existing share stays up.
+- **Local ADB server port** follows the system when blank, usually `5037`. Quit from the tray and restart the desktop app and plugin after changing it. On Windows, AAPhone sets `ADB_LIBUSB=1` for ADB subprocesses unless the environment already defines it.
+
+## Data and privacy
+
+| Data                             | Retention and controls                                                                                                                                                       |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pending notifications on Android | Up to 300. Items older than 24 hours expire at next access. Pausing sync or changing its scope clears the queue.                                                             |
+| Desktop notification history     | `notifications.sqlite3` retains up to 5,000 items for seven days without separate database encryption. Clearing desktop history and the phone queue are independent actions. |
+| Browser sign-in                  | AAPhone keeps passwords out of browser local storage. A session cookie keeps you signed in. The computer protects session digests using its system credential service.       |
+| Application logs                 | Only predefined events. No notification bodies, screenshots, clipboard contents, file names, passwords, pairing codes or command output.                                     |
+
+Sync only the apps you need. Redaction can miss sensitive content. Screenshots, UI data and notifications shared with a model may enter the conversation. Keep ADB and web ports off the public internet.
+
+| System  | Default application data directory                         |
+| ------- | ---------------------------------------------------------- |
+| Windows | `%LOCALAPPDATA%\AAPhone`                                   |
+| Linux   | `$XDG_DATA_HOME/AAPhone`, usually `~/.local/share/AAPhone` |
+| macOS   | `~/Library/Application Support/AAPhone`                    |

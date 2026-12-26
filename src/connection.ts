@@ -1,3 +1,4 @@
+import { t } from '../remote/i18n.mjs'
 import { action, call, type Status } from './api'
 import type { ScreenMode } from '../remote/display.mjs'
 
@@ -66,8 +67,8 @@ export class DeviceConnection {
   }
 
   async reconnect(serial = this.selected) {
-    if (!serial) throw new Error('请先选择一台手机')
-    if (serial !== this.selected) throw new Error('目标手机已切换，请重新选择')
+    if (!serial) throw new Error(t('Select a phone first'))
+    if (serial !== this.selected) throw new Error(t('The selected phone changed. Select it again.'))
     await this.maintenance({ kind: 'reconnect', serial })
   }
 
@@ -76,7 +77,7 @@ export class DeviceConnection {
   }
 
   private async maintenance(request: Maintenance) {
-    if (this.maintaining) throw new Error('正在重连，请稍候')
+    if (this.maintaining) throw new Error(t('Reconnecting. Please wait.'))
     this.maintaining = true
     try {
       // Discard an in-flight poll before touching its ADB transport. A failed

@@ -32,7 +32,9 @@ use aaphone_core::preferences::{LogLevel, Preferences};
 async fn bind(port: u16) -> Result<TcpListener> {
     TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
         .await
-        .with_context(|| format!("无法监听局域网端口 {port}，请检查端口占用"))
+        .with_context(|| {
+            format!("Could not listen on the LAN port. Check whether it is in use · {port}")
+        })
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -103,7 +105,7 @@ struct Service {
 }
 impl Service {
     async fn target(&self) -> Result<aaphone_core::adb::Device> {
-        ensure!(!self.shutdown.is_cancelled(), "分享已结束");
+        ensure!(!self.shutdown.is_cancelled(), "Sharing ended.");
         self.host.require_selected(&self.serial).await
     }
 }
@@ -145,7 +147,7 @@ impl Inner {
     fn status(&self, details: bool) -> LanInfo {
         let active = self.active.as_ref().filter(|s| !s.task.is_finished());
         let problem = if active.is_none() && self.profile.enabled && self.problem.is_none() {
-            Some("监听已结束。请关闭后重新开启局域网访问。".to_string())
+            Some("The listener stopped. Turn LAN access off and back on.".to_string())
         } else {
             self.problem.clone()
         };
@@ -174,13 +176,13 @@ impl Inner {
     async fn launch(&mut self, host: Host, mut profile: Profile, network: Network) -> Result<()> {
         ensure!(
             self.active.as_ref().is_none_or(|r| r.task.is_finished()),
-            "请先关闭现有分享"
+            "Stop the current share first."
         );
         ensure!(
             networks().contains(&network),
-            "本机局域网地址已变化，请重新选择网卡"
+            "The LAN address changed. Select a network adapter again."
         );
-        ensure!(!profile.target.is_empty(), "请选择要分享的手机");
+        ensure!(!profile.target.is_empty(), "Select the phone to share.");
         let (profile, tls) = tokio::task::spawn_blocking(move || -> Result<_> {
             profile.prepare(network)?;
             profile.enabled = true;
@@ -299,7 +301,7 @@ pub async fn lan_enable(
     let network = networks()
         .into_iter()
         .find(|n| n.ip == ip)
-        .ok_or("请选择当前网卡")?;
+        .ok_or("Select the current network adapter.")?;
     let device = host.require_selected(&serial).await.map_err(message)?;
     let mut p = inner.profile.clone();
     p.model = device.model;
@@ -342,7 +344,7 @@ pub async fn lan_password(lan: State<'_, Lan>) -> Reply<String> {
         .profile
         .generated
         .clone()
-        .ok_or("自定义密码不可查看，请设置新密码".into())
+        .ok_or("Custom passwords cannot be displayed. Set a new password.".into())
 }
 
 #[tauri::command]
@@ -438,7 +440,10 @@ mod tests {
         use tokio::io::AsyncWriteExt;
         let mut host = Host::local()?;
         let serial = std::env::var("AAPHONE_PHONE_SERIAL")?;
-        ensure!(host.target(None).await? == serial, "请先选择要测试的手机");
+        ensure!(
+            host.target(None).await? == serial,
+            "Select the phone to test."
+        );
         let ip = std::env::var("AAPHONE_LAN_IP")?.parse::<Ipv4Addr>()?;
         let network = networks()
             .into_iter()
@@ -517,7 +522,10 @@ mod tests {
         drop(pipe);
         let status =
             tokio::time::timeout(std::time::Duration::from_secs(250), child.wait()).await??;
-        ensure!(status.success(), "浏览器真机测试未通过");
+        ensure!(
+            status.success(),
+            "The browser test on the physical device failed."
+        );
         if let Some(task) = desktop {
             inner.active.as_ref().unwrap().service.shutdown.cancel();
             task.await??;

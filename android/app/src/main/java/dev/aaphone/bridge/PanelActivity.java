@@ -2,6 +2,7 @@ package dev.aaphone.bridge;
 
 import android.app.Activity;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -22,6 +23,11 @@ abstract class PanelActivity extends Activity {
   static final int MUTED = Color.rgb(87, 105, 115);
   static final int GREEN = Color.rgb(8, 119, 97);
   static final int PALE = Color.rgb(224, 244, 237);
+
+  @Override
+  protected void attachBaseContext(Context base) {
+    super.attachBaseContext(AppLanguage.localized(base));
+  }
 
   final int dp(int units) {
     return Math.round(getResources().getDisplayMetrics().density * units);
@@ -79,7 +85,9 @@ abstract class PanelActivity extends Activity {
     button.setAllCaps(false);
     button.setStateListAnimator(null);
     button.setOnClickListener(listener);
-    append(parent, button, 12, 48);
+    button.setMinHeight(dp(48));
+    button.setPadding(dp(10), dp(8), dp(10), dp(8));
+    append(parent, button, 12, -2);
     return button;
   }
 
@@ -107,11 +115,12 @@ abstract class PanelActivity extends Activity {
     LinearLayout head = new LinearLayout(this);
     head.setGravity(Gravity.CENTER_VERTICAL);
     append(content, head, 0, -2);
+    if (!wide && title == R.string.wide_title) title = R.string.app_name;
     TextView name = label(head, getString(title), wide ? 21 : 23, INK, true, 0);
     name.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
     Button control = button(head, getString(action), false, onClick);
-    control.setPadding(dp(14), 0, dp(14), 0);
-    control.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(44)));
+    control.setMaxWidth(dp(165));
+    control.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
     setContentView(scroll);
     return content;
   }

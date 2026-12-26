@@ -125,7 +125,7 @@ impl Touch {
                 && self.y < self.height
                 && self.width <= 8192
                 && self.height <= 8192,
-            "触控坐标超出画面"
+            "Touch coordinates are outside the video frame."
         );
         let mut packet = [0u8; 32];
         packet[0] = 2;
@@ -224,12 +224,12 @@ impl VideoOptions {
     }
 
     pub fn resolve(self, jpeg: bool) -> Result<VideoConfig> {
-        ensure!(valid_size(self.size), "不支持的预览尺寸");
-        ensure!(valid_fps(self.fps), "不支持的帧率");
-        ensure!(self.mbps <= 48, "目标码率需为自动或 1 到 48 Mbps");
+        ensure!(valid_size(self.size), "Unsupported preview size.");
+        ensure!(valid_fps(self.fps), "Unsupported frame rate.");
+        ensure!(self.mbps <= 48, "Set the bitrate to Auto or 1–48 Mbps.");
         ensure!(
             !jpeg || (self.codec == VideoCodec::H264 && self.mbps == 0),
-            "JPEG 兼容模式仅支持 H.264 自动码率"
+            "JPEG compatibility mode requires H.264 with automatic bitrate."
         );
         let fps = if jpeg { self.fps.min(20) } else { self.fps };
         let bitrate = if self.mbps != 0 {
@@ -448,7 +448,7 @@ impl Channels {
             // Wait until app_process is ready and emits the scrcpy dummy byte.
             let mut first = loop {
                 if let Some(exit) = process.try_wait()? {
-                    bail!("手机端 scrcpy 服务已退出 ({exit})");
+                    bail!("The scrcpy server on the phone exited · {exit}");
                 }
                 if let Ok(mut socket) = crate::transport::open(adb.port, serial, &socket_name).await
                     && let Ok(0) = socket.read_u8().await
@@ -462,7 +462,7 @@ impl Channels {
                 let codec = first.read_u32().await?;
                 ensure!(
                     codec == config.codec.wire_id(),
-                    "手机未能启动 {} 编码 (codec {codec:#x})",
+                    "The phone could not start the encoder · {} (codec {codec:#x})",
                     config.codec.name()
                 );
                 (Some(first), second)
@@ -481,7 +481,10 @@ impl Channels {
                     .await
                     .is_err()
                 {
-                    ensure!(process.try_wait()?.is_none(), "屏幕控制服务已退出");
+                    ensure!(
+                        process.try_wait()?.is_none(),
+                        "The display control service stopped."
+                    );
                     sleep(Duration::from_millis(80)).await;
                 }
                 jar.removed = true;
@@ -497,7 +500,7 @@ impl Channels {
         } else if !jar.removed {
             jar.unlink().await;
         }
-        let (video, socket) = result.context("启动 scrcpy 超时")??;
+        let (video, socket) = result.context("Timed out starting scrcpy.")??;
         Ok((video, socket, process))
     }
 }
@@ -552,7 +555,7 @@ impl Video {
         session.control.warmup();
         Ok((
             Self {
-                socket: session.video.context("scrcpy 未返回画面")?,
+                socket: session.video.context("No video received from scrcpy.")?,
                 _child: session.child,
             },
             session.control,
@@ -571,11 +574,14 @@ fn payload_size(header: &[u8; 12]) -> Result<usize> {
         let width = u32::from_be_bytes(header[4..8].try_into().unwrap());
         ensure!(
             (1..=8192).contains(&width) && (1..=8192).contains(&value),
-            "无效的画面尺寸"
+            "Invalid video dimensions."
         );
         return Ok(0);
     }
-    ensure!((1..=MAX_PACKET).contains(&value), "无效的视频包长度");
+    ensure!(
+        (1..=MAX_PACKET).contains(&value),
+        "Invalid video packet length."
+    );
     Ok(value)
 }
 
@@ -715,7 +721,7 @@ async fn wait_for_sample(at: Instant) {
 fn text_packet(text: &str) -> Result<Vec<u8>> {
     ensure!(
         !text.is_empty() && text.len() <= 300 && text.bytes().all(|b| (32..=126).contains(&b)),
-        "直接输入需要 1–300 个可打印 ASCII 字符"
+        "Direct input requires 1–300 printable ASCII characters."
     );
     let mut bytes = Vec::with_capacity(text.len() + 5);
     bytes.push(1);
@@ -856,7 +862,7 @@ impl Control {
     pub async fn paste(&mut self, text: &str) -> Result<()> {
         ensure!(
             !text.is_empty() && text.len() <= 8192 && !text.contains('\0'),
-            "粘贴内容必须在 1–8192 字节以内"
+            "Paste between 1 and 8,192 bytes."
         );
         let mut packet = Vec::with_capacity(14 + text.len());
         packet.push(9);
@@ -870,12 +876,12 @@ impl Control {
             self.socket.read_exact(&mut ack).await?;
             ensure!(
                 ack[0] == 1 && ack[1..] == 1u64.to_be_bytes(),
-                "未收到手机剪贴板确认"
+                "The phone did not confirm the clipboard change."
             );
             Ok::<(), anyhow::Error>(())
         })
         .await
-        .context("手机粘贴确认超时，请先检查输入框，避免重复输入")?
+        .context("Paste confirmation timed out. Check the text field before trying again.")?
     }
 }
 
@@ -893,7 +899,7 @@ mod tests {
     #[ignore = "requires an explicitly selected physical phone"]
     async fn cancelled_encoder_start_removes_its_own_upload() -> Result<()> {
         let requested = std::env::var("AAPHONE_PHONE_SERIAL")?;
-        ensure!(!requested.trim().is_empty(), "请指定目标手机");
+        ensure!(!requested.trim().is_empty(), "Select a phone first.");
         let adb = Adb::discover();
         let serial = crate::adb::resolve(&adb.devices().await?, Some(&requested))?;
         let id = Uuid::new_v4().as_fields().0 & 0x7fff_ffff;

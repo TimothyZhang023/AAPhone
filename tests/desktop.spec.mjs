@@ -2,359 +2,365 @@ import { test, expect } from '@playwright/test'
 import { avcFixture } from './avc-fixture.mjs'
 
 // Only Tauri's IPC boundary is replaced. The actual UI, display settings and event handlers run.
-async function open(page, serials = ['A']) {
-  await page.addInitScript((names) => {
-    window.isTauri = true
-    const device = (serial) => ({
-      serial,
-      model: 'Phone ' + serial,
-      transport: serial.includes(':') ? 'wireless' : 'usb',
-      state: 'device',
-    })
-    const state = (window.deviceTest = {
-      names,
-      selected: null,
-      actions: [],
-      panels: [],
-      transfers: [],
-      maintenance: [],
-      transportId: 1,
-      // Mimic the native preferences row across reloads of this test tab.
-      preferences: JSON.parse(sessionStorage.getItem('test.appSettings') ?? 'null'),
-      openedLogs: false,
-      defaults: {
-        lanPort: 8843,
-        adbPort: null,
-        logLevel: 'info',
-        logSizeMb: 5,
-        closeToTray: true,
-        startInTray: false,
-        screenOnConnect: null,
-      },
-      resources: {
-        cpu_percent: 24,
-        cores: 8,
-        memory: { used_kib: 5242880, total_kib: 8388608 },
-      },
-      audio: { starts: [], stops: [], busy: false },
-      streams: 0,
-      snapshots: 0,
-      rotations: [],
-      receiver: {
-        state: 'live',
-        background: { running: true, battery_exempt: true, restricted: false },
-      },
-      lan: {
-        running: false,
-        enabled: false,
-        networks: [{ ip: '192.168.1.20', prefix: 24 }],
-        url: null,
-        qr: null,
-        fingerprint: 'Test fingerprint',
-        model: 'Phone A',
-        generated: false,
-        sessions: 0,
-        problem: null,
-      },
-      shares: [],
-      inbox: [],
-      recentCalls: 0,
-      historyVersion: 0,
-      polls: 0,
-      cleared: [],
-      error: false,
-      notify(title, body = '提醒内容', pkg = 'app.calendar', redacted = false) {
-        const id = (this.inbox[0]?.id ?? 0) + 1
-        this.historyVersion++
-        this.inbox.unshift({
-          id,
-          title,
-          body,
-          redacted,
-          package: pkg,
-          app: '日历',
-          serial: 'A',
-          posted_at: Date.now(),
-          received_at: Date.now(),
-        })
-      },
-    })
-    const canvas = document.createElement('canvas')
-    canvas.width = 360
-    canvas.height = 720
-    const png = new Promise((resolve) =>
-      canvas.toBlob(async (blob) => resolve(await blob.arrayBuffer())),
-    )
-    const callbacks = new Map()
-    let callback = 0
-    window.__TAURI_INTERNALS__ = {
-      metadata: { currentWindow: { label: 'main' } },
-      transformCallback: (fn) => {
-        callbacks.set(++callback, fn)
-        return callback
-      },
-      unregisterCallback: () => {},
-      async invoke(cmd, params = {}) {
-        const selected = state.selected
-        const active = selected
-          ? (state.names.find((s) => s === selected) ?? null)
-          : state.names.length === 1
-            ? state.names[0]
-            : null
-        switch (cmd) {
-          case 'plugin:window|set_theme':
-            state.theme = params.value
-            return
-          case 'plugin:event|listen':
-            if (params.event === 'desktop-action') {
-              state.tray = (payload) => callbacks.get(params.handler)({ payload })
+async function open(page, serials = ['A'], language = 'zh-CN') {
+  await page.addInitScript(
+    ({ names, language }) => {
+      window.isTauri = true
+      const device = (serial) => ({
+        serial,
+        model: 'Phone ' + serial,
+        transport: serial.includes(':') ? 'wireless' : 'usb',
+        state: 'device',
+      })
+      const state = (window.deviceTest = {
+        names,
+        selected: null,
+        actions: [],
+        panels: [],
+        transfers: [],
+        maintenance: [],
+        transportId: 1,
+        // Mimic the native preferences row across reloads of this test tab.
+        preferences: JSON.parse(sessionStorage.getItem('test.appSettings') ?? 'null'),
+        openedLogs: false,
+        defaults: {
+          language: 'en',
+          lanPort: 8843,
+          adbPort: null,
+          logLevel: 'info',
+          logSizeMb: 5,
+          closeToTray: true,
+          startInTray: false,
+          screenOnConnect: null,
+        },
+        resources: {
+          cpu_percent: 24,
+          cores: 8,
+          memory: { used_kib: 5242880, total_kib: 8388608 },
+        },
+        audio: { starts: [], stops: [], busy: false },
+        streams: 0,
+        snapshots: 0,
+        rotations: [],
+        receiver: {
+          state: 'live',
+          background: { running: true, battery_exempt: true, restricted: false },
+        },
+        lan: {
+          running: false,
+          enabled: false,
+          networks: [{ ip: '192.168.1.20', prefix: 24 }],
+          url: null,
+          qr: null,
+          fingerprint: 'Test fingerprint',
+          model: 'Phone A',
+          generated: false,
+          sessions: 0,
+          problem: null,
+        },
+        shares: [],
+        inbox: [],
+        recentCalls: 0,
+        historyVersion: 0,
+        polls: 0,
+        cleared: [],
+        error: false,
+        notify(title, body = '提醒内容', pkg = 'app.calendar', redacted = false) {
+          const id = (this.inbox[0]?.id ?? 0) + 1
+          this.historyVersion++
+          this.inbox.unshift({
+            id,
+            title,
+            body,
+            redacted,
+            package: pkg,
+            app: '日历',
+            serial: 'A',
+            posted_at: Date.now(),
+            received_at: Date.now(),
+          })
+        },
+      })
+      const canvas = document.createElement('canvas')
+      canvas.width = 360
+      canvas.height = 720
+      const png = new Promise((resolve) =>
+        canvas.toBlob(async (blob) => resolve(await blob.arrayBuffer())),
+      )
+      const callbacks = new Map()
+      let callback = 0
+      window.__TAURI_INTERNALS__ = {
+        metadata: { currentWindow: { label: 'main' } },
+        transformCallback: (fn) => {
+          callbacks.set(++callback, fn)
+          return callback
+        },
+        unregisterCallback: () => {},
+        async invoke(cmd, params = {}) {
+          const selected = state.selected
+          const active = selected
+            ? (state.names.find((s) => s === selected) ?? null)
+            : state.names.length === 1
+              ? state.names[0]
+              : null
+          switch (cmd) {
+            case 'plugin:window|set_theme':
+              state.theme = params.value
+              return
+            case 'plugin:event|listen':
+              if (params.event === 'desktop-action') {
+                state.tray = (payload) => callbacks.get(params.handler)({ payload })
+                return params.handler
+              }
+              if (params.event !== 'phone-drop') throw new Error('Unexpected event')
+              state.drag = (payload) => callbacks.get(params.handler)({ payload })
               return params.handler
-            }
-            if (params.event !== 'phone-drop') throw new Error('Unexpected event')
-            state.drag = (payload) => callbacks.get(params.handler)({ payload })
-            return params.handler
-          case 'transfer_drop':
-            state.transfers.push({ serial: params.serial, id: params.id })
-            return new Promise((resolve) => {
-              state.finishTransfer = resolve
-              state.progress = (message) => params.progress.onmessage(message)
-            })
-          case 'status':
-            state.wantsResources = params.resources
-            state.polls++
-            if (state.delayStatus) await state.delayStatus()
-            return {
-              inboxRevision: [1, state.historyVersion, null],
-              resources: active && params.resources ? state.resources : null,
-              active,
-              activeTransportId: active ? state.transportId : null,
-              minimized: !!state.minimized,
-              supportsDrop: !state.unix,
-              selected,
-              devices: state.names.map(device),
-              error: null,
-              version: 'test',
-              adb: 'adb.exe',
-              receiver: {
-                serial: active,
-                ...state.receiver,
-                state: active ? state.receiver.state : 'offline',
-              },
-            }
-          case 'lan_status':
-            return state.lan
-          case 'lan_enable':
-            state.shares.push(params)
-            Object.assign(state.lan, {
-              running: true,
-              enabled: true,
-              generated: true,
-              sessions: 1,
-              url: 'https://' + params.ip + ':' + (state.preferences?.lanPort ?? 8843),
-              qr: Array(25 * 25).fill(false),
-            })
-            return state.lan
-          case 'lan_revoke':
-            state.lan.sessions = 0
-            return state.lan
-          case 'lan_disable':
-            Object.assign(state.lan, { running: false, enabled: false, sessions: 0 })
-            return state.lan
-          case 'lan_password':
-            return 'fake-for-ui-only'
-          case 'lan_change_password':
-            state.lan.generated = params.password == null
-            state.lan.sessions = 0
-            return state.lan
-          case 'select_device':
-            state.selected = params.serial
-            return
-          case 'device_info':
-            return {
-              serial: params.serial,
-              android: '15',
-              width: 360,
-              height: 720,
-              battery: 52,
-              charging: true,
-            }
-          case 'phone_rotation': {
-            state.rotations.push(params)
-            return {
-              mode: params.change.mode || 'portrait',
-              actual: 'portrait',
-              forced: params.change.force ?? false,
-            }
-          }
-          case 'audio_start':
-            state.audio.starts.push(params)
-            if (state.audio.busy) return false
-            state.audio.active = params.id
-            state.audio.sent = false
-            return true
-          case 'audio_frame': {
-            if (params.id !== state.audio.active) throw Error('stale audio request')
-            if (state.audio.sent)
-              return new Promise((_, reject) => {
-                state.stopAudio = () => reject(Error('closed'))
+            case 'transfer_drop':
+              state.transfers.push({ serial: params.serial, id: params.id })
+              return new Promise((resolve) => {
+                state.finishTransfer = resolve
+                state.progress = (message) => params.progress.onmessage(message)
               })
-            state.audio.sent = true
-            const silence = new ArrayBuffer(12 + 3840)
-            new DataView(silence).setUint32(8, 3840)
-            return silence
-          }
-          case 'audio_stop':
-            state.audio.stops.push(params)
-            if (params.id === state.audio.active) {
-              state.stopAudio?.()
-              state.stopAudio = undefined
-              state.audio.active = undefined
-            }
-            return
-          case 'mirror_start':
-            state.encoding = params.options
-            state.fps = params.options.fps
-            state.streams++
-            state.size = params.options.size
-            state.flexible = params.flexible
-            if (window.testVideo) {
-              const queue = []
-              let waiting
-              let prefix = new Uint8Array()
-              window.testVideo.reader = {
-                id: params.id,
-                read() {
-                  if (waiting) throw Error('Concurrent read')
-                  if (queue.length) return queue.shift()
-                  return new Promise((resolve, reject) => {
-                    waiting = { resolve, reject }
-                  })
-                },
-                send(packet) {
-                  const joined = new Uint8Array(prefix.length + packet.length)
-                  joined.set(prefix)
-                  joined.set(packet, prefix.length)
-                  if (packet[0] & 0xc0) {
-                    prefix = joined
-                    return
-                  }
-                  prefix = new Uint8Array()
-                  const buf = joined.buffer
-                  if (!waiting) queue.push(buf)
-                  else {
-                    const { resolve } = waiting
-                    waiting = undefined
-                    resolve(buf)
-                  }
-                },
-                close() {
-                  waiting?.reject(new Error('closed'))
-                  waiting = undefined
-                },
-              }
+            case 'status':
+              state.wantsResources = params.resources
+              state.polls++
+              if (state.delayStatus) await state.delayStatus()
               return {
-                bitrate: 13500000,
-                fps: params.options.fps,
-                sharedSize: !!window.testVideo.shared,
+                inboxRevision: [1, state.historyVersion, null],
+                resources: active && params.resources ? state.resources : null,
+                active,
+                activeTransportId: active ? state.transportId : null,
+                minimized: !!state.minimized,
+                supportsDrop: !state.unix,
+                selected,
+                devices: state.names.map(device),
+                error: null,
+                version: 'test',
+                adb: 'adb.exe',
+                receiver: {
+                  serial: active,
+                  ...state.receiver,
+                  state: active ? state.receiver.state : 'offline',
+                },
+              }
+            case 'lan_status':
+              return state.lan
+            case 'lan_enable':
+              state.shares.push(params)
+              Object.assign(state.lan, {
+                running: true,
+                enabled: true,
+                generated: true,
+                sessions: 1,
+                url: 'https://' + params.ip + ':' + (state.preferences?.lanPort ?? 8843),
+                qr: Array(25 * 25).fill(false),
+              })
+              return state.lan
+            case 'lan_revoke':
+              state.lan.sessions = 0
+              return state.lan
+            case 'lan_disable':
+              Object.assign(state.lan, { running: false, enabled: false, sessions: 0 })
+              return state.lan
+            case 'lan_password':
+              return 'fake-for-ui-only'
+            case 'lan_change_password':
+              state.lan.generated = params.password == null
+              state.lan.sessions = 0
+              return state.lan
+            case 'select_device':
+              state.selected = params.serial
+              return
+            case 'device_info':
+              return {
+                serial: params.serial,
+                android: '15',
+                width: 360,
+                height: 720,
+                battery: 52,
+                charging: true,
+              }
+            case 'phone_rotation': {
+              state.rotations.push(params)
+              return {
+                mode: params.change.mode || 'portrait',
+                actual: 'portrait',
+                forced: params.change.force ?? false,
               }
             }
-            if (window.disconnectPreview) return { bitrate: 13500000, fps: params.options.fps }
-            throw new Error('Test unsupported WebCodecs')
-          case 'mirror_frame':
-            if (window.disconnectPreview) throw new Error('test disconnection')
-            if (params.id !== window.testVideo?.reader?.id) throw new Error('stale session')
-            return window.testVideo.reader.read()
-          case 'mirror_resync':
-            window.testVideo.resync.push(params)
-            return
-          case 'mirror_stop':
-            if (params.id === window.testVideo?.reader?.id) window.testVideo.reader.close()
-            return
-          case 'screen':
-            state.snapshots++
-            return png
-          case 'device_action':
-            state.actions.push(params)
-            return
-          case 'blank_display':
-            state.panels.push(params.serial)
-            return
-          case 'recent': {
-            state.recentCalls++
-            if (state.error) throw new Error('test failure')
-            const q = params.query
-            const rows = state.inbox.filter(
-              (item) =>
-                (!q.serial || item.serial === q.serial) &&
-                (!q.package || q.package === item.package) &&
-                (!q.keyword || (item.body + item.title).includes(q.keyword)) &&
-                (!q.exclude_redacted || !item.redacted) &&
-                (!q.before_id || q.before_id > item.id) &&
-                (q.after_id === undefined || item.id > q.after_id),
-            )
-            if (q.after_id !== undefined) rows.reverse()
-            const items = rows.slice(0, q.limit)
-            const more = rows.length > items.length
-            return {
-              items,
-              next_cursor: state.inbox[0]?.id ?? 0,
-              next_before: more ? items.at(-1).id : null,
-              has_more: more,
+            case 'audio_start':
+              state.audio.starts.push(params)
+              if (state.audio.busy) return false
+              state.audio.active = params.id
+              state.audio.sent = false
+              return true
+            case 'audio_frame': {
+              if (params.id !== state.audio.active) throw Error('stale audio request')
+              if (state.audio.sent)
+                return new Promise((_, reject) => {
+                  state.stopAudio = () => reject(Error('closed'))
+                })
+              state.audio.sent = true
+              const silence = new ArrayBuffer(12 + 3840)
+              new DataView(silence).setUint32(8, 3840)
+              return silence
             }
+            case 'audio_stop':
+              state.audio.stops.push(params)
+              if (params.id === state.audio.active) {
+                state.stopAudio?.()
+                state.stopAudio = undefined
+                state.audio.active = undefined
+              }
+              return
+            case 'mirror_start':
+              state.encoding = params.options
+              state.fps = params.options.fps
+              state.streams++
+              state.size = params.options.size
+              state.flexible = params.flexible
+              if (window.testVideo) {
+                const queue = []
+                let waiting
+                let prefix = new Uint8Array()
+                window.testVideo.reader = {
+                  id: params.id,
+                  read() {
+                    if (waiting) throw Error('Concurrent read')
+                    if (queue.length) return queue.shift()
+                    return new Promise((resolve, reject) => {
+                      waiting = { resolve, reject }
+                    })
+                  },
+                  send(packet) {
+                    const joined = new Uint8Array(prefix.length + packet.length)
+                    joined.set(prefix)
+                    joined.set(packet, prefix.length)
+                    if (packet[0] & 0xc0) {
+                      prefix = joined
+                      return
+                    }
+                    prefix = new Uint8Array()
+                    const buf = joined.buffer
+                    if (!waiting) queue.push(buf)
+                    else {
+                      const { resolve } = waiting
+                      waiting = undefined
+                      resolve(buf)
+                    }
+                  },
+                  close() {
+                    waiting?.reject(new Error('closed'))
+                    waiting = undefined
+                  },
+                }
+                return {
+                  bitrate: 13500000,
+                  fps: params.options.fps,
+                  sharedSize: !!window.testVideo.shared,
+                }
+              }
+              if (window.disconnectPreview) return { bitrate: 13500000, fps: params.options.fps }
+              throw new Error('Test unsupported WebCodecs')
+            case 'mirror_frame':
+              if (window.disconnectPreview) throw new Error('test disconnection')
+              if (params.id !== window.testVideo?.reader?.id) throw new Error('stale session')
+              return window.testVideo.reader.read()
+            case 'mirror_resync':
+              window.testVideo.resync.push(params)
+              return
+            case 'mirror_stop':
+              if (params.id === window.testVideo?.reader?.id) window.testVideo.reader.close()
+              return
+            case 'screen':
+              state.snapshots++
+              return png
+            case 'device_action':
+              state.actions.push(params)
+              return
+            case 'blank_display':
+              state.panels.push(params.serial)
+              return
+            case 'recent': {
+              state.recentCalls++
+              if (state.error) throw new Error('test failure')
+              const q = params.query
+              const rows = state.inbox.filter(
+                (item) =>
+                  (!q.serial || item.serial === q.serial) &&
+                  (!q.package || q.package === item.package) &&
+                  (!q.keyword || (item.body + item.title).includes(q.keyword)) &&
+                  (!q.exclude_redacted || !item.redacted) &&
+                  (!q.before_id || q.before_id > item.id) &&
+                  (q.after_id === undefined || item.id > q.after_id),
+              )
+              if (q.after_id !== undefined) rows.reverse()
+              const items = rows.slice(0, q.limit)
+              const more = rows.length > items.length
+              return {
+                items,
+                next_cursor: state.inbox[0]?.id ?? 0,
+                next_before: more ? items.at(-1).id : null,
+                has_more: more,
+              }
+            }
+            case 'clear_notifications':
+              state.cleared.push(params.serial)
+              state.historyVersion++
+              state.inbox = []
+              return 1
+            case 'diagnostics':
+              return {
+                windows: !state.unix,
+                plugin_files: !state.noPlugin,
+                plugin_dir: 'test/marketplace/plugins/aaphone',
+                license: 'Test',
+                database: 'test',
+              }
+            case 'app_settings':
+              return {
+                preferences: state.preferences ?? { ...state.defaults, language },
+                defaults: state.defaults,
+                activeAdbPort: 5037,
+                tray: !state.noTray,
+                logDir: 'test/logs',
+                logProblem: false,
+              }
+            case 'save_app_settings':
+              if (state.rejectSettings) throw new Error('测试保存失败')
+              if (params.preferences.lanPort === 19999)
+                return Promise.reject(
+                  'Could not listen on the LAN port. Check whether it is in use · 19999',
+                )
+              state.preferences = params.preferences
+              sessionStorage.setItem('test.appSettings', JSON.stringify(state.preferences))
+              return
+            case 'open_log_folder':
+              state.openedLogs = true
+              return
+            case 'adb_maintenance':
+              state.maintenance.push(params.action)
+              if (state.rejectReconnect) throw new Error('测试重连失败')
+              if (!state.holdTransport && state.transportId != null) state.transportId++
+              return
+            case 'wireless_devices':
+              return ['192.168.50.2:35511']
+            case 'connect':
+              state.names = [params.address]
+              state.selected = params.address
+              return params.address
+            case 'apps':
+              return ['app.calendar', 'app.music']
+            default:
+              throw new Error('Unexpected IPC: ' + cmd)
           }
-          case 'clear_notifications':
-            state.cleared.push(params.serial)
-            state.historyVersion++
-            state.inbox = []
-            return 1
-          case 'diagnostics':
-            return {
-              windows: !state.unix,
-              plugin_files: !state.noPlugin,
-              plugin_dir: 'test/marketplace/plugins/aaphone',
-              license: 'Test',
-              database: 'test',
-            }
-          case 'app_settings':
-            return {
-              preferences: state.preferences ?? state.defaults,
-              defaults: state.defaults,
-              activeAdbPort: 5037,
-              tray: !state.noTray,
-              logDir: 'test/logs',
-              logProblem: false,
-            }
-          case 'save_app_settings':
-            if (state.rejectSettings) throw new Error('测试保存失败')
-            if (params.preferences.lanPort === 19999)
-              throw new Error('无法监听局域网端口 19999，请检查端口占用')
-            state.preferences = params.preferences
-            sessionStorage.setItem('test.appSettings', JSON.stringify(state.preferences))
-            return
-          case 'open_log_folder':
-            state.openedLogs = true
-            return
-          case 'adb_maintenance':
-            state.maintenance.push(params.action)
-            if (state.rejectReconnect) throw new Error('测试重连失败')
-            if (!state.holdTransport && state.transportId != null) state.transportId++
-            return
-          case 'wireless_devices':
-            return ['192.168.50.2:35511']
-          case 'connect':
-            state.names = [params.address]
-            state.selected = params.address
-            return params.address
-          case 'apps':
-            return ['app.calendar', 'app.music']
-          default:
-            throw new Error('Unexpected IPC: ' + cmd)
-        }
-      },
-    }
-  }, serials)
+        },
+      }
+    },
+    { names: serials, language },
+  )
   await page.goto('/')
-  await expect(page.locator('#connection-label')).not.toHaveText('检查设备中')
+  await expect(page.locator('#connection-label')).not.toHaveText(/^(检查设备中|Checking devices)$/)
 }
 const actions = (page) => page.evaluate(() => window.deviceTest.actions)
 
@@ -384,6 +390,7 @@ test('settings stage theme, phone display, ports, tray and log options until Sav
   await port.fill('19999')
   await click('保存设置')
   await expect(page.locator('#dialog-error')).toContainText('端口占用')
+  await expect(page.locator('#dialog-error')).toContainText('19999')
   await expect(page.locator('#theme')).toHaveValue('light')
   expect(await page.evaluate(() => window.deviceTest.preferences)).toBeNull()
   expect(await page.evaluate(() => window.deviceTest.maintenance)).toEqual([])
@@ -392,6 +399,7 @@ test('settings stage theme, phone display, ports, tray and log options until Sav
   await click('保存设置')
   await expect(dialog).not.toBeVisible()
   expect(await page.evaluate(() => window.deviceTest.preferences)).toEqual({
+    language: 'zh-CN',
     lanPort: 9443,
     adbPort: 15037,
     closeToTray: true,
@@ -749,13 +757,19 @@ test('native file drops show APK and download progress and report partial result
     window.deviceTest.finishTransfer({
       saved: ['资料 (1).txt'],
       installed: ['测试.APK'],
-      errors: ['目录 · 仅支持普通文件'],
+      errors: [
+        {
+          name: 'Directory · Folder',
+          message: 'Drop regular files only. Folders and links are unsupported.',
+        },
+      ],
     }),
   )
   const panel = page.locator('#transfer')
   await expect(panel).toContainText('1 个文件已保存到「下载」 · 已安装 1 个 APK')
   await expect(panel).toContainText('资料 (1).txt')
   await expect(panel).toContainText('仅支持普通文件')
+  await expect(panel).toContainText('Directory · Folder')
   await page.click('#dismiss-transfer')
   await expect(panel).toBeHidden()
 })
@@ -996,9 +1010,7 @@ test('desktop changes codec, rate and resolution separately without enabling scr
   expect(await page.evaluate(() => window.deviceTest.snapshots)).toBe(0)
 })
 
-test('desktop keeps the newest frame, recovers from backlog and retries hardware errors', async ({
-  page,
-}) => {
+async function mockVideo(page) {
   await page.addInitScript(() => {
     const video = (window.testVideo = {
       configs: [],
@@ -1050,6 +1062,12 @@ test('desktop keeps the newest frame, recovers from backlog and retries hardware
       return draw.call(this, frame, ...args)
     }
   })
+}
+
+test('desktop keeps the newest frame, recovers from backlog and retries hardware errors', async ({
+  page,
+}) => {
+  await mockVideo(page)
   await open(page)
   await page.waitForFunction(() => window.testVideo.reader)
   await page.evaluate(() => {
@@ -1493,4 +1511,76 @@ test('desktop keeps local panels reachable when they would shrink a tall or rota
   await expect(device).toBeHidden()
   await expect(search).toHaveValue('模拟搜索')
   await expect(page.locator('#device-panel')).toBeVisible()
+})
+
+test('English desktop switches in place only on Save, remembers Chinese and resets to English', async ({
+  page,
+}) => {
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.stack))
+  await mockVideo(page)
+  await open(page, ['A'], 'en')
+  async function play() {
+    await page.waitForFunction(() => window.testVideo.reader)
+    await page.evaluate(() => window.testVideo.start())
+    expect(errors).toEqual([])
+  }
+  await play()
+  const language = page.locator('#app-language')
+  const html = page.locator('html')
+  await expect(html).toHaveAttribute('lang', 'en')
+  await expect(page.locator('#stream-label')).toHaveText('USB direct')
+  await expect(page.locator('#about')).toHaveAccessibleName('App settings')
+  await expect(page.locator('#resources')).toContainText('Memory')
+  // Names and message bodies may be identical to translated UI keys or include placeholders.
+  await page.evaluate(() => {
+    window.deviceTest.notify('App settings', 'Connected · {0} · $& · 日历')
+    window.deviceTest.notify('旧的隐藏提示', '', 'app.calendar', true)
+  })
+  await page.click('#refresh')
+  await expect(page.locator('#timeline')).toContainText('Sensitive notification content hidden')
+  await expect(page.locator('#timeline')).toContainText('Connected · {0} · $& · 日历')
+  const initial = await page.evaluate(() => window.deviceTest.streams)
+  await page.click('#about')
+  await expect(language).toHaveValue('en')
+  await language.selectOption('zh-CN')
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(html).toHaveAttribute('lang', 'en')
+  await page.click('#about')
+  await expect(language).toHaveValue('en')
+  await language.selectOption('zh-CN')
+  await page.evaluate(() => (window.deviceTest.rejectSettings = true))
+  const save = page.getByRole('button', { name: 'Save settings' })
+  await save.click()
+  await expect(page.locator('#dialog-error')).toBeVisible()
+  await expect(html).toHaveAttribute('lang', 'en')
+  await page.evaluate(() => (window.deviceTest.rejectSettings = false))
+  await save.click()
+  expect(errors).toEqual([])
+  await expect(html).toHaveAttribute('lang', 'zh-CN')
+  await expect(page.locator('#about')).toHaveAccessibleName('应用设置')
+  await expect(page.locator('#timeline')).toContainText('App settings')
+  await expect(page.locator('#timeline')).toContainText('Connected · {0} · $& · 日历')
+  await expect(page.locator('#timeline')).toContainText('已隐藏敏感通知')
+  await expect(page.locator('#timeline')).not.toContainText('旧的隐藏提示')
+  await expect(page.locator('#stream-label')).toHaveText('USB 直传')
+  await expect(page.locator('#resources')).toContainText('内存')
+  await expect(page.locator('#connection-label')).toHaveText('已连接')
+  await expect(page.locator('#sync-state')).toHaveText('实时同步中')
+  await expect(page.locator('#theme option:checked')).toHaveText('浅色')
+  expect(await page.evaluate(() => window.deviceTest.streams)).toBe(initial)
+  expect(await page.evaluate(() => window.deviceTest.maintenance)).toEqual([])
+  await page.reload()
+  await play()
+  await expect(page.locator('#stream-label')).toHaveText('USB 直传')
+  await page.click('#about')
+  await expect(language).toHaveValue('zh-CN')
+  await page.getByRole('button', { name: '恢复默认' }).click()
+  await expect(language).toHaveValue('en')
+  await page.getByRole('button', { name: '保存设置' }).click()
+  await expect(page.locator('#stream-label')).toHaveText('USB direct')
+  await expect(page.locator('#resources')).toContainText('Memory')
+  await page.reload()
+  await play()
+  await expect(page.locator('#stream-label')).toHaveText('USB direct')
 })

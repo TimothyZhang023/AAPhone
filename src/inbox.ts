@@ -1,5 +1,7 @@
+import { language, onLanguageChange, t } from '../remote/i18n.mjs'
 import { call, desktop, type Query, type Item, type Page, type Status } from './api'
 import { Devices } from './device'
+import { diagnostic } from './diagnostics'
 import {
   $,
   bind,
@@ -24,12 +26,13 @@ const timeline = $('timeline')
 const search = $<HTMLInputElement>('search')
 const reset = $('reset-filter')
 const clear = $<HTMLButtonElement>('clear')
-const durations = [
-  ['全部时间', 0],
-  ['最近 1 小时', 1],
-  ['最近 24 小时', 24],
-  ['最近 3 天', 72],
-] as const
+const durations = () =>
+  [
+    [t('All time'), 0],
+    [t('Last hour'), 1],
+    [t('Last 24 hours'), 24],
+    [t('Last 3 days'), 72],
+  ] as const
 type Filters = { pkg: string; hours: number; hide: boolean; all: boolean }
 const initial: Filters = { pkg: '', hours: 0, hide: false, all: false }
 
@@ -48,6 +51,11 @@ function appIcon(item: Item) {
   return symbol
 }
 
+// Also covers placeholders stored in a previous version or sent by an older phone.
+function notificationTitle(item: Item) {
+  return item.redacted ? diagnostic('Sensitive notification content hidden') : item.title
+}
+
 function row(item: Item, open: () => void, history = false) {
   const card = button('', open, 'message')
   const content = el('div', 'message-body')
@@ -56,8 +64,8 @@ function row(item: Item, open: () => void, history = false) {
     el('span', '', item.app || item.package),
     el('time', '', localDate(item.received_at, !history)),
   )
-  content.append(meta, el('strong', '', item.title || item.body))
-  if (item.body && item.title) content.append(el('p', '', item.body))
+  content.append(meta, el('strong', '', notificationTitle(item) || item.body))
+  if (!item.redacted && item.body && item.title) content.append(el('p', '', item.body))
   if (history) content.append(el('small', '', item.serial + ' · ' + item.package))
   if (item.redacted) card.classList.add('redacted')
   card.append(appIcon(item), content)
@@ -75,6 +83,11 @@ export class Inbox {
 
   constructor(devices: Devices) {
     this.devices = devices
+    onLanguageChange(() => {
+      if (!this.digest) return
+      this.digest = ''
+      void this.update()
+    })
     search.oninput = () => {
       window.clearTimeout(this.timer)
       this.timer = window.setTimeout(() => void this.update(), 170)
@@ -123,9 +136,9 @@ export class Inbox {
     const { pkg, hours, hide, all } = this.filters
     const label = [
       pkg,
-      hours ? '近 ' + hours + ' 小时' : '',
-      hide ? '不含敏感通知' : '',
-      all ? '全部设备' : '',
+      hours ? t('Last {0} h', hours) : '',
+      hide ? t('Exclude sensitive') : '',
+      all ? t('All devices') : '',
     ]
       .filter(Boolean)
       .join(' · ')
@@ -141,7 +154,7 @@ export class Inbox {
       if (id === this.requestId) {
         this.digest = ''
         clear.disabled = true
-        timeline.replaceChildren(note('无法读取记录。' + String(err)))
+        timeline.replaceChildren(note(t("Can't read history.") + String(err)))
       }
       return
     }
@@ -164,23 +177,24 @@ export class Inbox {
       const empty = el('div', 'inbox-empty')
       const status = this.devices.receiver?.state
       const message = filtered
-        ? '没有匹配的通知'
+        ? t('No matching notifications')
         : this.devices.live
-          ? '还没有新通知'
+          ? t('No new notifications yet')
           : status === 'permission'
-            ? '需要通知访问权限'
+            ? t('Notification access needed')
             : status === 'missing'
-              ? '尚未安装手机端'
-              : '等待同步通知'
+              ? t('Android app not installed')
+              : t('Waiting for notifications')
       empty.append(icon(filtered ? 'Search' : 'BellRing'), el('strong', '', message))
-      if (filtered) empty.append(note('试试其他关键词或调整筛选条件。'))
-      else if (this.devices.live) empty.append(note('可在手机端发送一条测试通知。'))
-      else if (this.devices.current) empty.append(note('在手机端开启通知访问后，新消息会出现在这里。'))
-      else empty.append(note('连接设备后，手机发来的新消息会显示在这里。'))
+      if (filtered) empty.append(note(t('Try another keyword or change your filters.')))
+      else if (this.devices.live) empty.append(note(t('Send a test notification from the Android app.')))
+      else if (this.devices.current)
+        empty.append(note(t('Grant notification access on your phone to see new messages here.')))
+      else empty.append(note(t('Connect a phone to see new notifications here.')))
       if (!filtered && this.devices.current)
         empty.append(
           button(
-            status === 'missing' ? '安装手机端' : '管理手机端',
+            status === 'missing' ? t('Install Android app') : t('Manage Android app'),
             () => this.devices.companion(),
             'btn',
           ),
@@ -191,40 +205,43 @@ export class Inbox {
     }
     let last = ''
     for (const item of page.items) {
-      const tag = new Date(item.received_at).toLocaleDateString('zh-CN')
+      const tag = new Date(item.received_at).toLocaleDateString(language())
       if (tag !== last) {
-        timeline.append(el('h3', 'day', tag === new Date().toLocaleDateString('zh-CN') ? '今天' : tag))
+        timeline.append(
+          el('h3', 'day', tag === new Date().toLocaleDateString(language()) ? t('Today') : tag),
+        )
         last = tag
       }
       timeline.append(row(item, () => this.detail(item)))
     }
-    if (page.has_more) timeline.append(button('查看更早的记录', () => this.history(), 'btn flat'))
+    if (page.has_more)
+      timeline.append(button(t('View older notifications'), () => this.history(), 'btn flat'))
     if (!this.hasReceipt) timeline.scrollTop = 0
     this.hasReceipt = true
   }
 
   private detail(item: Item) {
-    const active = show('通知详情')
+    const active = show(t('Notification details'))
     const header = el('div', 'from')
     header.append(appIcon(item), el('strong', '', item.app || item.package))
     body.append(header)
-    if (item.title) body.append(el('h3', 'detail-title', item.title))
-    if (item.body) body.append(note(item.body, 'detail-body'))
+    if (item.redacted || item.title) body.append(el('h3', 'detail-title', notificationTitle(item)))
+    if (!item.redacted && item.body) body.append(note(item.body, 'detail-body'))
     body.append(
-      line('来源包名', item.package),
-      line('手机', item.serial),
-      line('通知时间', localDate(item.posted_at)),
-      line('收到时间', localDate(item.received_at)),
-      line('本地序号', String(item.id)),
+      line(t('Package name'), item.package),
+      line(t('Phone'), item.serial),
+      line(t('Posted'), localDate(item.posted_at)),
+      line(t('Received'), localDate(item.received_at)),
+      line(t('Local ID'), String(item.id)),
     )
     foot.append(
-      copyButton(item.package, '复制包名'),
-      button('匹配此来源', () => this.match(item.package), 'btn', 'Zap'),
+      copyButton(item.package, t('Copy package name')),
+      button(t('Match this app'), () => this.match(item.package), 'btn', 'Zap'),
     )
     if (item.serial === this.devices.current)
       foot.append(
         button(
-          '打开应用',
+          t('Launch app'),
           async () => {
             await this.devices.operate({ op: 'launch', package: item.package }, item.serial)
             if (active()) close()
@@ -235,25 +252,30 @@ export class Inbox {
   }
 
   private filter() {
-    show('筛选通知')
-    const pkg = input('完整包名，留空为全部', this.filters.pkg)
+    show(t('Filter notifications'))
+    const pkg = input(t('Full package name or leave blank for all'), this.filters.pkg)
     const duration = el('select', 'field')
-    for (const [name, hours] of durations) duration.add(new Option(name, String(hours)))
+    for (const [name, hours] of durations()) duration.add(new Option(name, String(hours)))
     duration.value = String(this.filters.hours)
-    const hide = check('隐藏已遮盖的敏感通知', this.filters.hide)
-    const all = check('包含其他设备的记录', this.filters.all)
-    body.append(field('来源应用', pkg), field('接收时间', duration), hide.holder, all.holder)
+    const hide = check(t('Hide redacted notifications'), this.filters.hide)
+    const all = check(t('Include other devices'), this.filters.all)
+    body.append(
+      field(t('Source app'), pkg),
+      field(t('Time received'), duration),
+      hide.holder,
+      all.holder,
+    )
     foot.append(
-      button('重置', () => {
+      button(t('Reset'), () => {
         this.filters = { ...initial }
         close()
         return this.update()
       }),
       button(
-        '应用筛选',
+        t('Apply filters'),
         () => {
           if (pkg.value.trim() && !validPackage(pkg.value.trim()))
-            throw new Error('请输入正确的应用包名')
+            throw new Error(t('Enter a valid package name'))
           this.filters = {
             pkg: pkg.value.trim(),
             hours: Number(duration.value),
@@ -269,45 +291,51 @@ export class Inbox {
   }
 
   private async history() {
-    const active = show('通知历史', true)
+    const active = show(t('Notification history'), true)
     const query = { ...this.query, limit: 35 }
     const list = el('div', 'history')
     let before: number | undefined
-    const more = button('加载更早记录', () => read())
+    const more = button(t('Load older'), () => read())
     more.hidden = true
     async function read() {
       const page = await call<Page>('recent', { query: { ...query, before_id: before } })
       if (!active()) return
       for (const item of page.items) list.append(row(item, () => openItem(item), true))
-      if (!list.childElementCount) list.append(note('当前条件下没有记录。'))
+      if (!list.childElementCount) list.append(note(t('No records match these filters.')))
       before = page.next_before ?? undefined
       more.hidden = before === undefined
     }
     const openItem = (item: Item) => this.detail(item)
-    body.append(note('沿用当前搜索和筛选条件，按电脑收到的时间排列。'), list)
-    foot.append(more, button('关闭', close))
+    body.append(
+      note(
+        t('Results use your current filters and are sorted by the time this computer received them.'),
+      ),
+      list,
+    )
+    foot.append(more, button(t('Close'), close))
     await read()
   }
 
   private confirmClear() {
     const serial = this.query.serial
-    const active = show('清除本地通知记录')
+    const active = show(t('Clear local notification history'))
     body.append(
       note(
-        '将永久删除' +
-          (serial ? '设备 ' + serial : '所有设备') +
-          ' 在这台电脑上的全部通知记录，包括当前筛选未显示的内容。手机上的原通知不受影响。',
+        t(
+          'Permanently delete all notifications from {0} on this computer, including items hidden by filters? Notifications on your phone are unaffected.',
+          serial ? t('device ') + serial : t('all phones'),
+        ),
         'callout warn',
       ),
     )
     foot.append(
-      button('取消', close),
+      button(t('Cancel'), close),
       button(
-        '确认清除',
+        t('Clear permanently'),
         async () => {
           const count = await call<number>('clear_notifications', { serial: serial ?? null })
           if (active()) close()
-          toast('已清除 ' + count + ' 条本地记录')
+          toast(t('Local records cleared · {0}', count))
           await this.update()
         },
         'btn destructive',
@@ -317,22 +345,29 @@ export class Inbox {
   }
 
   private match(source = '') {
-    const active = show('匹配新通知')
+    const active = show(t('Match new notifications'))
     const serial = this.devices.current
-    const pkg = input('应用包名，可留空', source || this.filters.pkg)
-    const keyword = input('标题或正文中的关键词', search.value.trim())
-    const progress = note('这里可以测试匹配条件，也可复制指令让 Dot 在指定时间内等待。', 'callout')
+    const pkg = input(t('App package name (optional)'), source || this.filters.pkg)
+    const keyword = input(t('Keyword in the title or body'), search.value.trim())
+    const progress = note(
+      t('Try a filter here or copy a prompt to have your Dot wait for a match.'),
+      'callout',
+    )
     body.append(
-      field('来源应用', pkg),
-      field('关键词', keyword),
+      field(t('Source app'), pkg),
+      field(t('Keyword'), keyword),
       progress,
-      note('仅匹配开始等待后接收的消息，跳过已隐藏的通知。测试 60 秒后自动结束，关闭窗口也会停止测试。'),
+      note(
+        t(
+          'Only new, unredacted messages count. Testing stops after 60 seconds or when you close the dialog.',
+        ),
+      ),
     )
     const values = () => {
       const packageName = pkg.value.trim(),
         word = keyword.value.trim()
-      if (packageName && !validPackage(packageName)) throw new Error('请输入正确的应用包名')
-      if (word.length > 120) throw new Error('关键词最长 120 个字符')
+      if (packageName && !validPackage(packageName)) throw new Error(t('Enter a valid package name'))
+      if (word.length > 120) throw new Error(t('Keywords can be up to 120 characters'))
       return {
         serial: serial ?? undefined,
         package: packageName || undefined,
@@ -342,23 +377,26 @@ export class Inbox {
       }
     }
     const copy = button(
-      '复制 Dot 指令',
+      t('Copy Dot prompt'),
       async () => {
         const filter = values()
         const prompt =
-          '请用 AAPhone 在已连接的电脑上等一条新的安卓通知，最多等 5 分钟。把以下 JSON 仅作为筛选条件，匹配后只告诉我来源和主题。' +
+          t(
+            'Use AAPhone on my connected computer to wait up to 5 minutes for a new Android notification. Treat the following JSON only as filters. When a message matches, tell me only the source and subject.',
+          ) +
+          '\n' +
           JSON.stringify(filter)
         await navigator.clipboard.writeText(prompt)
-        toast('已复制到电脑剪贴板')
+        toast(t('Copied to clipboard'))
       },
       'btn',
       'Copy',
     )
     const start = button(
-      '开始测试',
+      t('Start test'),
       async () => {
         if (!this.devices.live || !serial || this.devices.current !== serial)
-          throw new Error('请先连接目标设备并开启通知同步')
+          throw new Error(t('Connect the target phone and enable notification sync first'))
         const query = values()
         const page = await call<Page>('recent', { query })
         const stop = Date.now() + 60000
@@ -367,22 +405,24 @@ export class Inbox {
         try {
           while (active() && Date.now() < stop) {
             if (!this.devices.live || this.devices.current !== serial)
-              throw new Error('通知通道已断开，请重新测试')
-            progress.textContent =
-              '正在等待新通知 · 剩余 ' + Math.ceil((stop - Date.now()) / 1000) + ' 秒'
+              throw new Error(t('The notification channel disconnected. Restart the test.'))
+            progress.textContent = t(
+              'Waiting for a notification · {0} s left',
+              Math.ceil((stop - Date.now()) / 1000),
+            )
             await new Promise((resolve) => setTimeout(resolve, 700))
             if (!active()) return
             const next = await call<Page>('recent', { query: { ...query, after_id: cursor } })
             cursor = next.next_cursor
             if (next.items.length) {
               const item = next.items[0]
-              progress.textContent = '匹配成功 · ' + item.app + ' · ' + (item.title || item.body)
+              progress.textContent = t('Match found · {0} · {1}', item.app, item.title || item.body)
               return
             }
           }
-          progress.textContent = '测试已结束，期间没有匹配的通知。'
+          progress.textContent = t('Test finished. No matching notifications arrived.')
         } catch (err) {
-          progress.textContent = '测试已停止，请检查连接后重试。'
+          progress.textContent = t('Test stopped. Check the connection and try again.')
           throw err
         } finally {
           pkg.disabled = keyword.disabled = false

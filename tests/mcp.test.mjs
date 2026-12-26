@@ -63,12 +63,18 @@ test('MCP advertises typed Android tools and a single subscribable resource', as
   assert.equal(hello.capabilities.resources.subscribe, true)
   const { tools } = await client.request('tools/list')
   const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
-  const guide = await readFile(new URL('../docs/mcp.md', import.meta.url), 'utf8')
-  const documented = Array.from(
-    guide.matchAll(/^\|\s*`((?:android|notifications)_\w+)`\s*\|/gm),
-    ([, name]) => name,
-  )
-  assert.deepEqual(documented.sort(), Object.keys(byName).sort(), 'Document each advertised tool once')
+  for (const file of ['mcp.md', 'mcp.zh-CN.md']) {
+    const guide = await readFile(new URL('../docs/' + file, import.meta.url), 'utf8')
+    const documented = Array.from(
+      guide.matchAll(/^\|\s*`((?:android|notifications)_\w+)`\s*\|/gm),
+      ([, name]) => name,
+    )
+    assert.deepEqual(
+      documented.sort(),
+      Object.keys(byName).sort(),
+      'Document each advertised tool once in ' + file,
+    )
+  }
   assert.deepEqual(
     Object.keys(byName).sort(),
     [
@@ -158,7 +164,10 @@ test('offline history, bounded waits and invalid parameters do not require a pho
   await client.initialize()
   await assert.rejects(client.call('android_devices'), /ADB/)
   await assert.rejects(client.call('android_connect', { address: '8.8.8.8:5555' }))
-  await assert.rejects(client.call('android_connect', { address: '127.0.0.1:5555' }), /局域网/)
+  await assert.rejects(
+    client.call('android_connect', { address: '127.0.0.1:5555' }),
+    /LAN or private network/,
+  )
   await assert.rejects(client.call('android_shell', { command: 'unsupported' }))
   await assert.rejects(client.call('notifications_recent', { limit: 0 }))
   await assert.rejects(client.call('notifications_recent', { after_id: 1, before_id: 2 }))

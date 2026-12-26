@@ -1,3 +1,4 @@
+import { bindLanguage, messageText, onLanguageChange, t } from './i18n.mjs'
 import { createClient } from './client.mjs'
 import { bindLogin } from './login.mjs'
 import { bindPhoneDisplay } from './panel.mjs'
@@ -19,6 +20,7 @@ import { bindPhoneInput } from './input.mjs'
 import { bindDeviceStatus } from './device.mjs'
 import { bindSound } from './audio.mjs'
 
+bindLanguage(undefined, toast)
 bindTheme('dark')
 const $ = (id) => document.getElementById(id)
 const canvas = $('display')
@@ -50,8 +52,10 @@ function toast(message) {
   clearTimeout(toastTimeout)
   toastTimeout = setTimeout(() => (t.hidden = true), 3700)
 }
+let stateLabel = 'Connecting'
 function state(label, mode = 'waiting') {
-  $('state').textContent = label
+  stateLabel = label
+  $('state').textContent = t(label)
   $('state').dataset.mode = mode
   $('stream-state').classList.toggle('online', ['live', 'jpeg', 'still'].includes(mode))
 }
@@ -165,7 +169,7 @@ function describeLive(w, h, player) {
     Number(fpsLimit.value),
     Number(bitrate.value) || effectiveMbps,
   )
-  $('state').title = details.textContent + ' · ' + (player ? '原生播放器' : 'WebCodecs')
+  $('state').title = details.textContent + ' · ' + (player ? t('Native player') : 'WebCodecs')
 }
 function present(w, h, mode, player = false, frames = 1) {
   rate.tick(frames, player ? native : undefined)
@@ -174,7 +178,7 @@ function present(w, h, mode, player = false, frames = 1) {
     native.hidden = !player
     if (mode === 'live') describeLive(w, h, player)
   }
-  if (!w || !h || w > 8192 || h > 8192) throw Error('画面尺寸异常')
+  if (!w || !h || w > 8192 || h > 8192) throw Error(t('Invalid frame size'))
   if (canvas.width !== w || canvas.height !== h || canvas.hidden) {
     const adapt =
       mode === 'live' &&
@@ -190,9 +194,10 @@ function present(w, h, mode, player = false, frames = 1) {
     if (mode === 'live') {
       describeLive(w, h, player)
     } else {
-      details.textContent = (mode === 'jpeg' ? 'JPEG' : '截图') + ' · ' + $('dimensions').textContent
+      details.textContent =
+        (mode === 'jpeg' ? 'JPEG' : t('Screenshot')) + ' · ' + $('dimensions').textContent
     }
-    quality.title = '投屏分辨率 · ' + w + ' × ' + h
+    quality.title = t('Stream resolution · {0} × {1}', w, h)
     layout.fit()
     if (adapt) input.adapt()
   }
@@ -201,7 +206,7 @@ function present(w, h, mode, player = false, frames = 1) {
     canvas.hidden = false
     monitor(layout.showStats())
     sound.present()
-    state({ live: '实时投屏', jpeg: '兼容投屏', still: '截图模式' }[mode], mode)
+    state({ live: 'Live', jpeg: 'JPEG', still: 'Snapshots' }[mode], mode)
   }
   if (player) tint()
 }
@@ -210,16 +215,21 @@ function draw(frame, w, h, mode) {
   ctx.drawImage(frame, 0, 0, w, h)
   tint()
 }
+let pendingMessage = ''
+function pendingLabels() {
+  quality.title = t('Stream resolution')
+  details.textContent = $('hint').textContent = messageText(pendingMessage)
+}
 function reset(message) {
   monitor(false)
   clearTimeout(resizeTimer)
   input.reset()
   $('dimensions').textContent = ''
-  details.textContent = message
+  pendingMessage = message
+  pendingLabels()
   details.classList.add('pending')
   if (effectiveMbps) showTarget(0)
   network.hidden = true
-  quality.title = '投屏分辨率'
   generation++
   clearTimeout(retryTimer)
   stream?.close()
@@ -233,9 +243,8 @@ function reset(message) {
   $('recovery').hidden = true
   ctx.clearRect(0, 0, canvas.width, canvas.height)
   canvas.hidden = true
-  $('hint').textContent = message
   $('waiting').hidden = false
-  state('连接中')
+  state('Connecting')
   return generation
 }
 
@@ -264,7 +273,7 @@ async function snapshot(id) {
     const start = performance.now()
     const blob = await (await api('frame')).blob()
     if (id !== generation) return
-    link.route('截图')
+    link.route('Screenshot')
     link.timing(performance.now() - start)
     rate.received(blob.size)
     const url = URL.createObjectURL(blob)
@@ -278,7 +287,7 @@ async function snapshot(id) {
       URL.revokeObjectURL(url)
     }
   } catch (e) {
-    if (id === generation) reconnect(e.message)
+    if (id === generation) reconnect(e)
     return
   }
   if (id === generation) retryTimer = setTimeout(() => snapshot(id), 420)
@@ -286,7 +295,7 @@ async function snapshot(id) {
 function reconnect(text) {
   sound.stop()
   const id = reset(text)
-  state('等待重连')
+  state('Reconnecting')
   retryTimer = setTimeout(() => {
     if (id === generation) start()
   }, 3000)
@@ -294,7 +303,7 @@ function reconnect(text) {
 function unavailable(reason) {
   sound.stop()
   reset(reason)
-  state('投屏暂停', 'error')
+  state('Stream paused', 'error')
   $('loader').hidden = true
   $('use-avc').hidden = mode.value !== 'h265'
   $('recovery').hidden = false
@@ -311,7 +320,7 @@ adaptiveSize.checked = false
 function showTarget(mbps) {
   effectiveMbps = mbps
   const auto = mbps || targetMbps(sizeLimit(), Number(fpsLimit.value))
-  bitrate.options[0].text = '自动 · ' + auto + ' Mbps'
+  bitrate.options[0].text = t('Auto · {0} Mbps', auto)
 }
 function describeMode() {
   resolution.value = quality.value
@@ -322,27 +331,39 @@ function describeMode() {
   $('adaptive-option').hidden = adaptiveSize.disabled
   document.querySelector('label[for="bitrate"]').hidden = bitrate.disabled
   bitrateMenu(bitrate, sizeLimit(), Number(fpsLimit.value), Number(bitrate.value))
-  const direct = '直传使用加密连接 TCP ' + (location.port || '443') + '。'
+  const direct = t('Direct streaming uses encrypted TCP on port {0}.', location.port || '443')
   const hint = {
     direct,
-    h265: direct + '编码器可能会略微缩小画面尺寸。',
-    jpeg: '可调整分辨率。电脑逐帧转为 JPEG，不使用视频码率，最多 20 FPS。',
-    still: '定时获取原始尺寸的手机截图。切换到直传模式可调整分辨率、码率和帧率。',
+    h265: direct + ' ' + t('The encoder may slightly reduce the image size.'),
+    jpeg: t(
+      'Choose a resolution. Your computer converts each frame to JPEG at up to 20 FPS. Video bitrate settings do not apply.',
+    ),
+    still: t(
+      'Periodically captures full-size screenshots. Choose a direct mode to adjust resolution, bitrate and frame rate.',
+    ),
   }[mode.value]
-  $('mode-info').textContent =
-    (quality.value === 'window' && mode.value !== 'still' ? '随窗口按画面实际像素选择分辨率。' : '') +
-    hint +
-    (bitrate.disabled
+  $('mode-info').textContent = [
+    quality.value === 'window' &&
+      mode.value !== 'still' &&
+      t('Fit matches the resolution to the displayed pixels.'),
+    hint,
+    bitrate.disabled
       ? ''
       : bitrate.value === '0'
-        ? '自动码率最低 ' + minAutoMbps + ' Mbps，带宽不足时跳过积压帧。'
-        : '手动码率保持固定。')
+        ? t(
+            'Automatic bitrate targets at least {0} Mbps and skips queued frames on slow networks.',
+            minAutoMbps,
+          )
+        : t('Manual bitrate stays fixed.'),
+  ]
+    .filter(Boolean)
+    .join(' ')
 }
 describeMode()
 async function start() {
   if (paused) return
   sound.switching()
-  const id = reset('正在连接手机…')
+  const id = reset(() => t('Connecting to phone…'))
   if (document.hidden) return
   try {
     const data = await (await api('status')).json()
@@ -353,7 +374,7 @@ async function start() {
     layout.fit()
     if (!data.online) {
       panel.disconnect()
-      return reconnect('等待电脑重新连接已分享的手机…')
+      return reconnect(() => t('Waiting for the computer to reconnect to the shared phone…'))
     }
     panel.connect()
     if (quality.value === 'window' && visibleEdge) {
@@ -364,8 +385,8 @@ async function start() {
     live(mode.value === 'jpeg')
   } catch (e) {
     if (id !== generation) return
-    if (remote.hidden) signedOut(e.message)
-    else reconnect(e.message)
+    if (remote.hidden) signedOut(e)
+    else reconnect(e)
   }
 }
 
@@ -388,17 +409,17 @@ function live(jpeg) {
         adaptiveSize.checked && !adaptiveSize.disabled && next !== (effectiveMbps || ceiling)
       showTarget(next)
       if (effectiveMbps === minAutoMbps && (effectiveMbps < ceiling || skipped)) {
-        messages.push('已到自动下限 ' + minAutoMbps + ' Mbps')
+        messages.push(t('At the automatic minimum of {0} Mbps', minAutoMbps))
       } else if (effectiveMbps < ceiling) {
-        messages.push('弱网调节中，上限 ' + ceiling + ' Mbps')
+        messages.push(t('Adapting to network speed, up to {0} Mbps', ceiling))
       }
       if (!canvas.hidden) describeLive(canvas.width, canvas.height, player)
     }
     if (hevc && encoderFps === 30 && Number(fpsLimit.value) > encoderFps)
-      messages.push('弱网下 H.265 暂限 30 FPS')
-    if (skipped) messages.push('转发时已跳过 ' + skipped + ' 帧')
+      messages.push(t('H.265 temporarily limited to 30 FPS on slow networks'))
+    if (skipped) messages.push(t('Skipped frames · {0}', skipped))
     if (skipped >= 16 && !jpeg && Number(bitrate.value) > minAutoMbps) {
-      messages.push('如仍卡顿，建议改用自动码率')
+      messages.push(t('For smoother video, try automatic bitrate'))
     }
     network.textContent = messages.join(' · ')
     network.hidden = !messages.length
@@ -439,7 +460,7 @@ function live(jpeg) {
       },
     )
   } catch (e) {
-    unavailable(e.message)
+    unavailable(e)
   }
 }
 
@@ -499,9 +520,8 @@ for (const sheet of [tools, composer]) {
   })
 }
 
-function setPaused(enabled) {
-  paused = enabled
-  const title = paused ? '恢复投屏' : '暂停投屏'
+function labelPause() {
+  const title = paused ? t('Resume stream') : t('Pause stream')
   $('pause').title = title
   $('pause').setAttribute('aria-label', title)
   $('hold').querySelector('span').textContent = title
@@ -510,11 +530,15 @@ function setPaused(enabled) {
       .querySelector('use')
       .setAttribute('href', paused ? '#i-play' : '#i-pause')
   $('resume').hidden = !paused
+}
+function setPaused(enabled) {
+  paused = enabled
+  labelPause()
   if (paused) {
     sound.stop()
-    reset('投屏已暂停')
+    reset(() => t('Streaming paused'))
     $('loader').hidden = true
-    state('已暂停', 'paused')
+    state('Paused', 'paused')
   }
 }
 $('pause').onclick =
@@ -543,7 +567,7 @@ $('capture').onclick = async () => {
   try {
     const blob = await (await api('frame')).blob()
     if (id !== generation || remote.hidden) return
-    if (blob.type !== 'image/png' || !blob.size) throw Error('暂时无法截图')
+    if (blob.type !== 'image/png' || !blob.size) throw Error(t("Can't take a screenshot right now"))
     const url = URL.createObjectURL(blob)
     try {
       const a = document.createElement('a')
@@ -551,7 +575,7 @@ $('capture').onclick = async () => {
       a.href = url
       a.click()
       tools.close()
-      toast('截图已交给浏览器下载')
+      toast(t('Screenshot sent to your browser for download'))
     } finally {
       setTimeout(() => URL.revokeObjectURL(url), 30000)
     }
@@ -588,14 +612,14 @@ $('text').onkeydown = (e) => {
   }
 }
 $('text').oninput = () => {
-  const t = $('text').value
-  $('write').disabled = !t || t.length > $('text').maxLength
+  const value = $('text').value
+  $('write').disabled = !value || value.length > $('text').maxLength
   $('write').textContent =
-    t.length > $('text').maxLength
-      ? '请缩短到 2000 个字符以内'
-      : needsPaste(t)
-        ? '粘贴并替换手机剪贴板'
-        : '输入'
+    value.length > $('text').maxLength
+      ? t('Use 2,000 characters or fewer')
+      : needsPaste(value)
+        ? t('Paste and replace the phone clipboard')
+        : t('Type')
 }
 const needsPaste = (t) => /[^ -~]/.test(t) || t.includes('%s') || t.length > 1024
 $('write').onclick = async () => {
@@ -610,21 +634,41 @@ $('write').onclick = async () => {
 }
 composer.onclose = () => {
   $('text').value = ''
-  $('write').textContent = '输入'
+  $('write').textContent = t('Type')
 }
 
 document.addEventListener('visibilitychange', () => {
   if (paused) return
   if (document.hidden) {
     sound.stop()
-    reset('已暂停')
+    reset(() => t('Paused'))
   } else if (!login.visible) void start()
 })
 window.addEventListener('pagehide', () => {
   panel.disconnect()
   sound.stop()
-  if (!paused) reset('已暂停')
+  if (!paused) reset(() => t('Paused'))
 })
+// Only refresh text and menus. Language changes leave the current input and media sessions alone.
+onLanguageChange(() => {
+  resolutionMenu(resolution, 'detail')
+  describeMode()
+  if (effectiveMbps) showTarget(effectiveMbps)
+  refreshRotation.relabel()
+  labelPause()
+  $('state').textContent = t(stateLabel)
+  if (composer.open) $('text').oninput()
+  if (canvas.hidden) {
+    pendingLabels()
+  } else {
+    quality.title = t('Stream resolution · {0} × {1}', canvas.width, canvas.height)
+    if ($('state').dataset.mode === 'live') describeLive(canvas.width, canvas.height, !native.hidden)
+    else
+      details.textContent =
+        (mode.value === 'jpeg' ? 'JPEG' : t('Screenshot')) + ' · ' + $('dimensions').textContent
+  }
+})
+
 window.addEventListener('pageshow', (e) => {
   if (e.persisted) void start()
 })

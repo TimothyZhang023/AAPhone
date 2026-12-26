@@ -1,18 +1,20 @@
+import { t } from '../remote/i18n.mjs'
 import { fillScreenMenu, screenMode, type ScreenMode } from '../remote/display.mjs'
 import type { AppPreferences, SaveResult } from './preferences'
 import { el, field, note, run, toast } from './ui'
 
 export function showSaveResult(result: SaveResult, adbPortChanged = false) {
   const warning = result.status === 'reconnect-failed'
-  let message = '设置已保存'
-  if (result.status === 'next-connection') message += '，下次连接手机时生效'
-  if (result.status === 'reconnect-requested') message += '，已请求重连当前手机'
+  let message = t('Settings saved')
+  if (result.status === 'next-connection') message += t('. Applies next time you connect')
+  if (result.status === 'reconnect-requested') message += t('. Requested a reconnect to this phone')
   if (warning) {
     const { error } = result
     message +=
-      '，重连失败，请手动重连当前手机。' + (error instanceof Error ? error.message : String(error))
+      t(". Couldn't reconnect. Reconnect the phone manually. ") +
+      (error instanceof Error ? error.message : String(error))
   }
-  if (adbPortChanged) message += '。请重启应用和本地插件以使用新 ADB 端口'
+  if (adbPortChanged) message += t('. Restart the app and local plugin to use the new ADB port')
   toast(message, warning)
 }
 
@@ -44,11 +46,13 @@ export function screenFields({
       }
     })
   return [
-    field('连接时手机屏幕', menu),
+    field(t('Phone screen on connect'), menu),
     note(
       current
-        ? '修改后自动保存并重连当前手机一次。仅关闭实体屏时仍可投屏操作。'
-        : '修改后自动保存，下次连接手机时生效。',
+        ? t(
+            'Changes save automatically and reconnect this phone once. You can still mirror and control it with the display off.',
+          )
+        : t('Changes save automatically and apply next time you connect.'),
     ),
   ]
 }

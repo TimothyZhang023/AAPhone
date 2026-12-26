@@ -21,8 +21,6 @@ import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
-import java.text.DateFormat;
-import java.util.Date;
 
 public final class MainActivity extends PanelActivity {
   private final Handler handler = new Handler(Looper.getMainLooper());
@@ -46,7 +44,8 @@ public final class MainActivity extends PanelActivity {
           if ("share".equals(key)) SyncService.restore(this);
           render();
         });
-    append(parent, control, 0, 48);
+    control.setMinHeight(dp(48));
+    append(parent, control, 0, -2);
     return control;
   }
 
@@ -55,10 +54,7 @@ public final class MainActivity extends PanelActivity {
     super.onCreate(savedInstanceState);
     prefs = getSharedPreferences(PhoneListener.PREFS, MODE_PRIVATE);
     LinearLayout content =
-        page(
-            R.string.wide_title,
-            R.string.background_settings,
-            view -> startActivity(new Intent(this, BackgroundActivity.class)));
+        page(R.string.wide_title, R.string.language_button, view -> chooseLanguage());
     LinearLayout cards = columns(content);
     LinearLayout summary = card(cards);
     state = label(summary, "", 19, GREEN, true, 0);
@@ -72,10 +68,32 @@ public final class MainActivity extends PanelActivity {
     titles = toggle(controls, getString(R.string.titles_only), "titles", false);
     filter = label(controls, "", 14, MUTED, false, 4);
     button(controls, getString(R.string.select_sources), false, view -> chooseApps());
+    button(
+        controls,
+        getString(R.string.background_settings),
+        false,
+        view -> startActivity(new Intent(this, BackgroundActivity.class)));
     background = label(content, "", 14, GREEN, true, 14);
     label(content, getString(R.string.privacy), 13, MUTED, false, 18);
     label(content, getString(R.string.retention), 13, MUTED, false, 8);
     route(getIntent());
+  }
+
+  private void chooseLanguage() {
+    boolean chinese = AppLanguage.chinese(this);
+    new AlertDialog.Builder(this)
+        .setTitle(R.string.choose_language)
+        .setSingleChoiceItems(
+            new String[] {"English", "简体中文"},
+            chinese ? 1 : 0,
+            (dialog, index) -> {
+              dialog.dismiss();
+              if (chinese == (index == 1)) return;
+              AppLanguage.save(this, index == 1);
+              recreate();
+            })
+        .setNegativeButton(R.string.cancel, null)
+        .show();
   }
 
   @Override
@@ -190,8 +208,8 @@ public final class MainActivity extends PanelActivity {
             ? getString(R.string.status_unauthorized)
             : !active
                 ? getString(R.string.status_paused)
-                : PhoneListener.error != null
-                    ? PhoneListener.error
+                : PhoneListener.bridgeError
+                    ? getString(R.string.bridge_error)
                     : !PhoneListener.bound
                         ? getString(R.string.status_unbound)
                         : linked
@@ -201,8 +219,7 @@ public final class MainActivity extends PanelActivity {
     String lastSeen =
         delivered == 0
             ? getString(R.string.never_synced)
-            : getString(
-                R.string.last_sync, DateFormat.getTimeInstance().format(new Date(delivered)));
+            : getString(R.string.last_sync, AppLanguage.time(this, delivered));
     if (!counting) {
       counting = true;
       Outbox box = Outbox.get(this);

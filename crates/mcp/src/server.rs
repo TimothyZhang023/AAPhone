@@ -75,7 +75,7 @@ impl PhoneServer {
 
     async fn wait_page(&self, input: Wait, context: &RequestContext<RoleServer>) -> Result<Value> {
         let timeout = input.timeout_ms.unwrap_or(25000);
-        ensure!(timeout <= 50000, "timeout_ms 最大为 50000");
+        ensure!(timeout <= 50000, "timeout_ms must not exceed 50000.");
         let mut query: Query = input.into();
         if query.after_id.is_none() {
             query.after_id = Some(self.host.db.cursor()?);
@@ -91,7 +91,7 @@ impl PhoneServer {
             }
             query.after_id = Some(page.next_cursor);
             tokio::select! {
-                _=context.ct.cancelled()=>anyhow::bail!("已取消等待"),
+                _=context.ct.cancelled()=>anyhow::bail!("Wait cancelled."),
                 _=tokio::time::sleep_until(deadline.min(Instant::now()+INTERVAL))=>{}
             }
         }
@@ -169,7 +169,10 @@ impl PhoneServer {
         response(
             async {
                 let limit = p.limit.unwrap_or(80);
-                ensure!((1..=200).contains(&limit), "limit 范围为 1–200");
+                ensure!(
+                    (1..=200).contains(&limit),
+                    "Set limit to a value from 1 to 200."
+                );
                 let serial = self.host.target(p.serial.as_deref()).await?;
                 let mut nodes = self.host.adb.nodes(&serial).await?;
                 if let Some(filter) = p.contains {

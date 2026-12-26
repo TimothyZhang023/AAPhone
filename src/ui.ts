@@ -1,3 +1,4 @@
+import { language, t } from '../remote/i18n.mjs'
 import {
   createElement,
   type IconNode,
@@ -234,12 +235,12 @@ export function toast(text: string, isError = false) {
     isError ? 6500 : 3500,
   )
 }
-export function copyButton(value: string, text = '复制') {
+export function copyButton(value: string, text = t('Copy')) {
   return button(
     text,
     async () => {
       await navigator.clipboard.writeText(value)
-      toast('已复制到电脑剪贴板')
+      toast(t('Copied to clipboard'))
     },
     'btn',
     'Copy',
@@ -247,7 +248,7 @@ export function copyButton(value: string, text = '复制') {
 }
 export function localDate(t: number, short = false) {
   const date = new Date(t)
-  return date.toLocaleString('zh-CN', {
+  return date.toLocaleString(language(), {
     ...(short ? {} : { month: 'numeric', day: 'numeric' }),
     hour: '2-digit',
     minute: '2-digit',

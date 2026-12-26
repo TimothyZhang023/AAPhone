@@ -35,12 +35,12 @@ impl Incoming {
     pub fn sanitize(&mut self) -> Result<()> {
         ensure!(
             Uuid::try_parse(&self.id)?.to_string() == self.id,
-            "错误的通知 ID"
+            "Invalid notification ID."
         );
-        ensure!(valid_package(&self.package), "错误的来源包名");
+        ensure!(valid_package(&self.package), "Invalid source package name.");
         ensure!(
             self.posted_at >= 0 && self.posted_at <= 9_000_000_000_000_000,
-            "错误的通知时间"
+            "Invalid notification timestamp."
         );
         self.app = clean(&self.app, 96);
         self.title = clean(&self.title, 256);
@@ -49,7 +49,7 @@ impl Incoming {
             || sensitive(&self.body)
             || sensitive(&format!("{} {}", self.title, self.body));
         if self.redacted {
-            self.title = "已隐藏敏感通知".into();
+            self.title = "Sensitive notification content hidden".into();
             self.body.clear();
         }
         Ok(())
@@ -144,7 +144,7 @@ impl Store {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .or_else(|| dirs::data_local_dir().map(|d| d.join("AAPhone")))
-            .context("无法定位应用数据目录")?;
+            .context("Could not locate the application data folder.")?;
         Self::open(&dir)
     }
 
@@ -180,7 +180,7 @@ impl Store {
     fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
         self.conn
             .lock()
-            .map_err(|_| anyhow::anyhow!("通知数据库锁不可用"))
+            .map_err(|_| anyhow::anyhow!("Could not lock the notification database."))
     }
 
     pub(crate) fn setting<T: serde::de::DeserializeOwned + Default>(
@@ -301,24 +301,27 @@ impl Store {
     /// item that raced with a wake-up or advance past a truncated forward page.
     pub fn query(&self, q: &Query) -> Result<Page> {
         let limit = q.limit.unwrap_or(20);
-        ensure!((1..=100).contains(&limit), "limit 可选范围 1–100");
+        ensure!(
+            (1..=100).contains(&limit),
+            "Set limit to a value from 1 to 100."
+        );
         ensure!(
             q.keyword.as_ref().is_none_or(|s| s.len() <= 512),
-            "搜索词太长"
+            "The search term is too long."
         );
         ensure!(
             q.package.as_deref().is_none_or(valid_package),
-            "请输入完整的 Android 包名"
+            "Enter the full Android package name."
         );
         ensure!(
             q.after_id.unwrap_or(0) >= 0
                 && q.before_id.unwrap_or(0) >= 0
                 && q.since_ms.unwrap_or(0) >= 0,
-            "游标和时间必须非负"
+            "Cursors and timestamps must be nonnegative."
         );
         ensure!(
             q.before_id.is_none() || q.after_id.is_none(),
-            "请只选择一个翻页方向"
+            "Choose one pagination direction."
         );
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;

@@ -7,12 +7,19 @@ android {
     compileSdk = 36
     buildToolsVersion = "36.0.0"
 
+    // Users can switch languages offline, regardless of the system locale.
+    bundle {
+        language {
+            enableSplit = false
+        }
+    }
+
     defaultConfig {
         applicationId = "dev.aaphone.bridge"
         minSdk = 26
         targetSdk = 36
-        versionCode = 27
-        versionName = "0.3.19"
+        versionCode = 28
+        versionName = "0.4.0"
     }
 
     // For local development only. A private key is never shipped with this repository.

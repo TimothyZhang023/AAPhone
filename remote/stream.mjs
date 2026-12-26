@@ -1,3 +1,4 @@
+import { localizedError, t } from './i18n.mjs'
 import {
   configuration,
   DecodeQueue,
@@ -17,7 +18,9 @@ export function openStream(
   const name = hevc ? 'H.265' : 'H.264'
   let player = typeof VideoDecoder !== 'function'
   if (!jpeg && player && !mediaSource())
-    throw Error('此浏览器不支持 ' + name + ' 直传。请手动选择其他传输模式。')
+    throw localizedError(() =>
+      t("This browser doesn't support {0} direct streaming. Choose a different mode.", name),
+    )
 
   const params = new URLSearchParams({ size: String(size), fps: String(fps) })
   if (jpeg) params.set('jpeg', '1')
@@ -28,7 +31,7 @@ export function openStream(
   try {
     socket = new WebSocket('wss://' + location.host + '/api/stream?' + params)
   } catch {
-    throw Error('无法建立投屏连接。请重试或在设置里更改传输模式。')
+    throw localizedError(() => t("Can't start streaming. Retry or change the video mode in settings."))
   }
   let closed = false,
     shown = false,
@@ -54,7 +57,7 @@ export function openStream(
   }
 
   function fail(message) {
-    if (!closed) unavailable(message + '。请重试或在设置里更改传输模式。')
+    if (!closed) unavailable(() => t('{0}. Retry or change the video mode in settings.', message()))
   }
   function waitForFrame(message) {
     clearTimeout(deadline)
@@ -70,7 +73,7 @@ export function openStream(
   function resync() {
     needKey = true
     if (socket.readyState === WebSocket.OPEN) socket.send('sync')
-    waitForFrame('等待关键帧超时')
+    waitForFrame(() => t('Timed out waiting for a keyframe'))
   }
 
   async function imagePacket(bytes) {
@@ -93,7 +96,7 @@ export function openStream(
       rendered()
       draw(image, image.width, image.height, 'jpeg')
     } catch {
-      fail('JPEG 画面无法解码')
+      fail(() => t("Can't decode the JPEG frame"))
     } finally {
       image?.close?.()
       if (url) URL.revokeObjectURL(url)
@@ -120,7 +123,7 @@ export function openStream(
         // A browser can support MediaSource but reject this codec/profile.
       }
     }
-    fail('浏览器未能解码 ' + name)
+    fail(() => t("The browser couldn't decode {0}", name))
   }
   function configure(bytes) {
     config = undefined
@@ -183,7 +186,7 @@ export function openStream(
       config = undefined
       needKey = true
       closeDecoder()
-      waitForFrame('未收到新画面')
+      waitForFrame(() => t('No new frames received'))
       return
     }
     const bytes = new Uint8Array(data, 12)
@@ -209,30 +212,32 @@ export function openStream(
   }
 
   socket.onopen = () => {
-    if (!closed) link.route(jpeg ? 'JPEG' : '直传')
+    if (!closed) link.route(jpeg ? 'JPEG' : 'Direct')
   }
   socket.binaryType = 'arraybuffer'
   const heartbeat = setInterval(() => {
     if (socket.readyState === WebSocket.OPEN) socket.send('keepalive')
   }, 18000)
-  waitForFrame('等待投屏超时')
+  waitForFrame(() => t('Timed out waiting for the stream'))
   socket.onclose = () => {
     if (closed) return
-    if (!shown) fail(hevc ? '手机未能启动 H.265 投屏' : '投屏连接失败')
-    else reconnect('正在重新连接投屏…')
+    if (!shown)
+      fail(() => (hevc ? t("The phone couldn't start H.265 streaming") : t('Stream connection failed')))
+    else reconnect(() => t('Reconnecting stream…'))
   }
   socket.onmessage = ({ data }) => {
     if (closed) return
-    if (data === 'unavailable') return fail('手机未能启动 ' + name + ' 编码')
+    if (data === 'unavailable') return fail(() => t("The phone couldn't start {0} encoding", name))
     if (typeof data === 'string') {
       try {
         report(JSON.parse(data), player)
       } catch {
-        fail('投屏状态异常')
+        fail(() => t('Unexpected stream state'))
       }
       return
     }
-    if (!(data instanceof ArrayBuffer) || data.byteLength < 12) return fail('视频数据异常')
+    if (!(data instanceof ArrayBuffer) || data.byteLength < 12)
+      return fail(() => t('Invalid video data'))
     rate.received(jpeg ? data.byteLength : data.byteLength - 12)
     if (jpeg) return void imagePacket(data)
     try {

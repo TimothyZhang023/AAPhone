@@ -1,3 +1,5 @@
+import { t } from '../remote/i18n.mjs'
+import { diagnostic } from './diagnostics'
 import type { PhoneResources } from '../remote/resources.mjs'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 export type Device = {
@@ -70,19 +72,47 @@ export type UiNode = {
 export type Action = { op: string; [key: string]: string | number | boolean }
 export const desktop = isTauri()
 export async function call<T = void>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (!desktop) throw new Error('请在 AAPhone 桌面应用中连接手机')
-  return invoke<T>(cmd, args)
+  if (!desktop) throw new Error(t('Connect a phone in the AAPhone desktop app.'))
+  try {
+    return await invoke<T>(cmd, args)
+  } catch (reason) {
+    // Only Tauri command failures are serialized as strings.
+    throw typeof reason === 'string' ? diagnostic(reason) : reason
+  }
 }
 export const action = (serial: string, action: Action) => call('device_action', { serial, action })
-export const transports = { usb: 'USB', wireless: '无线调试' }
+export const transports = {
+  usb: 'USB',
+  get wireless() {
+    return t('Wireless debugging')
+  },
+}
 export const receiverLabels: Record<string, string> = {
-  live: '实时同步中',
-  offline: '等待连接',
-  missing: '安装手机端以同步',
-  permission: '等待通知授权',
-  paused: '同步未就绪',
-  unresponsive: '手机端响应超时',
-  select: '请先选择设备',
-  error: '接收服务异常',
-  connecting: '连接中',
+  get live() {
+    return t('Syncing')
+  },
+  get offline() {
+    return t('Waiting')
+  },
+  get missing() {
+    return t('Install app to sync')
+  },
+  get permission() {
+    return t('Grant notification access')
+  },
+  get paused() {
+    return t('Sync unavailable')
+  },
+  get unresponsive() {
+    return t('Android app timed out')
+  },
+  get select() {
+    return t('Select a device first')
+  },
+  get error() {
+    return t('Receiver error')
+  },
+  get connecting() {
+    return t('Connecting')
+  },
 }

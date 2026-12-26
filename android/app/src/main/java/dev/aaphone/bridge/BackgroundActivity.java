@@ -18,8 +18,6 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
-import java.text.DateFormat;
-import java.util.Date;
 import java.util.Locale;
 
 public final class BackgroundActivity extends PanelActivity {
@@ -228,9 +226,7 @@ public final class BackgroundActivity extends PanelActivity {
       case UNCONFIRMED -> testState.setText(R.string.guide_test_missing);
       case DELIVERED ->
           testState.setText(
-              getString(
-                  R.string.guide_test_ack,
-                  DateFormat.getTimeInstance().format(new Date(delivered))));
+              getString(R.string.guide_test_ack, AppLanguage.time(this, delivered)));
     }
   }
 

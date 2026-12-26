@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "aaphone-dots",
-  "version": "0.1.1",
-  "description": "让 Dot 把 Android 控制与通知任务交给已连接电脑上的 AAPhone，再汇报经过验证的结果。",
+  "version": "0.1.2",
+  "description": "Ask your Dot to use your Android phone through a connected Windows PC and report what it verified. 让 Dot 通过已连接的 Windows 电脑操作安卓手机，核对后再汇报结果。",
   "author": {
     "name": "AAPhone"
   },
@@ -16,9 +16,9 @@
   "extensions": {
     "com.openai": {
       "interface": {
-        "displayName": "AAPhone for Dots",
-        "shortDescription": "让 Dot 调用已连接电脑上的安卓手机",
-        "longDescription": "通过已连接的 Windows 电脑委派手机任务。电脑需安装 AAPhone 本地插件。支持查询手机状态、操作界面、查看通知或在指定时间内等待新消息。",
+        "displayName": "AAPhone for ChatGPT Dots",
+        "shortDescription": "Use Android from ChatGPT Dots",
+        "longDescription": "Ask your Dot to check your phone’s battery, open an app or wait up to five minutes for a calendar reminder. Your Dot sends the task to a Windows PC you allow. Keep the local AAPhone plugin installed, your Android phone connected and the ChatGPT desktop app online.\n\n让 Dot 帮你查手机电量、打开应用，或等五分钟，看日历有没有新提醒。Dot 会把任务交给你授权的 Windows 电脑。请在这台电脑上安装 AAPhone 本地插件，连接安卓手机，并保持 ChatGPT 桌面应用在线。",
         "developerName": "AAPhone",
         "category": "Developer Tools",
         "capabilities": [
@@ -28,9 +28,9 @@
         "logo": "./assets/logo.svg",
         "composerIcon": "./assets/logo.svg",
         "defaultPrompt": [
-          "通过 AAPhone 查看电脑当前连接了哪台手机",
-          "查看安卓手机最近三条通知，只告诉我来源和主题",
-          "等手机日历发来下一条提醒，最多等五分钟"
+          "Use AAPhone to tell me which Android phone is connected to my computer.",
+          "Show only the app and subject for my three most recent Android notifications.",
+          "Wait up to five minutes for the next reminder from Calendar on my phone."
         ]
       }
     }

@@ -67,7 +67,7 @@ host.stdin.on('error', fail)
 host.on('exit', (code) => fail(new Error('Codex exited ' + code)))
 try {
   await call('initialize', {
-    clientInfo: { name: 'aaphone_check', version: '0.3.19' },
+    clientInfo: { name: 'aaphone_check', version: '0.4.0' },
     capabilities: { experimentalApi: true },
   })
   send({ method: 'initialized' })
@@ -77,7 +77,7 @@ try {
       forceRefetch: true,
     })
     const dots = catalog.marketplaces.flatMap((m) => m.plugins).find((p) => p.name === 'aaphone-dots')
-    assert(dots?.installed && dots.enabled, 'AAPhone for Dots is not enabled for this account')
+    assert(dots?.installed && dots.enabled, 'AAPhone for ChatGPT Dots is not enabled for this account')
     const detail = await call('plugin/read', {
       pluginName: dots.remotePluginId,
       remoteMarketplaceName: 'created-by-me-remote',

@@ -40,7 +40,7 @@ impl Display {
     pub(super) fn check(&self, x: u32, y: u32) -> Result<()> {
         ensure!(
             x < self.width && y < self.height,
-            "坐标不在 {}×{} 屏幕内，请重新读取界面",
+            "Coordinates are outside the screen. Read the screen again · {}×{}",
             self.width,
             self.height
         );
@@ -84,10 +84,10 @@ fn parse_display(reply: &str) -> Result<Display> {
     }
     let dims = current_size
         .or_else(|| SIZE.captures_iter(reply).last())
-        .context("无法读取手机屏幕尺寸")?;
+        .context("Could not read the phone screen size.")?;
     let width = dims[1].parse()?;
     let height = dims[2].parse()?;
-    ensure!(width > 0 && height > 0, "手机屏幕尺寸无效");
+    ensure!(width > 0 && height > 0, "Invalid phone screen size.");
     Ok(Display {
         width,
         height,

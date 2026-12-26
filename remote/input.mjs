@@ -1,3 +1,4 @@
+import { t } from './i18n.mjs'
 // Shared by the Tauri preview and LAN page. A gesture belongs to one frame
 // size and transport. Never retry part of it on a replacement stream.
 const keys = new Map(
@@ -26,7 +27,7 @@ function bindKeyboard(canvas, { ready, live, send, fallback, compose }) {
   keyboard.autocomplete = 'off'
   keyboard.autocapitalize = 'off'
   keyboard.spellcheck = false
-  keyboard.setAttribute('aria-label', '手机键盘输入')
+  keyboard.setAttribute('aria-label', t('Phone keyboard input'))
   keyboard.className = 'phone-keyboard'
   canvas.after(keyboard)
   let composing = false

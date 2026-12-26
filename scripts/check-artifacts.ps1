@@ -53,6 +53,7 @@ $portable = $bundled + $portableDocs + @(
     'scripts/plugin-files.ps1'
     'scripts/plugin-files.json'
     'scripts/check-phone.mjs'
+    'scripts/companion-labels.mjs'
     'scripts/check-codex.mjs'
     '.agents/plugins/marketplace.json'
 ) + @($localPluginFiles | ForEach-Object { "plugins/aaphone/$_" })

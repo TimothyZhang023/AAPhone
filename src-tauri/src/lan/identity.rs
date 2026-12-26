@@ -53,19 +53,20 @@ pub(super) fn read_private<T: serde::de::DeserializeOwned>(path: &Path) -> Resul
     }
     ensure!(
         std::fs::metadata(path)?.len() <= 65536,
-        "局域网配置文件异常"
+        "Invalid LAN configuration file."
     );
-    let plain =
-        protect(path, std::fs::read(path)?, false).context("无法读取当前用户的局域网凭据")?;
+    let plain = protect(path, std::fs::read(path)?, false)
+        .context("Could not read this user's LAN credentials.")?;
     Ok(Some(serde_json::from_slice(&plain)?))
 }
 
 pub(super) fn write_private(path: &Path, record: &impl Serialize) -> Result<()> {
     let bytes = protect(path, serde_json::to_vec(record)?, true)?;
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().context("局域网配置路径异常")?)?;
+    let mut file =
+        tempfile::NamedTempFile::new_in(path.parent().context("Invalid LAN configuration path.")?)?;
     file.write_all(&bytes)?;
     file.as_file().sync_all()?;
-    file.persist(path).context("无法保存局域网配置")?;
+    file.persist(path).context("Could not save LAN settings.")?;
     Ok(())
 }
 
@@ -86,7 +87,7 @@ impl Profile {
                         && value.chars().count() >= 12
                         && value.len() <= 128
                         && !value.chars().any(char::is_control),
-                    "密码至少 12 个字符，不含首尾空格，最多 128 字节"
+                    "Use at least 12 characters and at most 128 bytes, without leading or trailing spaces."
                 );
                 value.clone()
             }
@@ -98,10 +99,10 @@ impl Profile {
             }
         };
         let salt = SaltString::encode_b64(Uuid::new_v4().as_bytes())
-            .map_err(|_| anyhow::anyhow!("生成随机盐失败"))?;
+            .map_err(|_| anyhow::anyhow!("Could not generate a random salt."))?;
         self.hash = Argon2::default()
             .hash_password(secret.as_bytes(), &salt)
-            .map_err(|_| anyhow::anyhow!("无法安全保存密码"))?
+            .map_err(|_| anyhow::anyhow!("Could not save the password securely."))?
             .to_string();
         self.generated = custom.is_none().then_some(secret);
         self.remember_scope = Uuid::new_v4().to_string();
@@ -192,7 +193,7 @@ fn protect(_: &Path, mut data: Vec<u8>, encrypt: bool) -> Result<Vec<u8>> {
         if ok == 0 {
             return Err(std::io::Error::last_os_error().into());
         }
-        ensure!(!out.pbData.is_null(), "Windows 未返回凭据");
+        ensure!(!out.pbData.is_null(), "Windows did not return credentials.");
         let result = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
         LocalFree(out.pbData.cast());
         Ok(result)
@@ -205,9 +206,12 @@ fn protect(path: &Path, data: Vec<u8>, encrypt: bool) -> Result<Vec<u8>> {
     // locked keychain or a desktop without a Secret Service provider.
     let parent = path
         .parent()
-        .context("局域网配置路径异常")?
+        .context("Invalid LAN configuration path.")?
         .canonicalize()?;
-    let id = parent.join(path.file_name().context("局域网配置文件名异常")?);
+    let id = parent.join(
+        path.file_name()
+            .context("Invalid LAN configuration file name.")?,
+    );
     let account = Sha256::digest(id.as_os_str().as_encoded_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -221,15 +225,15 @@ fn protect(path: &Path, data: Vec<u8>, encrypt: bool) -> Result<Vec<u8>> {
 fn secret_record(entry: &keyring::Entry, data: Vec<u8>, encrypt: bool) -> Result<Vec<u8>> {
     const MARKER: &[u8] = b"AAPhone OS credential v1";
     if encrypt {
-        entry
-            .set_secret(&data)
-            .context("无法保存凭据，请解锁系统钥匙串或启用 Secret Service")?;
+        entry.set_secret(&data).context(
+            "Could not save credentials. Unlock the system keychain or enable Secret Service.",
+        )?;
         Ok(MARKER.to_vec())
     } else {
-        ensure!(data == MARKER, "局域网凭据标记无效");
+        ensure!(data == MARKER, "Invalid LAN credential marker.");
         Ok(entry
             .get_secret()
-            .context("请解锁系统钥匙串或启用 Secret Service")?)
+            .context("Unlock the system keychain or enable Secret Service.")?)
     }
 }
 

@@ -102,20 +102,20 @@ impl Host {
         );
         let status = self.adb.shell(serial, &[PROBE]).await;
         match status.as_deref() {
-            Ok("missing") => ("missing", Some("请安装手机端 AAPhone".into())),
-            Ok("permission") => ("permission", Some("在手机端开启通知访问权限".into())),
+            Ok("missing") => ("missing", Some("Install AAPhone on your phone.".into())),
+            Ok("permission") => ("permission", Some("Allow notification access on your phone.".into())),
             Ok("granted") if error.is::<tokio::time::error::Elapsed>() => (
                 "unresponsive",
                 Some(
-                    "手机端响应超时。请打开「后台运行设置」，检查常驻服务、电池优化和自启动。"
+                    "The phone app timed out. Open Background settings and check the service, battery optimization and autostart."
                         .into(),
                 ),
             ),
             Ok("granted") => (
                 "paused",
-                Some("请检查手机端同步开关和后台运行设置。系统可能正在恢复通知服务。".into()),
+                Some("Check sync and Background settings on the phone. Android may be restoring the notification service.".into()),
             ),
-            _ => ("offline", Some("ADB 已断开，等待重连".into())),
+            _ => ("offline", Some("ADB disconnected. Waiting to reconnect.".into())),
         }
     }
 
@@ -168,7 +168,7 @@ async fn handshake(stream: TcpStream) -> Result<(BufReader<TcpStream>, Option<Ba
     let hello = read_json(&mut stream, 4).await?;
     ensure!(
         hello["kind"] == "hello" && hello["v"] == 1,
-        "手机端协议版本不兼容"
+        "Incompatible companion protocol version."
     );
     stream.get_mut().write_all(b"READY 1\n").await?;
     Ok((stream, background(&hello)))
@@ -183,7 +183,7 @@ fn handle_message(store: &Store, serial: &str, msg: Value) -> Result<String> {
             store.record(serial, event)?;
             Ok(reply)
         }
-        _ => bail!("无法识别手机端事件"),
+        _ => bail!("Unrecognized phone event."),
     }
 }
 
@@ -202,10 +202,10 @@ async fn read_json(reader: &mut BufReader<TcpStream>, seconds: u64) -> Result<Va
         reader.take(MAX_LINE).read_until(b'\n', &mut bytes),
     )
     .await
-    .context("手机端响应超时")??;
+    .context("The phone app timed out.")??;
     ensure!(
         n > 0 && bytes.last() == Some(&b'\n'),
-        "通知通道未就绪或已断开"
+        "The notification channel is unavailable or disconnected."
     );
     Ok(serde_json::from_slice(&bytes)?)
 }

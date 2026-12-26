@@ -1,3 +1,4 @@
+import { messageText, onLanguageChange, t } from './i18n.mjs'
 // Keep the form available to password managers while the initial status request is in flight.
 export function bindLogin({ api, unlock, start, signedOut, notify }) {
   const $ = (id) => document.getElementById(id)
@@ -7,16 +8,27 @@ export function bindLogin({ api, unlock, start, signedOut, notify }) {
   const showPassword = $('show-password')
   const remember = $('remember')
   const connect = $('connect')
+  // The form is detached after sign-in. Keep the node for language changes while streaming.
+  const error = $('error')
+  let issue = ''
+  onLanguageChange(() => {
+    labelPassword(password.type === 'text')
+    if (!error.hidden) error.textContent = messageText(issue)
+  })
   function revealPassword(show) {
     if (show === (password.type === 'text')) return
-    const label = show ? '隐藏' : '显示'
     password.type = show ? 'text' : 'password'
-    showPassword.textContent = label
-    showPassword.setAttribute('aria-label', label + '密码')
+    labelPassword(show)
+  }
+  function labelPassword(show) {
+    showPassword.textContent = show ? t('Hide') : t('Show')
+    showPassword.setAttribute('aria-label', show ? t('Hide password') : t('Show password'))
   }
   function hide(submitted = false) {
     if (!loginForm.isConnected) return
     login.hidden = true
+    issue = ''
+    error.hidden = true
     // Signal a completed sign-in to password managers before clearing the detached fields.
     loginForm.remove()
     if (submitted) {
@@ -34,8 +46,9 @@ export function bindLogin({ api, unlock, start, signedOut, notify }) {
     if (!loginForm.isConnected) login.append(loginForm)
     revealPassword(false)
     login.hidden = false
-    $('error').textContent = message
-    $('error').hidden = !message
+    issue = message
+    error.textContent = messageText(message)
+    error.hidden = !message
   }
 
   showPassword.onclick = () => revealPassword(password.type === 'password')
@@ -50,7 +63,7 @@ export function bindLogin({ api, unlock, start, signedOut, notify }) {
       hide(true)
       await start()
     } catch (e) {
-      signedOut(e.message)
+      signedOut(e)
     } finally {
       connect.disabled = false
     }

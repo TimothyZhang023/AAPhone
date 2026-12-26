@@ -1,4 +1,4 @@
 interface:
-  display_name: "AAPhone for Dots"
-  short_description: "让 Dot 在已连接电脑上完成安卓手机控制和通知任务，并核验结果"
-  default_prompt: "使用 $phone-via-computer 让本机 AAPhone 查询当前已连接的安卓手机。"
+  display_name: "AAPhone for ChatGPT Dots"
+  short_description: "Use your Android phone through a connected PC"
+  default_prompt: "Use $phone-via-computer to check which Android phone is connected to my computer."

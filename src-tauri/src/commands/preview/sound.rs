@@ -69,14 +69,16 @@ impl OutputSlot {
             .as_ref()
             .filter(|s| s.id == id && s.serial == serial)
             .map(|s| s.reader.clone())
-            .ok_or("声音会话已结束")?;
-        let mut rx = reader.try_lock().map_err(|_| "已有读取中的音频包")?;
+            .ok_or("The audio session ended.")?;
+        let mut rx = reader
+            .try_lock()
+            .map_err(|_| "An audio packet is already being read.")?;
         while let Some(packet) = rx.recv().await {
             if packet.header() || packet.at.elapsed() < MAX_AGE {
                 return Ok(packet.bytes);
             }
         }
-        Err("声音连接中断".into())
+        Err("The audio connection was interrupted.".into())
     }
 }
 
@@ -114,7 +116,7 @@ pub async fn audio_start(
     let mut slot = mirror.sound.0.lock().await;
     host.require_selected(&serial).await.map_err(message)?;
     if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
-        return Err("请先显示投屏窗口".into());
+        return Err("Show the preview window first.".into());
     }
     let Ok(lease) = mirror.pool.audio.clone().try_lock_owned() else {
         return Ok(false);

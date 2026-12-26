@@ -1,3 +1,4 @@
+import { localizedError, t } from './i18n.mjs'
 // Browser-only protocol. Authentication and UI recovery are supplied by the page.
 export function createClient({ revision, visible, expired, notify }) {
   let pending = Promise.resolve()
@@ -16,17 +17,29 @@ export function createClient({ revision, visible, expired, notify }) {
       const result = await fetch('/api/' + path, { ...options, signal: ctrl.signal })
       if (result.status === 401) {
         if (path !== 'login' && id === revision()) expired()
-        throw Error(path === 'login' ? '访问密码不正确，请重试。' : '登录已过期，请重新连接。')
+        throw localizedError(() =>
+          path === 'login'
+            ? t('Incorrect password. Try again.')
+            : t('Your session expired. Sign in again.'),
+        )
       }
       if (result.status === 429)
-        throw Error(path === 'login' ? '尝试过多，请稍后再试。' : '设备繁忙，请稍后再试。')
-      if (result.status === 409) throw Error('分享的手机已断开或已切换。')
-      if (result.status === 422) throw Error('操作未确认，请检查屏幕或输入框。')
-      if (!result.ok) throw Error('暂时无法连接，请检查电脑端。')
+        throw localizedError(() =>
+          path === 'login'
+            ? t('Too many attempts. Try again later.')
+            : t('The device is busy. Try again later.'),
+        )
+      if (result.status === 409)
+        throw localizedError(() => t('The shared phone disconnected or changed.'))
+      if (result.status === 422)
+        throw localizedError(() => t('Action unconfirmed. Check your screen or the input field.'))
+      if (!result.ok) throw localizedError(() => t("Can't connect. Check AAPhone on your computer."))
       return result
     } catch (e) {
       if (e.name === 'AbortError' || e instanceof TypeError)
-        throw Error('连接中断，请检查电脑与局域网。', { cause: e })
+        throw localizedError(() => t('Connection lost. Check the computer and your local network.'), {
+          cause: e,
+        })
       throw e
     } finally {
       clearTimeout(timer)

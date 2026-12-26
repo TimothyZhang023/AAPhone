@@ -57,7 +57,7 @@ pub enum Key {
 
 impl Key {
     pub fn from_name(value: &str) -> Result<Self> {
-        serde_json::from_value(json!(value)).context("不支持的 Android 按键")
+        serde_json::from_value(json!(value)).context("Unsupported Android key.")
     }
     pub(crate) fn keycode(self) -> u32 {
         match self {
@@ -124,11 +124,14 @@ pub enum Action {
 fn parse_nodes(output: &str) -> Result<Vec<Node>> {
     let start = output
         .find("<hierarchy")
-        .context("当前界面无法读取 UI 树，可改用截图")?;
-    let end = output.rfind("</hierarchy>").context("不完整的 UI 树")? + "</hierarchy>".len();
+        .context("Cannot read the UI tree on this screen. Try a screenshot.")?;
+    let end = output
+        .rfind("</hierarchy>")
+        .context("Incomplete UI tree.")?
+        + "</hierarchy>".len();
     ensure!(
         start < end && end - start <= 8 * 1024 * 1024,
-        "界面层级数据异常"
+        "Invalid UI hierarchy."
     );
     let doc = roxmltree::Document::parse(&output[start..end])?;
     static BOUNDS: LazyLock<Regex> =
@@ -156,7 +159,7 @@ fn parse_nodes(output: &str) -> Result<Vec<Node>> {
         let redacted =
             flag("password") || sensitive(attr("text")) || sensitive(attr("content-desc"));
         let text = if redacted {
-            "[已隐藏]".to_owned()
+            "[Hidden]".to_owned()
         } else {
             clean(attr("text"), 320)
         };
@@ -196,13 +199,13 @@ fn parse_nodes(output: &str) -> Result<Vec<Node>> {
 pub fn png_size(png: &[u8]) -> Result<(u32, u32)> {
     ensure!(
         png.len() >= 24 && png.starts_with(b"\x89PNG\r\n\x1a\n") && &png[12..16] == b"IHDR",
-        "手机未返回有效的 PNG 截图"
+        "The phone did not return a valid PNG screenshot."
     );
     let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
     let height = u32::from_be_bytes(png[20..24].try_into().unwrap());
     ensure!(
         (1..=16384).contains(&width) && (1..=16384).contains(&height),
-        "无效的截图尺寸"
+        "Invalid screenshot dimensions."
     );
     Ok((width, height))
 }
@@ -210,11 +213,11 @@ pub fn png_size(png: &[u8]) -> Result<(u32, u32)> {
 fn direct_input(text: &str) -> Result<String> {
     ensure!(
         !text.is_empty() && text.len() <= 1024,
-        "直接输入长度应在 1–1024 字节之间"
+        "Direct input must be between 1 and 1,024 bytes."
     );
     ensure!(
         text.bytes().all(|b| (32..=126).contains(&b)) && !text.contains("%s"),
-        "包含中文、换行或 %s 的文本请使用粘贴模式。粘贴会覆盖手机剪贴板"
+        "Use paste mode for non-ASCII characters, line breaks or %s. Pasting replaces the phone clipboard."
     );
     // adb joins shell arguments. Quote the full argument for Android sh, including single quotes.
     Ok(format!(
@@ -280,7 +283,7 @@ impl Adb {
     /// an already-on main display, and never replay the user's gesture.
     pub(crate) async fn prepare_touch(&self, serial: &str) -> Result<()> {
         match self.display_state(serial).await? {
-            DisplayState::Off => bail!("屏幕已关闭，请先唤醒手机并核对界面"),
+            DisplayState::Off => bail!("Wake the phone and check the screen before continuing."),
             DisplayState::Dim => {
                 self.shell(
                     serial,
@@ -293,7 +296,7 @@ impl Adb {
                         return Ok(());
                     }
                 }
-                bail!("屏幕尚未恢复亮度，未发送触摸操作")
+                bail!("The screen is still dim. No touch event was sent.")
             }
             DisplayState::Unknown | DisplayState::Bright => Ok(()),
         }
@@ -302,7 +305,10 @@ impl Adb {
     pub async fn screenshot(&self, serial: &str) -> Result<Vec<u8>> {
         let png = self.exec_out(serial, &["screencap", "-p"]).await?;
         png_size(&png)?;
-        ensure!(png.len() <= 32 * 1024 * 1024, "截图超出 32 MiB 限制");
+        ensure!(
+            png.len() <= 32 * 1024 * 1024,
+            "The screenshot exceeds the 32 MiB limit."
+        );
         Ok(png)
     }
 
@@ -321,7 +327,7 @@ impl Adb {
     pub async fn tap_node(&self, serial: &str, selector: &str) -> Result<Value> {
         ensure!(
             !selector.trim().is_empty() && selector.len() <= 1024,
-            "请填写完整的文字、描述或资源 ID"
+            "Enter the exact text, description or resource ID."
         );
         let nodes = self.nodes(serial).await?;
         let mut found = nodes.iter().filter(|n| {
@@ -329,10 +335,12 @@ impl Adb {
                 && !n.sensitive
                 && (n.text == selector || n.description == selector || n.resource == selector)
         });
-        let selected = found.next().context("没有唯一可用的匹配项，请先读取界面")?;
+        let selected = found
+            .next()
+            .context("No unique match. Read the current screen first.")?;
         ensure!(
             found.next().is_none(),
-            "存在多个匹配项，请用界面树中的具体坐标点击"
+            "Multiple matches. Tap the specific coordinates from the UI tree."
         );
         let [x, y] = selected.center;
         self.act(serial, Action::Tap { x, y }).await?;
@@ -381,7 +389,7 @@ impl Adb {
             } => {
                 ensure!(
                     (50..=5000).contains(&duration_ms),
-                    "滑动或长按时长应在 50–5000 ms 之间"
+                    "Swipes and long presses must last 50–5,000 ms."
                 );
                 let bounds = self.bounds(serial).await?;
                 bounds.check(x1, y1)?;
@@ -416,17 +424,17 @@ impl Adb {
                 let result = self
                     .shell(serial, &["input", "text", &input])
                     .await
-                    .map_err(|_| anyhow::anyhow!("直接输入失败，请检查输入框"))?;
+                    .map_err(|_| anyhow::anyhow!("Direct input failed. Check the text field."))?;
                 ensure!(
                     !result.contains("Exception") && !result.contains("Error"),
-                    "Android 拒绝输入，请检查输入框"
+                    "Android rejected the input. Check the text field."
                 );
                 return Ok(
                     json!({"serial":serial,"dispatched":true,"clipboard_replaced":false,"verify_input":true}),
                 );
             }
             Launch { package } => {
-                ensure!(valid_package(&package), "应用包名无效");
+                ensure!(valid_package(&package), "Invalid app package name.");
                 let resolved = self
                     .shell(
                         serial,
@@ -457,7 +465,7 @@ impl Adb {
                                 })
                         })
                     })
-                    .context("没有找到此应用的启动入口，请检查包名及安装状态")?;
+                    .context("No launcher found. Check the package name and whether the app is installed.")?;
                 self.shell(
                     serial,
                     &[
@@ -475,7 +483,7 @@ impl Adb {
                 .await?
             }
             Stop { package } => {
-                ensure!(valid_package(&package), "应用包名无效");
+                ensure!(valid_package(&package), "Invalid app package name.");
                 self.shell(serial, &["am", "force-stop", &package]).await?
             }
             Settings => {
@@ -534,7 +542,7 @@ impl Adb {
         if result.lines().any(|r| {
             r.starts_with("Error") || r.starts_with("Exception") || r.contains("SecurityException")
         }) {
-            bail!("Android 拒绝执行操作。{}", clean(&result, 300));
+            bail!("Android rejected the action · {}", clean(&result, 300));
         }
         Ok(json!({"serial":serial,"dispatched":true}))
     }

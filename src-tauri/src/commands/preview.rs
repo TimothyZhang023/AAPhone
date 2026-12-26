@@ -25,17 +25,20 @@ struct Reader {
 impl Reader {
     async fn next(&self) -> Reply<Response> {
         // Never let concurrent requests drain the same stream out of order.
-        let mut feed = self.feed.try_lock().map_err(|_| "已有读取中的画面")?;
+        let mut feed = self
+            .feed
+            .try_lock()
+            .map_err(|_| "A video frame is already being read.")?;
         loop {
             tokio::select! {
                 biased;
-                _ = self.ended.cancelled() => return Err("预览会话已结束".into()),
+                _ = self.ended.cancelled() => return Err("The preview session ended.".into()),
                 _ = self.resync.notified() => feed.resync(),
                 packet = feed.next_frame() => return packet
                     .map(|frame| Response::new(frame.into_desktop()))
                     .map_err(|_| {
                         crate::logs::record(aaphone_core::preferences::LogLevel::Warn, "preview.stream_ended");
-                        "投屏连接中断".into()
+                        "The video connection was interrupted.".into()
                     }),
             }
         }
@@ -256,7 +259,10 @@ pub async fn mirror_frame(
 ) -> Reply<Response> {
     // Release the session lock before waiting for video. Touch, resync and
     // shutdown must also work when the phone is showing a static picture.
-    let reader = mirror.reader(&serial, id).await.ok_or("预览会话已结束")?;
+    let reader = mirror
+        .reader(&serial, id)
+        .await
+        .ok_or("The preview session ended.")?;
     reader.next().await
 }
 
@@ -282,7 +288,7 @@ pub async fn touch(
     event: StreamInput,
 ) -> Reply<()> {
     let Some(controller) = mirror.controller(&serial, Some(id)).await else {
-        return Err("预览会话已结束".into());
+        return Err("The preview session ended.".into());
     };
     controller.input(event).await.map_err(message)
 }
@@ -304,7 +310,10 @@ mod tests {
             adb: Adb::discover(),
             db: Store::open(dir.path())?,
         };
-        anyhow::ensure!(host.target(None).await? == serial, "请只连接指定的实体手机");
+        anyhow::ensure!(
+            host.target(None).await? == serial,
+            "Connect only the selected physical phone."
+        );
         let mirror = MirrorSlot::default();
         let config = VideoOptions::avc(720, 30).resolve(false)?;
         let (mut video, control) = mirror

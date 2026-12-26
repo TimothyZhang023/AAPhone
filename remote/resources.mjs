@@ -1,20 +1,29 @@
+import { onLanguageChange, t } from './i18n.mjs'
 // The same two rows are used by the local window and the authenticated
 // remote. Mount once so periodic updates don't rebuild the sidebar.
 export function resourcePanel(section) {
   const title = document.createElement('h2')
-  title.textContent = '资源监控'
+  function heading() {
+    title.textContent = t('Resources')
+  }
+  heading()
+  onLanguageChange(heading)
   section.append(title)
 
   function meter(name, description) {
     const row = document.createElement('div')
     const label = document.createElement('span')
-    label.textContent = name
     const detail = document.createElement('small')
     const value = document.createElement('strong')
     const bar = document.createElement('progress')
     bar.max = 100
-    bar.setAttribute('aria-label', name + '占用率')
-    row.title = description
+    function labels() {
+      label.textContent = t(name)
+      bar.setAttribute('aria-label', t('{0} usage', t(name)))
+      row.title = t(description)
+    }
+    labels()
+    onLanguageChange(labels)
     row.append(label, detail, value, bar)
     section.append(row)
     return (percent, text) => {
@@ -29,12 +38,22 @@ export function resourcePanel(section) {
     }
   }
 
-  const cpu = meter('CPU', '手机所有核心在最近采样间隔内的平均占用率')
-  const ram = meter('内存', '手机已用内存与系统总内存，已用量按总量减可用量计算')
+  const cpu = meter('CPU', 'Average use across all phone CPU cores during the last sample')
+  const ram = meter(
+    'Memory',
+    'Used and total memory on the phone. Used memory excludes available memory.',
+  )
   const gib = (kib) => (kib / 1048576).toFixed(1)
-  return (data) => {
+  let latest
+  onLanguageChange(() => render(latest))
+  return render
+  function render(data) {
+    latest = data
     const cores = data?.cores
-    const showCpu = cpu(data?.cpu_percent, Number.isInteger(cores) && cores > 0 ? cores + ' 核' : '')
+    const showCpu = cpu(
+      data?.cpu_percent,
+      Number.isInteger(cores) && cores > 0 ? t('{0} cores', cores) : '',
+    )
     const { used_kib: used, total_kib: total } = data?.memory ?? {}
     const valid =
       Number.isSafeInteger(used) &&

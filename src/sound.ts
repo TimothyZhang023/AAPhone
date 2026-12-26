@@ -1,3 +1,4 @@
+import { onLanguageChange, t } from '../remote/i18n.mjs'
 import { bindSound } from '../remote/audio.mjs'
 import { call } from './api'
 import { $, el, field, icon, note, toast } from './ui'
@@ -7,7 +8,16 @@ import { $, el, field, icon, note, toast } from './ui'
 export function desktopSound(target: () => string | null) {
   const select = el('select', 'field')
   select.id = 'audio-output'
-  select.append(new Option('Android 手机播放', 'phone'), new Option('此设备播放', 'remote'))
+  function options() {
+    const current = select.value || 'phone'
+    select.replaceChildren(
+      new Option(t('Android phone'), 'phone'),
+      new Option(t('This device'), 'remote'),
+    )
+    select.value = current
+  }
+  options()
+  onLanguageChange(options)
   const info = note('')
   info.id = 'audio-info'
   info.setAttribute('role', 'status')
@@ -25,7 +35,7 @@ export function desktopSound(target: () => string | null) {
     renderIcon: (playing) => shortcut.replaceChildren(icon(playing ? 'Volume2' : 'VolumeX')),
     openOutput(codec, receive, disconnected) {
       const serial = target()
-      if (!serial) throw Error('手机已断开')
+      if (!serial) throw Error(t('Phone disconnected'))
       const request = { serial, id: ++sequence }
       let closed = false,
         started = false,
@@ -66,7 +76,7 @@ export function desktopSound(target: () => string | null) {
     fields() {
       const row = el('div', 'audio-status')
       row.append(info, retry)
-      return [field('声音输出', select), row]
+      return [field(t('Audio output'), select), row]
     },
   }
 }

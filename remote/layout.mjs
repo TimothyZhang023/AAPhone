@@ -1,3 +1,4 @@
+import { onLanguageChange, t } from './i18n.mjs'
 import { bindWorkspace, fitPhoneFrame, resolutionMenu } from './display.mjs'
 
 // Compare both ways of docking the strip. In fullscreen controls may use
@@ -31,7 +32,7 @@ function floatingControls(root, toolbar) {
   function reveal(open) {
     root.classList.toggle('controls-open', open)
     handle.setAttribute('aria-expanded', String(open))
-    handle.setAttribute('aria-label', open ? '收起投屏工具栏' : '显示投屏工具栏')
+    handle.setAttribute('aria-label', open ? t('Hide stream controls') : t('Show stream controls'))
     handle.querySelector('use').setAttribute('href', open ? '#i-close' : '#i-menu')
   }
   function position() {
@@ -65,6 +66,7 @@ function floatingControls(root, toolbar) {
     vertical = clamp((grab.top + dy - area.top - 12) / Math.max(1, area.height - 116), 0, 1)
     position()
   }
+  onLanguageChange(() => reveal(root.classList.contains('controls-open')))
   const toggle = () => reveal(!root.classList.contains('controls-open'))
   handle.onpointerup = (e) => {
     if (grab?.id !== e.pointerId) return
@@ -226,6 +228,15 @@ export function bindLayout({ monitor, cancel, changed, resized, readRotation }) 
       fit()
     })
   }
+  onLanguageChange(() => {
+    resolutionMenu($('quality'), pc ? 'toolbar' : 'compact')
+    labelFocus(cinema)
+  })
+  function labelFocus(enabled) {
+    const button = $('focus')
+    button.title = enabled ? t('Exit focus mode') : t('Focus mode')
+    button.setAttribute('aria-label', button.title)
+  }
   function setCinema(enabled) {
     cancel()
     cinema = enabled
@@ -233,8 +244,7 @@ export function bindLayout({ monitor, cancel, changed, resized, readRotation }) 
     root.classList.toggle('cinema', cinema)
     const b = $('focus')
     b.querySelector('use').setAttribute('href', enabled ? '#i-shrink' : '#i-expand')
-    b.title = enabled ? '退出专注模式' : '专注模式'
-    b.setAttribute('aria-label', b.title)
+    labelFocus(enabled)
     viewportChanged()
   }
   function setFull(enabled) {

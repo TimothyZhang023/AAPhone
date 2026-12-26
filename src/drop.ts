@@ -1,3 +1,5 @@
+import { t } from '../remote/i18n.mjs'
+import { diagnostic } from './diagnostics'
 import { Channel } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { call, desktop } from './api'
@@ -10,7 +12,11 @@ type Drag =
   | { type: 'rejected'; message: string }
   | { type: 'drop'; id: string; count: number }
 type Progress = { index: number; name: string; apk: boolean }
-type Report = { saved: string[]; installed: string[]; errors: string[] }
+type Report = {
+  saved: string[]
+  installed: string[]
+  errors: { name: string | null; message: string }[]
+}
 
 export function initFileDrop(devices: Devices) {
   if (!desktop) return
@@ -41,25 +47,36 @@ export function initFileDrop(devices: Devices) {
     transfer.hidden = false
     dismiss.hidden = true
     transfer.classList.remove('failed')
-    status('LoaderCircle', '准备传输至 ' + serial)
+    status('LoaderCircle', t('Preparing to send to {0}', serial))
     details.replaceChildren()
     const progress = new Channel<Progress>(({ index, name, apk }) => {
       if (!busy) return
-      status('LoaderCircle', (apk ? '正在安装 APK' : '正在传输文件') + ' · ' + index + ' / ' + count)
+      status(
+        'LoaderCircle',
+        (apk ? t('Installing APK') : t('Sending files')) + ' · ' + index + ' / ' + count,
+      )
       details.replaceChildren(
         el('p', '', name),
-        el('p', '', serial + (apk ? ' · 如有提示，请在手机上确认安装' : ' · 下载')),
+        el(
+          'p',
+          '',
+          serial + (apk ? t(' · Confirm installation on your phone if prompted') : t(' · Downloads')),
+        ),
       )
     })
     try {
       const { saved, installed, errors } = await call<Report>('transfer_drop', { serial, id, progress })
       const summary = []
-      if (saved.length) summary.push(saved.length + ' 个文件已保存到「下载」')
-      if (installed.length) summary.push('已安装 ' + installed.length + ' 个 APK')
-      if (errors.length) summary.push(summary.length ? '部分操作未完成' : '传输未完成')
+      if (saved.length) summary.push(t('Files saved to Downloads · {0}', saved.length))
+      if (installed.length) summary.push(t('APKs installed · {0}', installed.length))
+      if (errors.length) summary.push(summary.length ? t('Some items failed') : t('Transfer incomplete'))
       status(errors.length ? 'CircleAlert' : 'CircleCheck', summary.join(' · '))
       transfer.classList.toggle('failed', !!errors.length)
-      details.replaceChildren(...errors.map((message) => el('p', 'transfer-error', message)))
+      details.replaceChildren(
+        ...errors.map(({ name, message }) =>
+          el('p', 'transfer-error', (name ? name + ' · ' : '') + diagnostic(message)),
+        ),
+      )
       for (const name of [...saved, ...installed]) details.append(el('p', '', name))
       if (!errors.length) hideTimer = window.setTimeout(hide, 8000)
     } catch (e) {
@@ -77,13 +94,13 @@ export function initFileDrop(devices: Devices) {
       if (dialog.open) return
       const { count, apks } = payload
       $('drop-title').textContent = busy
-        ? '正在传输，请稍后再试'
+        ? t('A transfer is in progress. Try again later.')
         : target
-          ? '松开以发送到手机'
-          : '请先连接并选择手机'
+          ? t('Drop to send to phone')
+          : t('Connect and select your phone first')
       const actions = []
-      if (count > apks) actions.push(count - apks + ' 个文件保存到「下载」')
-      if (apks) actions.push('自动安装 ' + apks + ' 个 APK')
+      if (count > apks) actions.push(t('Files to Downloads · {0}', count - apks))
+      if (apks) actions.push(t('APKs to install · {0}', apks))
       $('drop-action').textContent = target ? actions.join(' · ') : ''
       $('drop-device').textContent = target ? $('model').textContent + ' · ' + target : ''
       zone.hidden = false
@@ -93,11 +110,11 @@ export function initFileDrop(devices: Devices) {
     target = null
     zone.hidden = true
     if (payload.type === 'leave') return
-    if (payload.type === 'rejected') return error(payload.message)
-    if (dialog.open) return error('请关闭对话框后再拖入文件')
-    if (busy) return error('正在传输，请稍后再试')
-    if (!serial || !devices.current) return error('请先连接并选择手机，再拖入文件')
-    if (serial !== devices.current) return error('目标手机已切换，请重新拖入文件')
+    if (payload.type === 'rejected') return error(diagnostic(payload.message))
+    if (dialog.open) return error(t('Close the dialog before dropping files'))
+    if (busy) return error(t('A transfer is in progress. Try again later.'))
+    if (!serial || !devices.current) return error(t('Connect and select a phone before dropping files'))
+    if (serial !== devices.current) return error(t('The selected phone changed. Drop the files again.'))
     void send(serial, payload.id, payload.count)
   }).catch(error)
 }

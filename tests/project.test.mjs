@@ -62,6 +62,14 @@ test('portable documentation includes all local links and their target sections'
   }
   for (const [file, source] of contents) {
     if (!file.endsWith('.md')) continue
+    const chinese = file.endsWith('.zh-CN.md')
+    const partner = chinese ? file.replace('.zh-CN.md', '.md') : file.replace('.md', '.zh-CN.md')
+    const link = '[' + (chinese ? 'English' : '简体中文') + '](' + posix.basename(partner) + ')'
+    assert.ok(
+      source.split('\n').slice(0, 5).join('\n').includes(link),
+      file + ' needs a language switch',
+    )
+    assert.ok(contents.has(partner), 'Missing translation for ' + file)
     for (const [, url] of source.matchAll(/\]\(([^)\s]+)\)/g)) {
       if (url.startsWith('https://')) continue
       const [relative, anchor] = decodeURIComponent(url).split('#')

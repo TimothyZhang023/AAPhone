@@ -21,7 +21,7 @@ fn server_address(
         Some(raw) => {
             let tcp = raw
                 .strip_prefix("tcp:")
-                .context("AAPhone 需要本机 TCP ADB 服务")?;
+                .context("AAPhone requires a local TCP ADB server.")?;
             tcp.rsplit_once(':').unwrap_or(("127.0.0.1", tcp))
         }
         None => (host.unwrap_or("127.0.0.1"), port.unwrap_or("5037")),
@@ -32,10 +32,13 @@ fn server_address(
             .trim_start_matches('[')
             .trim_end_matches(']')
             .parse()
-            .context("ADB 服务需要本机回环地址")?,
+            .context("The ADB server requires a loopback address.")?,
     };
-    let port: u16 = port.parse().context("ADB 服务端口无效")?;
-    ensure!(ip.is_loopback() && port != 0, "仅支持本机 ADB 服务");
+    let port: u16 = port.parse().context("Invalid ADB server port.")?;
+    ensure!(
+        ip.is_loopback() && port != 0,
+        "Only local ADB servers are supported."
+    );
     Ok(SocketAddr::new(ip, port))
 }
 
@@ -44,7 +47,7 @@ fn server_address(
 async fn request(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), service: &str) -> Result<()> {
     ensure!(
         !service.is_empty() && service.len() <= 4096 && !service.contains('\0'),
-        "ADB 服务参数无效"
+        "Invalid ADB server options."
     );
     let command = format!("{:04x}{service}", service.len());
     stream.write_all(command.as_bytes()).await?;
@@ -56,18 +59,21 @@ async fn request(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), service: &s
             let mut len = [0u8; 4];
             stream.read_exact(&mut len).await?;
             let len = usize::from_str_radix(std::str::from_utf8(&len)?, 16)?;
-            ensure!(len <= 4096, "ADB 错误信息过长");
+            ensure!(len <= 4096, "ADB error message is too long.");
             let mut reason = vec![0; len];
             stream.read_exact(&mut reason).await?;
-            bail!("ADB 服务连接失败。{}", String::from_utf8_lossy(&reason))
+            bail!(
+                "Could not connect to the ADB server · {}",
+                String::from_utf8_lossy(&reason)
+            )
         }
-        _ => bail!("ADB 服务响应无效"),
+        _ => bail!("Invalid ADB server response."),
     }
 }
 
 pub(crate) fn address(port: Option<u16>) -> Result<SocketAddr> {
     if let Some(port) = port {
-        ensure!(port >= 1024, "ADB 服务端口无效");
+        ensure!(port >= 1024, "Invalid ADB server port.");
         return Ok(SocketAddr::from(([127, 0, 0, 1], port)));
     }
     server_address(
@@ -80,7 +86,7 @@ pub(crate) fn address(port: Option<u16>) -> Result<SocketAddr> {
 async fn server(port: Option<u16>) -> Result<TcpStream> {
     let stream = TcpStream::connect(address(port)?)
         .await
-        .context("本机 ADB 服务不可用")?;
+        .context("The local ADB server is unavailable.")?;
     stream.set_nodelay(true)?;
     Ok(stream)
 }
@@ -102,7 +108,7 @@ pub(crate) async fn devices(port: Option<u16>) -> Result<Vec<u8>> {
         list(&mut server(port).await?).await
     })
     .await
-    .context("ADB 设备列表超时")?
+    .context("Timed out listing ADB devices.")?
 }
 
 async fn connect(port: Option<u16>, serial: &str, service: &str) -> Result<TcpStream> {
@@ -113,7 +119,7 @@ async fn connect(port: Option<u16>, serial: &str, service: &str) -> Result<TcpSt
         Ok::<_, anyhow::Error>(stream)
     })
     .await
-    .context("连接 ADB 设备服务超时")?
+    .context("Timed out connecting to the ADB device service.")?
 }
 
 pub(crate) async fn open(port: Option<u16>, serial: &str, name: &str) -> Result<TcpStream> {
@@ -131,11 +137,11 @@ pub(crate) async fn probe(
         let stream = connect(port, serial, &format!("exec:{command}")).await?;
         let mut bytes = Vec::new();
         stream.take(8193).read_to_end(&mut bytes).await?;
-        ensure!(bytes.len() <= 8192, "设备状态响应过长");
+        ensure!(bytes.len() <= 8192, "Device status response is too long.");
         Ok(String::from_utf8(bytes)?)
     })
     .await
-    .context("读取设备状态超时")?
+    .context("Timed out reading device status.")?
 }
 
 #[cfg(test)]

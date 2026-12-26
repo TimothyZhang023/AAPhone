@@ -41,6 +41,7 @@ $portable = [ordered]@{
     'scripts/plugin-files.ps1' = "$root/scripts/plugin-files.ps1"
     'scripts/plugin-files.json' = "$root/scripts/plugin-files.json"
     'scripts/check-phone.mjs' = "$root/scripts/check-phone.mjs"
+    'scripts/companion-labels.mjs' = "$root/scripts/companion-labels.mjs"
     'scripts/check-codex.mjs' = "$root/scripts/check-codex.mjs"
     '.agents/plugins/marketplace.json' = "$root/.agents/plugins/marketplace.json"
 }

@@ -7,8 +7,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.service.notification.StatusBarNotification;
-import java.text.DateFormat;
-import java.util.Date;
 
 /** A delayed test must be posted by Android and acknowledged by the desktop like a real event. */
 final class TestNotification {
@@ -31,6 +29,7 @@ final class TestNotification {
 
   static boolean post(Context context, long requested) {
     if (!allowed(context)) return false;
+    context = AppLanguage.localized(context);
     NotificationManager manager = context.getSystemService(NotificationManager.class);
     manager.createNotificationChannel(
         new NotificationChannel(
@@ -48,7 +47,7 @@ final class TestNotification {
                     background ? R.string.background_test_title : R.string.test_title))
             .setContentText(
                 context.getString(
-                    R.string.test_body, DateFormat.getTimeInstance().format(new Date())))
+                    R.string.test_body, AppLanguage.time(context, System.currentTimeMillis())))
             .addExtras(extras)
             .setAutoCancel(true)
             .build();

@@ -154,10 +154,10 @@ pub fn selected<'a>(devices: &'a [Device], requested: Option<&str>) -> Result<&'
         let device = devices
             .iter()
             .find(|d| d.serial == serial)
-            .context("所选设备已断开。请重新连接或切换设备")?;
+            .context("The selected device disconnected. Reconnect it or select another device.")?;
         ensure!(
             device.state == "device",
-            "设备状态为 {}，请先解锁并确认调试连接",
+            "Unlock the phone and allow debugging. Device status · {}",
             device.state
         );
         return Ok(device);
@@ -165,20 +165,19 @@ pub fn selected<'a>(devices: &'a [Device], requested: Option<&str>) -> Result<&'
     let mut ready = devices.iter().filter(|d| d.state == "device");
     let first = ready
         .next()
-        .context("没有已授权的在线设备。请检查 USB 调试或无线配对")?;
+        .context("No authorized device is online. Check USB debugging or wireless pairing.")?;
     ensure!(
         ready.next().is_none(),
-        "发现多台设备，请指定 serial 或在 AAPhone 中选择设备"
+        "Several devices are online. Specify a serial or select a device in AAPhone."
     );
     Ok(first)
 }
 
 /// The target is a phone on a private network. The ADB server itself stays on loopback.
 pub fn endpoint(value: &str) -> Result<String> {
-    let addr: SocketAddr = value
-        .trim()
-        .parse()
-        .context("请输入手机无线调试界面显示的 IP 和端口，如 192.168.1.8:37019")?;
+    let addr: SocketAddr = value.trim().parse().context(
+        "Enter the IP and port shown under Wireless debugging, such as 192.168.1.8:37019.",
+    )?;
     let local = match addr.ip() {
         std::net::IpAddr::V4(ip) => {
             ip.is_private()
@@ -189,7 +188,7 @@ pub fn endpoint(value: &str) -> Result<String> {
     };
     ensure!(
         local && addr.port() != 0,
-        "请输入手机的局域网或私有组网地址"
+        "Enter the phone's LAN or private network address."
     );
     Ok(addr.to_string())
 }
@@ -321,28 +320,31 @@ impl Adb {
         }
         let mut child = command.spawn().with_context(|| {
             format!(
-                "无法启动 ADB ({})，请安装 Android Platform Tools 或设置 AAPHONE_ADB",
+                "Could not start ADB. Install Android Platform Tools or set AAPHONE_ADB · {}",
                 self.path().display()
             )
         })?;
         if let Some(value) = input {
-            let mut pipe = child.stdin.take().context("无法写入 ADB 标准输入")?;
+            let mut pipe = child
+                .stdin
+                .take()
+                .context("Could not write to ADB standard input.")?;
             pipe.write_all(value.as_bytes()).await?;
             pipe.shutdown().await?;
         }
         let out = timeout(Duration::from_secs(seconds), child.wait_with_output())
             .await
-            .context("ADB 请求超时，请检查手机连接")??;
+            .context("ADB timed out. Check the phone connection.")??;
         if !out.status.success() {
             if args.first().is_some_and(|arg| arg.as_ref() == "pair") {
-                bail!("无线配对失败，请核对配对端口和配对码");
+                bail!("Wireless pairing failed. Check the pairing port and code.");
             }
             let msg = clean_message(if out.stderr.is_empty() {
                 &out.stdout
             } else {
                 &out.stderr
             });
-            bail!("ADB 执行失败 ({}): {}", out.status, msg);
+            bail!("ADB command failed · {} · {}", out.status, msg);
         }
         Ok(out.stdout)
     }
@@ -424,7 +426,7 @@ impl Adb {
         let msg = clean_message(&result);
         ensure!(
             msg.starts_with("connected to") || msg.starts_with("already connected"),
-            "无线连接失败，请检查连接端口和配对状态。{msg}"
+            "Wireless connection failed. Check the connection port and pairing status · {msg}"
         );
         // adb connect can return before the device is ready. Don't save an unverified target.
         for _ in 0..8 {
@@ -437,21 +439,23 @@ impl Adb {
             }
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
-        bail!("未找到已授权的实体手机，请检查无线调试地址与配对状态")
+        bail!(
+            "No authorized physical phone found. Check the wireless debugging address and pairing status."
+        )
     }
 
     pub async fn pair(&self, address: &str, code: &str) -> Result<()> {
         let addr = endpoint(address)?;
         ensure!(
             code.len() == 6 && code.bytes().all(|c| c.is_ascii_digit()),
-            "请输入手机显示的 6 位配对码"
+            "Enter the six-digit pairing code shown on the phone."
         );
         let result = self
             .run(None, &["pair", &addr], 30, Some(&format!("{code}\n")))
             .await?;
         ensure!(
             clean_message(&result).contains("Successfully paired"),
-            "配对失败，请重新获取配对码并核对配对端口"
+            "Pairing failed. Get a new pairing code and verify the pairing port."
         );
         Ok(())
     }
@@ -477,7 +481,7 @@ impl Adb {
     }
 
     pub async fn install_companion(&self, serial: &str, apk: &Path) -> Result<()> {
-        ensure!(apk.is_file(), "未找到随附的 AAPhone 安装包");
+        ensure!(apk.is_file(), "The bundled AAPhone APK is missing.");
         self.install_apk(serial, apk, 100).await?;
         self.shell(
             serial,
@@ -500,7 +504,7 @@ impl Adb {
             String::from_utf8_lossy(&out)
                 .lines()
                 .any(|line| line.trim() == "Success"),
-            "安装未完成。{}",
+            "Installation did not finish · {}",
             clean_message(&out)
         );
         Ok(())

@@ -25,9 +25,9 @@ pub struct Drops {
 
 impl Drops {
     pub fn exclusive(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
-        self.busy
-            .try_lock()
-            .map_err(|_| "正在传输、安装或重连，请稍后再试".into())
+        self.busy.try_lock().map_err(|_| {
+            "A transfer, installation or reconnection is in progress. Try again later.".into()
+        })
     }
     fn claim(&self, id: Uuid) -> Result<Vec<PathBuf>, String> {
         self.pending
@@ -36,7 +36,7 @@ impl Drops {
             .take_if(|b| b.id == id)
             .filter(|b| b.created.elapsed() < Duration::from_secs(15))
             .map(|b| b.paths)
-            .ok_or_else(|| "拖放已过期，请重新拖入文件".into())
+            .ok_or_else(|| "The drop expired. Drop the files again.".into())
     }
 }
 
@@ -63,11 +63,11 @@ pub fn handle(window: &Window, event: &DragDropEvent) {
         DragDropEvent::Drop { paths, .. } => {
             if paths.is_empty() || paths.len() > MAX_FILES {
                 Drag::Rejected {
-                    message: "请一次拖入 1 至 100 个文件",
+                    message: "Drop 1–100 files at a time.",
                 }
             } else if drops.busy.try_lock().is_err() {
                 Drag::Rejected {
-                    message: "正在传输，请稍后再拖入文件",
+                    message: "A transfer is in progress. Drop the files again later.",
                 }
             } else {
                 let id = Uuid::new_v4();
@@ -95,10 +95,16 @@ pub struct Progress {
 }
 
 #[derive(Serialize)]
+struct TransferError {
+    name: Option<String>,
+    message: String,
+}
+
+#[derive(Serialize)]
 pub struct Report {
     saved: Vec<String>,
     installed: Vec<String>,
-    errors: Vec<String>,
+    errors: Vec<TransferError>,
 }
 
 #[tauri::command]
@@ -110,7 +116,7 @@ pub async fn transfer_drop(
     progress: Channel<Progress>,
 ) -> Result<Report, String> {
     if !cfg!(windows) {
-        return Err("仅 Windows 桌面端支持拖入文件".into());
+        return Err("File drop is available on Windows desktop only.".into());
     }
     let _busy = drops.exclusive()?;
     let paths = drops.claim(id)?;
@@ -121,10 +127,13 @@ pub async fn transfer_drop(
     };
     for (index, path) in paths.iter().enumerate() {
         if host.require_selected(&serial).await.is_err() {
-            report.errors.push(format!(
-                "目标手机已断开或切换，剩余 {} 项已停止",
-                paths.len() - index
-            ));
+            report.errors.push(TransferError {
+                name: None,
+                message: format!(
+                    "The phone disconnected or changed. Items skipped · {}",
+                    paths.len() - index
+                ),
+            });
             break;
         }
         let apk = is_apk(path);
@@ -139,11 +148,14 @@ pub async fn transfer_drop(
                 name: name.clone(),
                 apk,
             })
-            .map_err(|_| "传输窗口已关闭")?;
+            .map_err(|_| "The transfer window closed.")?;
         match host.adb.transfer_file(&serial, path).await {
             Ok(file) if apk => report.installed.push(file),
             Ok(file) => report.saved.push(file),
-            Err(e) => report.errors.push(format!("{name} · {e}")),
+            Err(e) => report.errors.push(TransferError {
+                name: Some(name),
+                message: e.to_string(),
+            }),
         }
     }
     if report.errors.is_empty() {

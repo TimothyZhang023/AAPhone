@@ -131,7 +131,7 @@ fn main() {
             let prefs = host.db.preferences()?;
             logs::configure(&host.db.dir, prefs);
             logs::record(LogLevel::Info, "app.started");
-            let available = tray::install(app.handle()).unwrap_or(false);
+            let available = tray::install(app.handle(), prefs.language).unwrap_or(false);
             app.manage(tray::Available(available));
             if !available {
                 logs::record(LogLevel::Warn, "tray.unavailable");
@@ -161,7 +161,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("无法启动 AAPhone")
+        .expect("Could not start AAPhone")
         .run(|_app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 logs::shutdown();

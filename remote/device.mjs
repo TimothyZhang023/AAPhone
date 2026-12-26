@@ -1,3 +1,4 @@
+import { onLanguageChange, t } from './i18n.mjs'
 import { resourcePanel, watchResources } from './resources.mjs'
 
 // Collect details only for the active session while the device section is visible.
@@ -5,11 +6,16 @@ export function bindDeviceStatus({ api, revision, visible, showStats, notify }) 
   const $ = (id) => document.getElementById(id)
   let lastOverview = -Infinity
   const fields = ['transport', 'android', 'device-size']
+  let lastDevice
+  onLanguageChange(() => {
+    if (lastDevice) updateDevice(lastDevice)
+  })
   function updateDevice(data) {
+    lastDevice = data
     const online = !!data?.online
     const battery = $('battery')
     $('connection').classList.toggle('online', online)
-    $('connection-label').textContent = online ? '已连接' : '等待重连'
+    $('connection-label').textContent = online ? t('Connected') : t('Reconnecting')
     document.querySelector('#summary .device').classList.toggle('online', online)
     $('device').textContent = $('compact-device').textContent = data?.model || 'Android'
     $('device').title = $('device').textContent
@@ -25,7 +31,8 @@ export function bindDeviceStatus({ api, revision, visible, showStats, notify }) 
       battery.querySelector('svg').setAttribute('hidden', '')
       return
     }
-    $('transport').textContent = { usb: 'USB', wireless: '无线调试' }[data.transport] ?? '局域网'
+    $('transport').textContent =
+      { usb: 'USB', wireless: t('Wireless debugging') }[data.transport] ?? t('LAN')
     const info = data.overview
     if (!info) return
     lastOverview = performance.now()
@@ -36,7 +43,7 @@ export function bindDeviceStatus({ api, revision, visible, showStats, notify }) 
     battery
       .querySelector('use')
       .setAttribute('href', '#i-' + (info.charging ? 'charging' : info.battery < 20 ? 'low' : 'battery'))
-    battery.title = info.charging ? '充电中' : ''
+    battery.title = info.charging ? t('Charging') : ''
   }
   async function statusWithDetails(manual = false) {
     const id = revision()
@@ -49,7 +56,13 @@ export function bindDeviceStatus({ api, revision, visible, showStats, notify }) 
       updateDevice(data)
     }
     if (manual)
-      notify(!data.online ? '手机已断开' : data.overview ? '设备信息已刷新' : '暂时无法读取设备信息')
+      notify(
+        !data.online
+          ? t('Phone disconnected')
+          : data.overview
+            ? t('Device info updated')
+            : t("Can't read device info right now"),
+      )
     return data.online ? data.resources : null
   }
   const monitor = watchResources(resourcePanel($('resources')), statusWithDetails)

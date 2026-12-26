@@ -1,3 +1,4 @@
+import { onLanguageChange, t } from './i18n.mjs'
 import { fillScreenMenu, screenMode } from './display.mjs'
 
 // A browser owns a separate display handle for each authenticated phone connection.
@@ -11,12 +12,13 @@ export function bindPhoneDisplay(menu, { action, notify }) {
     // Storage may be blocked. Use the setting for this page only.
   }
   fillScreenMenu(menu, mode)
+  onLanguageChange(() => fillScreenMenu(menu, mode))
   menu.onchange = () => {
     mode = screenMode(menu.value)
     try {
       localStorage.setItem(key, mode)
     } catch {
-      notify('无法保存到本机，屏幕设置仅本次有效')
+      notify(t("Can't save locally. The screen setting applies to this session only."))
     }
   }
 
@@ -53,10 +55,14 @@ export function bindPhoneDisplay(menu, { action, notify }) {
         clearInterval(heartbeat)
         socket = undefined
         if (ready) session = undefined
-        notify(ready ? '实体屏控制已断开，请检查手机屏幕' : '无法关闭实体屏，请检查手机屏幕')
+        notify(
+          ready
+            ? t('Display control disconnected. Check the phone screen.')
+            : t("Couldn't turn off the physical display. Check your phone."),
+        )
       }
     } catch {
-      notify('无法关闭实体屏，请检查手机屏幕')
+      notify(t("Couldn't turn off the physical display. Check your phone."))
     }
   }
   return {

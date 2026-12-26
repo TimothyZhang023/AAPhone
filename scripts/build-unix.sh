@@ -58,7 +58,7 @@ out="$PWD/out/$os-$arch"
 mkdir -p "$package/scripts" "$out"
 cp out/THIRD-PARTY.txt "$package/"
 cp src-tauri/resources/aaphone.apk "$package/AAPhone.apk"
-cp scripts/{install-plugin.mjs,plugin-files.json,check-codex.mjs,check-phone.mjs} "$package/scripts/"
+cp scripts/{install-plugin.mjs,plugin-files.json,check-codex.mjs,check-phone.mjs,companion-labels.mjs} "$package/scripts/"
 node --input-type=module - "$package" "$release/aaphone-mcp" <<'NODE'
 import { copyFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'

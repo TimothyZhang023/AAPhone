@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "aaphone",
-  "version": "0.3.19",
-  "description": "通过本机 ADB 操作 Android 手机、读取界面和查询通知，支持按条件等待新消息。",
+  "version": "0.4.0",
+  "description": "Control an authorized Android phone over local ADB, read its screen and find or wait for notifications. 在这台电脑上通过 ADB 操作已授权的安卓手机，查看屏幕、查询通知或等待新消息。",
   "author": {
     "name": "AAPhone"
   },
@@ -10,15 +10,15 @@
     "com.openai": {
       "interface": {
         "displayName": "AAPhone",
-        "shortDescription": "控制 Android 手机并查询本地通知",
-        "longDescription": "在绑定这台电脑的任务中查看手机界面、点击、滑动、输入和启动应用。通过本机 ADB 和 Android 通知监听服务读取通知，也可等待特定应用的新消息。",
+        "shortDescription": "Control your Android phone",
+        "longDescription": "Check the foreground app, tap a button, type text or launch an app on a phone connected to this computer. With the Android companion enabled, search synced notifications or wait for a new one from an app you choose.\n\n在本机连接的安卓手机上查看前台应用、点击、输入或启动应用。启用手机端通知同步后，还能检索已同步的通知，或等待指定应用发来新消息。",
         "developerName": "AAPhone",
         "category": "Developer Tools",
         "capabilities": ["Read", "Write"],
         "defaultPrompt": [
-          "查看当前连接的 Android 手机并读取前台界面",
-          "列出手机最近的 5 条通知",
-          "等待日历应用的新提醒，出现后告诉我"
+          "Identify the connected Android phone and read its current screen.",
+          "List the five most recent notifications from my phone.",
+          "Wait for the next Calendar reminder on my phone and tell me when it arrives."
         ],
         "logo": "./assets/logo.svg",
         "composerIcon": "./assets/logo.svg"

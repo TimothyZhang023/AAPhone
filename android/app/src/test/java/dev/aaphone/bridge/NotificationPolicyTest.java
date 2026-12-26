@@ -37,7 +37,7 @@ public class NotificationPolicyTest {
       NotificationPolicy.Preview p =
           NotificationPolicy.preview("title", null, content, false, false);
       assertTrue(p.redacted);
-      assertEquals("已隐藏敏感通知", p.title);
+      assertEquals("Sensitive notification content hidden", p.title);
       assertEquals("", p.body);
     }
     assertTrue(NotificationPolicy.preview("secret", null, "body", true, false).redacted);

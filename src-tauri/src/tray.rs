@@ -1,12 +1,57 @@
 use crate::{commands::MirrorSlot, logs::record};
-use aaphone_core::{Host, preferences::LogLevel};
+use aaphone_core::{
+    Host,
+    preferences::{Language, LogLevel},
+};
 use tauri::{
     AppHandle, Emitter, Manager, Window,
-    menu::MenuBuilder,
+    menu::{Menu, MenuBuilder, MenuItemKind},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
 pub struct Available(pub bool);
+
+struct TrayMenu(Menu<tauri::Wry>);
+
+fn labels(language: Language) -> [(&'static str, &'static str); 5] {
+    use Language::*;
+    let [show, hide, reconnect, settings, quit] = match language {
+        English => [
+            "Show AAPhone",
+            "Hide to tray",
+            "Reconnect phone",
+            "App settings",
+            "Quit AAPhone",
+        ],
+        Chinese => [
+            "显示 AAPhone",
+            "隐藏到托盘",
+            "重连当前手机",
+            "应用设置",
+            "退出 AAPhone",
+        ],
+    };
+    [
+        ("show", show),
+        ("hide", hide),
+        ("reconnect", reconnect),
+        ("settings", settings),
+        ("quit", quit),
+    ]
+}
+
+// Update the existing items in place. Replacing the tray menu is unsupported on Linux.
+pub fn relabel(app: &AppHandle, language: Language) {
+    if let Some(menu) = app.try_state::<TrayMenu>() {
+        for (id, label) in labels(language) {
+            if let Some(MenuItemKind::MenuItem(item)) = menu.0.get(id)
+                && item.set_text(label).is_err()
+            {
+                record(LogLevel::Warn, "tray.language_failed");
+            }
+        }
+    }
+}
 
 pub fn restore(app: &AppHandle, action: &'static str) {
     if let Some(window) = app.get_webview_window("main") {
@@ -45,19 +90,18 @@ pub fn close_to_tray(window: &Window) -> bool {
         && hide(window.app_handle())
 }
 
-pub fn install(app: &AppHandle) -> tauri::Result<bool> {
+pub fn install(app: &AppHandle, language: Language) -> tauri::Result<bool> {
     let Some(icon) = app.default_window_icon() else {
         return Ok(false);
     };
-    let menu = MenuBuilder::new(app)
-        .text("show", "显示 AAPhone")
-        .text("hide", "隐藏到托盘")
-        .separator()
-        .text("reconnect", "重连当前手机")
-        .text("settings", "应用设置")
-        .separator()
-        .text("quit", "退出 AAPhone")
-        .build()?;
+    let mut builder = MenuBuilder::new(app);
+    for (id, label) in labels(language) {
+        if matches!(id, "reconnect" | "quit") {
+            builder = builder.separator();
+        }
+        builder = builder.text(id, label);
+    }
+    let menu = builder.build()?;
     TrayIconBuilder::with_id("aaphone")
         .icon(icon.clone())
         .tooltip("AAPhone")
@@ -88,6 +132,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<bool> {
             }
         })
         .build(app)?;
+    app.manage(TrayMenu(menu));
     Ok(true)
 }
 

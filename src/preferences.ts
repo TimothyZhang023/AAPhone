@@ -1,8 +1,10 @@
+import { setLanguage, t, type Language } from '../remote/i18n.mjs'
 import { screenMode, type ScreenMode } from '../remote/display.mjs'
 import { call, desktop } from './api'
 import type { DeviceConnection } from './connection'
 
 export type Preferences = {
+  language: Language
   lanPort: number
   adbPort: number | null
   logLevel: string
@@ -42,6 +44,7 @@ export class AppPreferences {
 
   private async initialize() {
     const { preferences } = await call<Settings>('app_settings')
+    setLanguage(preferences.language)
     this.mode = screenMode(preferences.screenOnConnect)
     const key = 'aaphone.screenOnConnect'
     let legacy
@@ -70,7 +73,7 @@ export class AppPreferences {
 
   // Both the staged settings and quick selectors commit before reconnecting.
   async save(change: Preferences | ScreenMode, target: string | null): Promise<SaveResult> {
-    if (this.saving) throw new Error('正在保存设置，请稍候')
+    if (this.saving) throw new Error(t('Saving settings. Please wait.'))
     this.saving = true
     try {
       await this.ready
@@ -80,6 +83,7 @@ export class AppPreferences {
           : change
       const next = screenMode(preferences.screenOnConnect)
       await call('save_app_settings', { preferences })
+      setLanguage(preferences.language)
       if (next === this.mode) return { status: 'saved' }
       this.mode = next
       if (!target || target !== this.connection.current) return { status: 'next-connection' }

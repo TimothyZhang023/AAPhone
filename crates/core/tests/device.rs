@@ -20,7 +20,7 @@ async fn scrcpy_hevc() -> Result<()> {
 
 async fn check_stream(codec: VideoCodec, mbps: u16) -> Result<()> {
     let requested = std::env::var("AAPHONE_PHONE_SERIAL")?;
-    anyhow::ensure!(!requested.trim().is_empty(), "请指定目标手机");
+    anyhow::ensure!(!requested.trim().is_empty(), "Select a phone first.");
     let adb = Adb::discover();
     let serial = resolve(&adb.devices().await?, Some(&requested))?;
     let config = VideoOptions {

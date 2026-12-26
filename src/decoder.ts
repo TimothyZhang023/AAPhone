@@ -1,3 +1,4 @@
+import { t } from '../remote/i18n.mjs'
 import { configuration, DecodeQueue, playVideo, videoChunk, videoTimestamp } from '../remote/mse.mjs'
 
 type Output = {
@@ -37,7 +38,12 @@ export class DesktopDecoder {
 
   report(now: number) {
     const fps = (n: number) => Math.round((n * 1000) / Math.max(1, now - this.since))
-    this.stats = `接收 ${fps(this.received)} · 解码 ${fps(this.decoded)} · 合并 ${fps(this.merged)} 帧/秒`
+    this.stats = t(
+      '{0} received · {1} decoded · {2} coalesced per second',
+      fps(this.received),
+      fps(this.decoded),
+      fps(this.merged),
+    )
     this.since = now
     this.received = this.decoded = this.merged = 0
   }
@@ -123,7 +129,7 @@ export class DesktopDecoder {
       const size = config.getUint32(8)
       offset = 24 + size
       if (!(config.getUint8(0) & 0x40) || !size || offset + 12 >= raw.byteLength)
-        throw Error('无效的视频配置')
+        throw Error(t('Invalid video configuration'))
       this.reset()
       resize(width, height)
       this.config = new Uint8Array(raw, 24, size).slice()
@@ -133,7 +139,7 @@ export class DesktopDecoder {
     const bytes = new Uint8Array(raw, offset + 12)
     const length = bytes.byteLength
     if (header.getUint8(0) & 0xc0 || header.getUint32(8) !== length || !length)
-      throw Error('无效的视频包')
+      throw Error(t('Invalid video packet'))
     // EncodedVideoChunk may detach the response, so count bytes before push.
     this.push(header, bytes, width, height)
     return received + length

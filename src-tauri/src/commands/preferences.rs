@@ -25,12 +25,13 @@ pub fn app_settings(host: State<'_, Host>, tray: State<'_, Available>) -> Reply<
 
 #[tauri::command]
 pub async fn save_app_settings(
+    app: tauri::AppHandle,
     host: State<'_, Host>,
     lan: State<'_, Lan>,
     preferences: Preferences,
 ) -> Reply<()> {
     if host.adb.server_port().ok() == Some(preferences.lan_port) {
-        return Err("此端口仍由当前 ADB 服务使用，请先更改 ADB 端口并重新启动应用".into());
+        return Err("The active ADB server still uses this port. Change the ADB port and restart AAPhone first.".into());
     }
     lan.save_preferences(&host, preferences)
         .await
@@ -39,6 +40,7 @@ pub async fn save_app_settings(
             message(e)
         })?;
     logs::configure(&host.db.dir, preferences);
+    crate::tray::relabel(&app, preferences.language);
     record(LogLevel::Info, "settings.saved");
     Ok(())
 }

@@ -1,24 +1,26 @@
-# Tauri 桌面功能规划
+# Tauri desktop roadmap
 
-[返回首页](../README.md) · [系统架构](architecture.md) · [构建与验证](development.md)
+**English** · [简体中文](tauri.zh-CN.md)
 
-AAPhone 已支持单实例、托盘、启动时适配工作区高度、隐藏后暂停本机预览、主题联动和 Windows 文件拖入。以下是候选功能，尚未启用。
+[Home](../README.md) · [Architecture](architecture.md) · [Build and test](development.md)
 
-## 优先考虑
+AAPhone already supports a single instance, a localized tray, startup at full workspace height, suspended local preview when hidden, theme integration and Windows file drop. The following ideas are candidates for future work.
 
-| 功能                                                                                        | 使用场景                    | 实现与验收                                                                                                |
-| ------------------------------------------------------------------------------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------- |
-| [窗口置顶](https://v2.tauri.app/reference/javascript/api/namespacewindow/#setalwaysontop)   | 边工作边看手机              | 图钉按钮默认关闭，调用成功后更新状态。开关不重启视频，隐藏和恢复后状态一致。                              |
-| [任务栏进度](https://v2.tauri.app/reference/javascript/api/namespacewindow/#setprogressbar) | 最小化时查看文件或 APK 进度 | 复用 `src/drop.ts` 的文件序号。单文件显示忙碌状态，多文件按已完成项计数。结束或换机后清除，不显示文件名。 |
-| [全局快捷键](https://v2.tauri.app/plugin/global-shortcut/)                                  | 从其他应用显示或隐藏投屏    | 复用托盘逻辑，提示按键冲突，关闭后注销。无托盘时保留恢复入口，尊重手动暂停状态。                          |
-| [登录时启动](https://v2.tauri.app/plugin/autostart/)                                        | 登录电脑后启动到托盘        | 默认关闭，读取系统实际注册状态。验证关闭选项、便携版改路径和托盘不可用的情况。                            |
+## Priorities
 
-前两项可使用现有窗口 API。若从 TypeScript 调用，只给本机 `main` 窗口增加对应权限，同步更新 `tests/project.test.mjs`。快捷键和自启动可由 Rust 管理，网页无需新增权限。
+| Feature                                                                                           | Use case                                     | Implementation and checks                                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Always on top](https://v2.tauri.app/reference/javascript/api/namespacewindow/#setalwaysontop)    | Keep the phone visible while working.        | Default the pin to off. Reflect only successful changes. Preserve video and pin state across hide and restore.                                                            |
+| [Taskbar progress](https://v2.tauri.app/reference/javascript/api/namespacewindow/#setprogressbar) | Track file or APK transfers while minimized. | Reuse the file index in `src/drop.ts`. Show indeterminate progress for one file or completed count for a batch. Clear it on completion or device change. Omit file names. |
+| [Global shortcut](https://v2.tauri.app/plugin/global-shortcut/)                                   | Toggle the preview from another app.         | Reuse tray logic, report conflicts and unregister when disabled. Keep a restore path without the tray and respect manual pause.                                           |
+| [Start at login](https://v2.tauri.app/plugin/autostart/)                                          | Sign in and start AAPhone in the tray.       | Default to off and query actual system registration. Test disabling, moving the portable build and an unavailable tray.                                                   |
 
-## 接入前要解决的问题
+The first two can use existing window APIs. For TypeScript callers, add only the required permissions to the local `main` window and update `tests/project.test.mjs`. Rust can manage shortcuts and autostart without new web permissions.
 
-- [窗口位置记忆](https://v2.tauri.app/plugin/window-state/)应保留启动时填满工作区高度的规则，只恢复有效的显示器、横向位置和宽度。测试拔掉副屏、缩放变化和最小化启动。
-- [系统通知](https://v2.tauri.app/plugin/notification/)优先考虑文件传输完成和设备断开。避免让手机通知正文、验证码或文件名出现在锁屏。Windows 需用安装版验证。
-- [签名更新](https://v2.tauri.app/plugin/updater/)需要版本清单、各平台安装包和独立的更新签名。当前 CI 只上传构建产物。启用前应验证签名错误、断网和取消安装时旧版仍可使用。
+## Open questions
 
-仓库声明最低 Rust 1.92，CI 使用 1.100.1。新增插件时核对最低 Rust 版本，避免本地和 CI 的编译要求不一致。
+- [Window state](https://v2.tauri.app/plugin/window-state/) should preserve full work-area height on startup and restore only a valid display, horizontal position and width. Test disconnected monitors, scaling changes and minimized launch.
+- [System notifications](https://v2.tauri.app/plugin/notification/) could announce transfer completion and device disconnects. Keep phone notification contents, codes and file names off the lock screen. Verify on an installed Windows build.
+- [Signed updates](https://v2.tauri.app/plugin/updater/) need a version manifest, platform installers and a dedicated update signature. CI currently uploads build artifacts only. Verify that a bad signature, loss of connectivity or cancellation leaves the previous app usable.
+
+The repository declares Rust 1.92 as its minimum. CI uses 1.100.1. Check the minimum Rust version before adding plugins so local and CI requirements stay aligned.

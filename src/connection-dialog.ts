@@ -1,3 +1,4 @@
+import { t } from '../remote/i18n.mjs'
 import { transports } from './api'
 import type { DeviceConnection } from './connection'
 import type { Devices } from './device'
@@ -7,16 +8,16 @@ import { body, button, check, close, el, field, foot, icon, input, note, show, t
 
 export function connectionDialog(devices: Devices, connection: DeviceConnection, wireless = false) {
   const state = connection.state
-  const active = show('连接设备')
+  const active = show(t('Connect device'))
   const tabs = el('div', 'tabs')
   const usb = button(
-    '设备列表',
+    t('Devices'),
     () => devices.connectDialog(false),
     wireless ? 'tab' : 'tab active',
     'Cable',
   )
   const wifi = button(
-    '无线调试',
+    t('Wireless debugging'),
     () => devices.connectDialog(true),
     wireless ? 'tab active' : 'tab',
     'Wifi',
@@ -36,33 +37,46 @@ export function connectionDialog(devices: Devices, connection: DeviceConnection,
     text.append(el('strong', '', d.model), el('small', '', d.serial + ' · ' + transports[d.transport]))
     row.append(icon(d.transport === 'wireless' ? 'Wifi' : 'Smartphone'), text)
     if (d.state !== 'device')
-      row.append(el('small', '', d.state === 'unauthorized' ? '等待授权' : d.state))
+      row.append(el('small', '', d.state === 'unauthorized' ? t('Awaiting approval') : d.state))
     else row.append(icon(d.serial === devices.current ? 'Check' : 'ChevronRight'))
     list.append(row)
   }
   if (!list.childElementCount)
     list.append(
       note(
-        '未检测到设备。使用支持数据传输的 USB 线连接手机，打开开发者选项中的 USB 调试，然后在手机上允许连接。',
+        t(
+          'No devices found. Use a USB data cable, enable USB debugging in Developer options, then approve this computer on your phone.',
+        ),
         'callout',
       ),
     )
-  if (state?.selected) list.append(button('恢复自动选择', () => select(null), 'btn flat', 'RefreshCw'))
+  if (state?.selected)
+    list.append(button(t('Select automatically'), () => select(null), 'btn flat', 'RefreshCw'))
   body.append(
     list,
-    note('自动选择只在一台设备在线时生效。手动选定后会等待该设备重连。'),
+    note(
+      t(
+        'Auto-select works with a single online device. A manual selection waits for that phone to reconnect.',
+      ),
+    ),
     ...screenFields(devices),
     ...(state?.supportsDrop
-      ? [note('连接后可将文件拖入桌面窗口，普通文件保存到手机「下载」，APK 自动安装。')]
+      ? [
+          note(
+            t(
+              'Drop files onto the desktop window to send them to Downloads. APKs install automatically.',
+            ),
+          ),
+        ]
       : []),
   )
   const serial = devices.selected
   foot.append(
-    button('连接设置', () => settings(devices, 'network'), 'btn flat', 'Settings2'),
+    button(t('Connection settings'), () => settings(devices, 'network'), 'btn flat', 'Settings2'),
     ...(serial
       ? [
           button(
-            '重连当前手机',
+            t('Reconnect phone'),
             async () => {
               await devices.reconnect(serial)
               if (active()) close()
@@ -73,7 +87,7 @@ export function connectionDialog(devices: Devices, connection: DeviceConnection,
         ]
       : []),
     button(
-      '刷新列表',
+      t('Refresh list'),
       async () => {
         await devices.refresh()
         if (active()) devices.connectDialog(false)
@@ -86,12 +100,12 @@ export function connectionDialog(devices: Devices, connection: DeviceConnection,
 
 function wirelessForm(devices: Devices, connection: DeviceConnection, active: () => boolean) {
   const state = connection.state
-  const address = input('IP 地址和连接端口', state?.wireless ?? '')
-  const remember = check('记住此连接地址，断线后自动重试', !!state?.wireless)
+  const address = input(t('IP address and connection port'), state?.wireless ?? '')
+  const remember = check(t('Remember this address and reconnect automatically'), !!state?.wireless)
   const found = el('div', 'candidates')
   body.append(
-    note('在手机的「开发者选项 → 无线调试」中查看地址。首次使用请先配对。'),
-    field('连接地址', address),
+    note(t('Find the address in Developer options → Wireless debugging. Pair first on a new computer.')),
+    field(t('Connection address'), address),
     found,
     remember.holder,
     ...screenFields(devices),
@@ -114,17 +128,21 @@ function wirelessForm(devices: Devices, connection: DeviceConnection, active: ()
     })
     .catch(() => {})
   const details = el('details')
-  details.append(el('summary', '', '首次连接 · 使用配对码'))
-  const pairAddress = input('IP 地址和配对端口')
-  const code = input('六位配对码', '', 'password')
+  details.append(el('summary', '', t('First connection · Pair with a code')))
+  const pairAddress = input(t('IP address and pairing port'))
+  const code = input(t('Six-digit pairing code'), '', 'password')
   code.maxLength = 6
   code.inputMode = 'numeric'
   details.append(
-    note('点手机上的「使用配对码配对设备」。配对端口通常与连接端口不同。'),
-    field('配对地址', pairAddress),
-    field('配对码', code),
+    note(
+      t(
+        'Tap “Pair device with pairing code” on your phone. The pairing and connection ports usually differ.',
+      ),
+    ),
+    field(t('Pairing address'), pairAddress),
+    field(t('Pairing code'), code),
     button(
-      '配对',
+      t('Pair'),
       async () => {
         const value = code.value
         code.value = ''
@@ -133,7 +151,7 @@ function wirelessForm(devices: Devices, connection: DeviceConnection, active: ()
           details.open = false
           address.focus()
         }
-        toast('配对成功，请填写连接端口')
+        toast(t('Paired. Enter the connection port.'))
       },
       'btn',
       'Check',
@@ -143,7 +161,7 @@ function wirelessForm(devices: Devices, connection: DeviceConnection, active: ()
   if (state?.wireless)
     foot.append(
       button(
-        '停止自动重连',
+        t('Stop auto-reconnect'),
         async () => {
           await connection.forgetWireless()
           if (active()) devices.connectDialog(true)
@@ -152,11 +170,11 @@ function wirelessForm(devices: Devices, connection: DeviceConnection, active: ()
       ),
     )
   const connect = button(
-    '连接',
+    t('Connect'),
     async () => {
       await connection.connectWireless(address.value, remember.control.checked)
       if (active()) close()
-      toast('无线设备已连接')
+      toast(t('Wireless device connected'))
     },
     'btn primary',
     'Wifi',

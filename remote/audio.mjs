@@ -1,3 +1,4 @@
+import { onLanguageChange, t } from './i18n.mjs'
 // Device output only. The transport stays up across quality/codec changes.
 // Keep the browser's audio clock running continuously across incoming packets.
 const names = { opus: 'Opus', aac: 'AAC', raw: 'PCM' }
@@ -19,7 +20,7 @@ export async function audioCodecs(Decoder) {
 }
 
 export function pcmBuffer(context, bytes) {
-  if (!bytes.byteLength || bytes.byteLength % 4) throw Error('无效的立体声数据')
+  if (!bytes.byteLength || bytes.byteLength % 4) throw Error(t('Invalid stereo data'))
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const buffer = context.createBuffer(2, bytes.byteLength / 4, 48000)
   for (let ch = 0; ch < 2; ch++) {
@@ -110,9 +111,9 @@ function openDecoder(context, codec, play, error) {
       if (decoder && decoder.state !== 'closed') decoder.close()
     },
     packet(data) {
-      if (!(data instanceof ArrayBuffer) || data.byteLength <= 12) throw Error('无效的音频数据')
+      if (!(data instanceof ArrayBuffer) || data.byteLength <= 12) throw Error(t('Invalid audio data'))
       const header = new DataView(data)
-      if (header.getUint32(8) !== data.byteLength - 12) throw Error('音频包长度异常')
+      if (header.getUint32(8) !== data.byteLength - 12) throw Error(t('Unexpected audio packet length'))
       const bytes = new Uint8Array(data, 12)
       if (header.getUint8(0) & 0x40) {
         // Opus is raw packets, not an Ogg container. AAC requires its ASC.
@@ -166,16 +167,22 @@ export function bindSound({
     generation = 0
   const wanted = () => select.value === 'remote'
   const supported = globalThis.AudioContext || globalThis.webkitAudioContext
-  function status(mode, text) {
+  let describe
+  onLanguageChange(() => {
+    if (describe) status(info.dataset.mode, describe)
+  })
+  function status(mode, label) {
+    describe = label
+    const text = label()
     info.textContent = text
     info.dataset.mode = shortcut.dataset.mode = mode
     retry.hidden = mode !== 'error' && mode !== 'blocked'
-    retry.textContent = mode === 'blocked' ? '开启声音' : '重试声音'
+    retry.textContent = mode === 'blocked' ? t('Enable audio') : t('Retry audio')
     const action = !supported
-      ? '查看声音不可用的原因'
+      ? t('Why audio is unavailable')
       : mode === 'playing' || mode === 'loading'
-        ? '切到手机播放'
-        : '在此设备播放'
+        ? t('Play on phone')
+        : t('Play here')
     shortcut.title = supported ? text + ' · ' + action : text
     shortcut.setAttribute('aria-label', action)
     if (renderIcon) renderIcon(mode === 'playing')
@@ -186,9 +193,10 @@ export function bindSound({
     if (!supported) {
       select.value = 'phone'
       select.disabled = true
-      status('unsupported', '当前环境不支持在此设备播放，声音留在手机上')
-    } else if (!wanted()) status('phone', '声音留在 Android 手机上播放')
-    else status('waiting', '投屏后在此设备播放，Android 手机停止外放')
+      status('unsupported', () => t('Audio playback is unavailable here. Sound stays on your phone.'))
+    } else if (!wanted()) status('phone', () => t('Audio plays on your Android phone'))
+    else
+      status('waiting', () => t('Audio will play here instead of on your phone when streaming starts.'))
   }
   function closeStream() {
     generation++
@@ -221,12 +229,12 @@ export function bindSound({
     release()
     failed = true
     status('error', message)
-    toast(message)
+    toast(message())
   }
   function connect(codecs, retryConnection = true) {
     if (!ready || !wanted() || document.hidden || context?.state !== 'running') return
     const codec = codecs[0]
-    if (!codec) return error('无法转发手机声音，画面可继续使用')
+    if (!codec) return error(() => t("Can't forward audio. Video is still available."))
     if (previousType === undefined && navigator.audioSession) {
       try {
         previousType = navigator.audioSession.type
@@ -235,7 +243,7 @@ export function bindSound({
         /* Web Audio still works without the audio session API. */
       }
     }
-    status('loading', '正在连接手机声音…')
+    status('loading', () => t('Connecting audio…'))
     const id = ++generation
     const next = () => {
       if (generation !== id) return
@@ -260,7 +268,10 @@ export function bindSound({
             playing = true
             status(
               'playing',
-              '此设备播放 · ' + names[codec] + (codec === 'raw' ? ' · 约 1.54 Mbps' : ' · 96 kbps'),
+              () =>
+                t('Playing here · ') +
+                names[codec] +
+                (codec === 'raw' ? t(' · about 1.54 Mbps') : ' · 96 kbps'),
             )
           }
           const now = context.currentTime
@@ -273,7 +284,7 @@ export function bindSound({
       )
       const receive = (data) => {
         if (generation !== id) return
-        if (data === 'busy') return error('另一个窗口正在播放手机声音')
+        if (data === 'busy') return error(() => t('Another window is playing audio from this phone'))
         if (data === 'unavailable') return next()
         try {
           decoder.packet(data)
@@ -283,9 +294,9 @@ export function bindSound({
       }
       const disconnected = () => {
         if (id !== generation) return
-        if (!playing || !retryConnection) return error('声音连接已断开，可在设置中重试')
+        if (!playing || !retryConnection) return error(() => t('Audio disconnected. Retry in settings.'))
         closeStream()
-        status('loading', '正在重新连接声音…')
+        status('loading', () => t('Reconnecting audio…'))
         opening = true
         fallback = setTimeout(() => {
           opening = false
@@ -302,7 +313,7 @@ export function bindSound({
     if (!ready || !context || !wanted() || document.hidden || failed) return
     if (context.state !== 'running') {
       closeStream()
-      status('blocked', '请点按页面开启远端声音')
+      status('blocked', () => t('Tap to enable remote audio'))
       return
     }
     if (output || opening) return
@@ -327,7 +338,7 @@ export function bindSound({
       if (gesture && context.state !== 'running') void context.resume().catch(() => {})
       update()
     } catch {
-      error('当前浏览器无法启动声音，请重试')
+      error(() => t("Your browser couldn't start audio. Try again."))
     }
   }
   function choose(choice) {

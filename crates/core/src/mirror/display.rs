@@ -41,7 +41,10 @@ impl Displays {
         }
         let (_, mut socket, child) = Channels::Display.connect(&host.adb, serial).await?;
         let asleep = host.adb.screen_asleep(serial).await?;
-        ensure!(host.target(None).await? == serial, "目标手机已切换");
+        ensure!(
+            host.target(None).await? == serial,
+            "The selected phone changed."
+        );
         timeout(
             Duration::from_secs(2),
             socket.write_all(&blank_packet(asleep)),

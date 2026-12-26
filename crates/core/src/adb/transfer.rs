@@ -12,10 +12,10 @@ fn file_name(path: &Path) -> Result<&str> {
     let name = path
         .file_name()
         .and_then(OsStr::to_str)
-        .context("文件名无效")?;
+        .context("Invalid file name.")?;
     ensure!(
         !name.contains(['/', '\\']) && !name.chars().any(char::is_control),
-        "文件名含有不支持的字符"
+        "The file name contains unsupported characters."
     );
     Ok(name)
 }
@@ -40,18 +40,21 @@ impl Adb {
     /// A native desktop drop supplies the local path. Never open the installed app.
     pub async fn transfer_file(&self, serial: &str, source: &Path) -> Result<String> {
         let name = file_name(source)?;
-        ensure!(source.is_absolute(), "请选择本机文件");
+        ensure!(source.is_absolute(), "Select a local file.");
         let metadata = tokio::fs::symlink_metadata(source)
             .await
-            .context("无法读取文件")?;
-        ensure!(metadata.is_file(), "仅支持普通文件，请勿拖入文件夹或链接");
+            .context("Could not read the file.")?;
+        ensure!(
+            metadata.is_file(),
+            "Drop regular files only. Folders and links are unsupported."
+        );
         // Allow slow wireless transfers as well as time for the Android install prompt.
         let seconds = 180 + (metadata.len() / (256 * 1024)).min(7200);
         if is_apk(source) {
             self.install_apk(serial, source, seconds).await?;
             return Ok(name.to_owned());
         }
-        ensure!(name.len() <= 255, "文件名过长，请缩短后重试");
+        ensure!(name.len() <= 255, "Shorten the file name and try again.");
         self.shell(serial, &["mkdir", "-p", "/sdcard/Download"])
             .await?;
         let tmp = format!("/sdcard/Download/.aaphone-{}.part", Uuid::new_v4().simple());
@@ -71,11 +74,11 @@ impl Adb {
                     Some(&format!("{tmp}\n{name}\n")),
                 )
                 .await
-                .context("无法保存到手机「下载」目录")?;
+                .context("Could not save the file to Downloads on the phone.")?;
             let saved = String::from_utf8(bytes)?;
             ensure!(
                 !saved.is_empty() && saved.len() <= 255 && !saved.contains('/'),
-                "手机未返回保存结果"
+                "The phone did not confirm the transfer."
             );
             Ok(saved)
         }

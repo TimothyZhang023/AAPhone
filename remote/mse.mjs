@@ -1,3 +1,4 @@
+import { t } from './i18n.mjs'
 import { presentedFrames } from './display.mjs'
 
 // scrcpy stores 61 bits of microsecond time below the three packet flags.
@@ -90,7 +91,7 @@ function units(bytes) {
     i++
   }
   if (start >= 0 && start < bytes.length) parts.push(bytes.subarray(start))
-  if (!parts.length) throw Error('缺少视频数据')
+  if (!parts.length) throw Error(t('Missing video data'))
   return parts
 }
 
@@ -106,7 +107,7 @@ function hevcConfiguration(parts) {
         group.some((n) => n.length < 3 || n.length > 65535 || !(n[1] & 7) || n[0] & 128),
     )
   )
-    throw Error('缺少有效的 H.265 VPS、SPS 或 PPS')
+    throw Error(t('Missing or invalid H.265 VPS, SPS or PPS'))
   const sps = sets[1][0]
   const rbsp = zeros(sps.length - 2)
   let length = 0
@@ -115,7 +116,7 @@ function hevcConfiguration(parts) {
     rbsp[length++] = sps[i]
   }
   const layers = (rbsp[0] >> 1) & 7
-  if (length < 14 || layers > 6) throw Error('H.265 SPS 无效')
+  if (length < 14 || layers > 6) throw Error(t('Invalid H.265 SPS'))
   // general_profile_space through general_level_idc form a contiguous
   // 12-byte block. Only the codec string reverses the compatibility bits.
   const profile = rbsp.subarray(1, 13)
@@ -137,14 +138,14 @@ function hevcConfiguration(parts) {
   // Skip optional sub-layer profiles before the Exp-Golomb-coded SPS fields.
   let pos = 13 * 8
   function read(n) {
-    if (pos + n > length * 8) throw Error('H.265 SPS 已截断')
+    if (pos + n > length * 8) throw Error(t('Truncated H.265 SPS'))
     let value = 0
     for (let i = 0; i < n; i++, pos++) value = value * 2 + ((rbsp[pos >> 3] >> (7 - (pos & 7))) & 1)
     return value
   }
   function ue() {
     let n = 0
-    while (!read(1)) if (++n > 30) throw Error('H.265 SPS 参数无效')
+    while (!read(1)) if (++n > 30) throw Error(t('Invalid H.265 SPS parameters'))
     return 2 ** n - 1 + read(n)
   }
   if (layers) {
@@ -171,7 +172,7 @@ function hevcConfiguration(parts) {
     lumaDepth > 7 ||
     chromaDepth > 7
   )
-    throw Error('H.265 SPS 参数超出范围')
+    throw Error(t('H.265 SPS parameters out of range'))
   const temporal = ((layers + 1) << 3) | ((rbsp[0] & 1) << 2)
   return { type: 'hvc1', codec, profile, sets, chroma, lumaDepth, chromaDepth, temporal }
 }
@@ -180,11 +181,11 @@ const nalType = (n) => (n[0] >> 1) & 63
 export function configuration(bytes, format = 'h264') {
   const parts = units(bytes)
   if (format === 'h265') return hevcConfiguration(parts)
-  if (format !== 'h264') throw Error('不支持的视频编码')
+  if (format !== 'h264') throw Error(t('Unsupported video codec'))
   const sps = parts.find((n) => (n[0] & 31) === 7)
   const pps = parts.find((n) => (n[0] & 31) === 8)
   if (!sps || sps.length < 4 || !pps || sps.length > 65535 || pps.length > 65535)
-    throw Error('缺少 H.264 参数')
+    throw Error(t('Missing H.264 parameters'))
   const profile = sps.subarray(1, 4)
   const codec = 'avc1.' + Array.from(profile, (b) => b.toString(16).padStart(2, '0')).join('')
   return { type: 'avc1', codec, sps, pps, profile }
@@ -211,7 +212,8 @@ function decoderRecord({ type, sps, pps, profile, sets, chroma, lumaDepth, chrom
 }
 
 export function initialization(config, width, height) {
-  if (!(width > 0 && width <= 8192 && height > 0 && height <= 8192)) throw Error('缺少画面尺寸')
+  if (!(width > 0 && width <= 8192 && height > 0 && height <= 8192))
+    throw Error(t('Missing video dimensions'))
   const sampleEntry = box(
     config.type,
     zeros(6),
@@ -293,7 +295,7 @@ export function fragment(bytes, key, sequence, dts, duration, type = 'avc1') {
   let parts = units(bytes)
   if (type === 'hvc1') {
     parts = parts.filter((n) => nalType(n) < 32 || nalType(n) > 34)
-    if (!parts.length || parts.some((n) => n.length < 2)) throw Error('缺少 H.265 图像')
+    if (!parts.length || parts.some((n) => n.length < 2)) throw Error(t('Missing H.265 frame'))
   }
   const size = parts.reduce((n, part) => n + 4 + part.length, 0)
   const sample = fragmentHeader(key, sequence, dts, duration, size)
@@ -313,7 +315,8 @@ export function playVideo(video, config, width, height, fps, present, fail) {
   const Source = mediaSource()
   const name = config.type === 'hvc1' ? 'H.265' : 'H.264'
   const mime = 'video/mp4; codecs="' + config.codec + '"'
-  if (!Source?.isTypeSupported(mime)) throw Error('浏览器无法直接播放这路 ' + name)
+  if (!Source?.isTypeSupported(mime))
+    throw Error(t("This browser can't play this {0} stream directly", name))
   const source = new Source()
   let init = initialization(config, width, height)
   const queue = []
@@ -329,7 +332,7 @@ export function playVideo(video, config, width, height, fps, present, fail) {
   let pruneAt = 12
   const url = URL.createObjectURL(source)
   const error = () => {
-    if (!closed) fail('浏览器无法播放这路 ' + name)
+    if (!closed) fail(t("This browser can't play this {0} stream", name))
   }
   function append() {
     if (closed || !buffer || buffer.updating) return

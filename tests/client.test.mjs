@@ -20,10 +20,10 @@ test('only a current, authenticated request can expire the browser session', asy
   const previous = client.api('status')
   state.revision++
   response.resolve(new Response(null, { status: 401 }))
-  await assert.rejects(previous, /登录已过期/)
-  await assert.rejects(client.api('login', {}), /访问密码不正确/)
+  await assert.rejects(previous, /session expired/)
+  await assert.rejects(client.api('login', {}), /Incorrect password/)
   assert.equal(state.expirations, 0)
-  await assert.rejects(client.api('status'), /登录已过期/)
+  await assert.rejects(client.api('status'), /session expired/)
   assert.equal(state.expirations, 1)
 })
 
@@ -65,5 +65,5 @@ test('a failed input is reported once, never replayed, and does not block the qu
   assert.deepEqual(await Promise.all([first, next]), [false, true])
   assert.equal(request.mock.callCount(), 2)
   assert.equal(state.messages.length, 1)
-  assert.match(state.messages[0], /连接中断/)
+  assert.match(state.messages[0], /Connection lost/)
 })

@@ -44,7 +44,9 @@ fn orientations(landscape: bool) -> [Mode; 4] {
 
 fn parse(reply: &str) -> Result<Rotation> {
     let mut lines = reply.lines().map(str::trim);
-    let mode = lines.next().context("设备未报告旋转状态")?;
+    let mode = lines
+        .next()
+        .context("The device did not report its rotation.")?;
     let forced = match lines.next() {
         Some("enabled") => Some(true),
         Some("default" | "disabled") => Some(false),
@@ -71,7 +73,8 @@ fn parse(reply: &str) -> Result<Rotation> {
             };
         }
     }
-    let natural_landscape = natural_landscape.context("无法判断设备的自然方向")?;
+    let natural_landscape =
+        natural_landscape.context("Could not determine the natural orientation.")?;
     let options = orientations(natural_landscape);
     let mode = match mode {
         "free" => Mode::Auto,
@@ -79,7 +82,7 @@ fn parse(reply: &str) -> Result<Rotation> {
         "lock 1" => options[1],
         "lock 2" => options[2],
         "lock 3" => options[3],
-        _ => bail!("此设备不支持系统方向控制"),
+        _ => bail!("This device does not support system orientation controls."),
     };
     Ok(Rotation {
         mode,
@@ -102,12 +105,15 @@ impl Adb {
     pub async fn rotation(&self, serial: &str, change: Change) -> Result<Rotation> {
         let initial = self.read_rotation(serial).await?;
         let Some(mode) = change.mode else {
-            ensure!(change.force.is_none(), "先指定需要锁定的方向");
+            ensure!(
+                change.force.is_none(),
+                "Choose an orientation to lock first."
+            );
             return Ok(initial);
         };
         ensure!(
             mode != Mode::Auto || change.force != Some(true),
-            "自动旋转不能强制锁定"
+            "Auto-rotate cannot be force-locked."
         );
         let force = if mode == Mode::Auto {
             Some(false)
@@ -116,11 +122,13 @@ impl Adb {
         };
         ensure!(
             force != Some(true) || initial.forced.is_some(),
-            "设备不支持覆盖应用方向"
+            "This device cannot override app orientation."
         );
         let expected = match mode {
             Mode::Auto => Mode::Auto,
-            Mode::Lock => initial.actual.context("无法判断主屏幕当前方向")?,
+            Mode::Lock => initial
+                .actual
+                .context("Could not determine the main display orientation.")?,
             other => other,
         };
         let args = if expected == Mode::Auto {
@@ -129,7 +137,7 @@ impl Adb {
             let i = orientations(initial.natural_landscape)
                 .iter()
                 .position(|m| *m == expected)
-                .context("无法设置此方向")?;
+                .context("Cannot set this orientation.")?;
             ["lock 0", "lock 1", "lock 2", "lock 3"][i]
         };
         self.shell(serial, &["wm", "user-rotation", "-d", "0", args])
@@ -143,9 +151,15 @@ impl Adb {
         }
         tokio::time::sleep(Duration::from_millis(220)).await;
         let current = self.read_rotation(serial).await?;
-        ensure!(current.mode == expected, "系统未应用方向设置");
+        ensure!(
+            current.mode == expected,
+            "Android did not apply the orientation."
+        );
         if let (Some(actual), Some(wanted)) = (current.forced, force) {
-            ensure!(actual == wanted, "系统未应用强制锁定");
+            ensure!(
+                actual == wanted,
+                "Android did not force the orientation lock."
+            );
         }
         Ok(current)
     }

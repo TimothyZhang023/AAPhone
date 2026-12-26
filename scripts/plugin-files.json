@@ -1,11 +1,17 @@
 {
   "portableDocs": [
     "README.md",
+    "README.zh-CN.md",
     "docs/guide.md",
+    "docs/guide.zh-CN.md",
     "docs/architecture.md",
+    "docs/architecture.zh-CN.md",
     "docs/development.md",
+    "docs/development.zh-CN.md",
     "docs/mcp.md",
+    "docs/mcp.zh-CN.md",
     "docs/tauri.md",
+    "docs/tauri.zh-CN.md",
     "crates/core/assets/scrcpy-LICENSE.txt"
   ],
   "local": [

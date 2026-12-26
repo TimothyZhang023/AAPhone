@@ -10,12 +10,15 @@ impl Host {
         let settings = self.db.settings()?;
         let pinned = settings.selected.as_deref();
         if pinned == Some(serial) && !devices.iter().any(|d| d.serial == serial) {
-            ensure!(endpoint(serial).is_ok(), "请检查所选手机的 USB 连接");
+            ensure!(
+                endpoint(serial).is_ok(),
+                "Check the USB connection to the selected phone."
+            );
             self.adb.connect(serial).await?;
             return Ok(());
         }
         let device = selected(&devices, pinned)?;
-        ensure!(device.serial == serial, "目标手机已切换");
+        ensure!(device.serial == serial, "The selected phone changed.");
         self.adb
             .run(Some(&device.serial), &["reconnect"], 10, None)
             .await?;

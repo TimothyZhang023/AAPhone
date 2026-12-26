@@ -46,7 +46,7 @@ impl Host {
         let devices = self.adb.devices().await?;
         let settings = self.db.settings()?;
         let active = adb::selected(&devices, settings.selected.as_deref())?;
-        ensure!(active.serial == expected, "目标手机已切换");
+        ensure!(active.serial == expected, "The selected phone changed.");
         Ok(active.clone())
     }
 }

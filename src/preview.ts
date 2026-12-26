@@ -1,3 +1,4 @@
+import { onLanguageChange, t } from '../remote/i18n.mjs'
 import { DesktopDecoder } from './decoder'
 import { desktopSound } from './sound'
 import { mediaSource } from '../remote/mse.mjs'
@@ -82,6 +83,16 @@ export class Preview {
     private readonly screenFields: () => HTMLElement[],
   ) {
     resolutionMenu(quality)
+    onLanguageChange(() => {
+      resolutionMenu(quality)
+      const focused = document.body.classList.contains('focus')
+      setIcon(
+        $('focus'),
+        focused ? 'Minimize' : 'Maximize',
+        focused ? t('Exit focus mode') : t('Focus mode'),
+      )
+      this.paintStatus()
+    })
     this.panels(0)
     window.addEventListener('resize', () =>
       this.panels(this.serial ? this.lastSize[0] / this.lastSize[1] : 0),
@@ -97,7 +108,7 @@ export class Preview {
         suspend = window.setTimeout(() => {
           if (document.hidden && (this.ready || this.mode === 'starting')) {
             this.stop()
-            this.indicate('hidden', '桌面预览已隐藏')
+            this.indicate('hidden', 'Preview hidden')
           }
         }, 1500)
       } else if (!this.minimized && this.mode === 'hidden') void this.start()
@@ -128,13 +139,13 @@ export class Preview {
   private settings() {
     const serial = this.serial
     if (!serial) return
-    const active = show('投屏与方向设置')
+    const active = show(t('Display and rotation'))
     const mode = el('select', 'field')
     mode.id = 'stream-mode'
     mode.append(
-      new Option('H.264 直传', 'direct'),
-      new Option('H.265 直传', 'h265'),
-      new Option('截图模式', 'still'),
+      new Option(t('H.264 direct'), 'direct'),
+      new Option(t('H.265 direct'), 'h265'),
+      new Option(t('Snapshots'), 'still'),
     )
     mode.value = this.still ? 'still' : this.codec === 'h265' ? 'h265' : 'direct'
     const resolution = el('select', 'field')
@@ -172,43 +183,61 @@ export class Preview {
         }
     const select = el('select', 'field')
     select.id = 'rotation'
-    const { control: force, holder } = check('覆盖应用指定的方向')
+    const { control: force, holder } = check(t("Override the app's preferred orientation"))
     force.id = 'force-rotation'
-    const apply = el('button', 'btn primary', '应用')
+    const apply = el('button', 'btn primary', t('Apply'))
     apply.id = 'apply-rotation'
-    const status = note('正在读取手机方向…')
+    const status = note(t('Reading phone rotation…'))
     status.id = 'rotation-status'
     status.setAttribute('role', 'status')
     const details = note('')
     details.id = 'stream-details'
     body.append(
-      field('传输模式', mode),
-      field('分辨率', resolution),
-      field('目标码率', bitrate),
-      field('帧率上限', fps),
+      field(t('Video mode'), mode),
+      field(t('Resolution'), resolution),
+      field(t('Target bitrate'), bitrate),
+      field(t('Max frame rate'), fps),
       ...(!this.still && quality.value === 'window'
-        ? [note('随窗口按实际显示像素选择分辨率。缩小窗口可减少手机编码量，帧率上限不变。')]
+        ? [
+            note(
+              t(
+                'Fit uses the displayed pixel size. A smaller window reduces work on your phone at the same frame rate.',
+              ),
+            ),
+          ]
         : this.route === 'USB' && !this.still
-          ? [note('USB 默认 1600 px、60 FPS。选择「随窗口」可减少小窗口的编码量，也可手动选择原画。')]
+          ? [
+              note(
+                t(
+                  'USB defaults to 1600 px at 60 FPS. Choose Fit for a smaller window or Native for full resolution.',
+                ),
+              ),
+            ]
           : []),
       details,
       note(
         this.still
-          ? '截图模式每秒更新约一次，仅本次开启。'
+          ? t('Snapshots refresh about once per second for this session.')
           : this.codec === 'h265'
-            ? '手机硬件可能对齐画面尺寸。自动码率最低 ' + minAutoMbps + ' Mbps。手动码率保持固定。'
-            : '自动码率随分辨率和帧率调整，最低 ' + minAutoMbps + ' Mbps。手动码率保持固定。',
+            ? t(
+                'The phone may align frame dimensions. Automatic bitrate targets at least {0} Mbps. Manual bitrate stays fixed.',
+                minAutoMbps,
+              )
+            : t(
+                'Automatic bitrate follows resolution and frame rate, with a minimum of {0} Mbps. Manual bitrate stays fixed.',
+                minAutoMbps,
+              ),
       ),
       ...this.sound.fields(),
       ...this.screenFields(),
-      field('手机方向', select),
+      field(t('Phone rotation'), select),
       holder,
       status,
     )
     this.updateDetails()
-    foot.append(button('关闭', close), apply)
+    foot.append(button(t('Close'), close), apply)
     const refresh = rotationPanel({ select, force, apply, status }, (change) => {
-      if (!active() || this.serial !== serial) throw new Error('手机已切换')
+      if (!active() || this.serial !== serial) throw new Error(t('Phone changed'))
       return call<Rotation>('phone_rotation', { serial, change })
     })
     void refresh()
@@ -239,18 +268,18 @@ export class Preview {
   private focus() {
     this.input.cancel()
     const on = document.body.classList.toggle('focus')
-    setIcon($('focus'), on ? 'Minimize' : 'Maximize', on ? '退出专注模式' : '专注模式')
+    setIcon($('focus'), on ? 'Minimize' : 'Maximize', on ? t('Exit focus mode') : t('Focus mode'))
   }
 
   setDevice(serial: string | null, minimized: boolean, transport?: Device['transport']) {
-    this.route = transport === 'usb' ? 'USB' : transport === 'wireless' ? '无线 ADB' : 'ADB'
+    this.route = transport === 'usb' ? 'USB' : transport === 'wireless' ? 'Wireless ADB' : 'ADB'
     this.minimized = minimized
     // Restore only the selected device, even when the user switched
     // devices while this window was minimized.
     if (this.serial === serial) {
       if (minimized && (this.ready || this.mode === 'starting')) {
         this.stop()
-        this.indicate('hidden', '桌面预览已隐藏')
+        this.indicate('hidden', 'Preview hidden')
       } else if (!minimized && !document.hidden && this.mode === 'hidden') void this.start()
       return
     }
@@ -265,7 +294,7 @@ export class Preview {
     $('offline').hidden = !!serial
     if (!serial) {
       this.panels(0)
-      this.indicate('offline', '等待连接')
+      this.indicate('offline', 'Waiting')
       return
     }
     quality.value = this.resolutions.get(this.route) ?? (this.route === 'USB' ? '1600' : '0')
@@ -306,25 +335,34 @@ export class Preview {
 
   private pause() {
     this.stop()
-    this.indicate('paused', '已暂停')
+    this.indicate('paused', 'Paused')
   }
 
-  private indicate(mode: Mode, message: string) {
+  private statusKey = 'Waiting'
+
+  private indicate(mode: Mode, key: string) {
     this.mode = mode
-    this.updateDetails()
+    this.statusKey = key
+    this.paintStatus()
     const live = this.ready
     if (live) this.sound.present()
     else if (mode === 'starting') this.sound.switching()
     else this.sound.stop()
     viewport.classList.toggle('ready', live)
     $('stream-state').classList.toggle('online', live)
+  }
+
+  private paintStatus() {
+    const mode = this.mode
+    const message = t(this.statusKey, t(this.route))
+    this.updateDetails()
     streamLabel.textContent = message
     setIcon(
       pauseButton,
       mode === 'paused' ? 'Play' : 'Pause',
-      mode === 'paused' ? '恢复投屏' : '暂停投屏',
+      mode === 'paused' ? t('Resume stream') : t('Pause stream'),
     )
-    veil.hidden = live || mode === 'offline'
+    veil.hidden = this.ready || mode === 'offline'
     if (!veil.hidden) {
       veil.replaceChildren(
         mode === 'paused'
@@ -340,8 +378,8 @@ export class Preview {
             'span',
             'stream-help',
             this.codec === 'h265'
-              ? '请检查手机和电脑是否支持 H.265，或在投屏设置中切回 H.264。'
-              : '请重试，或在投屏设置中手动选择截图模式。',
+              ? t('Check that both devices support H.265 or switch to H.264 in display settings.')
+              : t('Retry or switch to Snapshots in display settings.'),
           ),
         )
     }
@@ -359,17 +397,17 @@ export class Preview {
             this.maxFps,
             this.effective ? this.effective.bitrate / 1_000_000 : this.mbps,
           ) +
-          (quality.value === 'window' ? ' · 随窗口' : '') +
-          (this.effective?.sharedSize ? ' · 复用网页视频' : '') +
+          (quality.value === 'window' ? t(' · Fit') : '') +
+          (this.effective?.sharedSize ? t(' · Shared with web') : '') +
           (this.effective && this.effective.fps < this.maxFps
-            ? ' · 远程优先，本机上限 ' + this.effective.fps + ' FPS'
+            ? t(' · Web priority, local limit {0} FPS', this.effective.fps)
             : '')
         : ''
     const policy = this.decoder?.media
-      ? '系统播放器 · MSE'
+      ? t('System player · MSE')
       : this.decoder?.acceleration === 'prefer-hardware'
-        ? '优先硬解'
-        : '系统自动选择解码器'
+        ? t('Hardware preferred')
+        : t('System-selected decoder')
     if (summary) streamLabel.title = 'scrcpy · ' + summary + ' · ' + policy
     if (details) {
       details.hidden = !summary
@@ -426,10 +464,10 @@ export class Preview {
     const serial = this.serial,
       id = this.id
     if (document.hidden || this.minimized) {
-      this.indicate('hidden', '桌面预览已隐藏')
+      this.indicate('hidden', 'Preview hidden')
       return
     }
-    this.indicate('starting', '启动投屏中')
+    this.indicate('starting', 'Starting stream')
     if (quality.value === 'window') {
       this.fit()
       window.clearTimeout(this.resizeTimer)
@@ -449,18 +487,18 @@ export class Preview {
       const index = liveSince && performance.now() - liveSince > 30000 ? 0 : attempt
       if (retry && index < reconnectDelays.length) {
         this.sound.stop()
-        this.indicate('starting', '正在重新连接')
+        this.indicate('starting', 'Trying to reconnect')
         const retryId = this.id
         this.reconnectTimer = window.setTimeout(() => {
           if (retryId === this.id && this.serial === serial)
             void this.start(index + 1, acceleration, player)
         }, reconnectDelays[index])
       } else {
-        this.indicate('error', '直传失败')
+        this.indicate('error', 'Direct stream failed')
       }
     }
     try {
-      if (player && !mediaSource()) throw new Error('当前 WebView 不支持 WebCodecs 或 MSE')
+      if (player && !mediaSource()) throw new Error(t("This WebView doesn't support WebCodecs or MSE"))
       const options = {
         codec: this.codec,
         mbps: this.mbps,
@@ -480,7 +518,10 @@ export class Preview {
       }
       const expectFrame = () => {
         window.clearTimeout(this.timer)
-        this.timer = window.setTimeout(() => decoderError(new Error('未收到解码画面')), 6000)
+        this.timer = window.setTimeout(
+          () => decoderError(new Error(t('No decoded frames received'))),
+          6000,
+        )
       }
       const decoder = new DesktopDecoder(
         this.codec,
@@ -508,7 +549,7 @@ export class Preview {
             this.rate.tick(count)
             if (this.mode !== 'live') {
               liveSince = performance.now()
-              this.indicate('live', this.route + ' 直传')
+              this.indicate('live', '{0} direct')
             }
           },
         },
@@ -569,14 +610,14 @@ export class Preview {
         this.size(bitmap.width, bitmap.height)
         context.drawImage(bitmap, 0, 0)
         this.rate.tick()
-        if (this.mode !== 'still') this.indicate('still', '截图模式')
+        if (this.mode !== 'still') this.indicate('still', 'Snapshots')
       } finally {
         bitmap.close()
       }
     } catch (e) {
       if (id !== this.id) return
       this.sound.stop()
-      this.indicate('starting', '正在重新连接')
+      this.indicate('starting', 'Trying to reconnect')
       streamLabel.title = String(e)
     }
     if (this.id === id) this.timer = window.setTimeout(() => void this.snapshot(serial, id), 1000)

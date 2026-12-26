@@ -1,3 +1,5 @@
+import { t } from '../remote/i18n.mjs'
+import { diagnostic } from './diagnostics'
 import { call, desktop } from './api'
 import type { Devices } from './device'
 import { settings } from './settings'
@@ -36,13 +38,13 @@ function mark(info: LanInfo) {
   lamp.hidden = !info.running
   lamp.textContent = info.sessions ? String(info.sessions) : ''
   $('lan').title = info.running
-    ? '正在分享 ' + info.model + ' · 已登录 ' + info.sessions + ' 个浏览器'
-    : '局域网访问'
+    ? t('Sharing {0} · Signed-in browsers · {1}', info.model, info.sessions)
+    : t('LAN access')
 }
 function qr(pixels: boolean[]) {
   const side = Math.sqrt(pixels.length)
   const canvas = el('canvas', 'lan-qr')
-  canvas.setAttribute('aria-label', '浏览器网址二维码，不含密码')
+  canvas.setAttribute('aria-label', t('QR code for the web address. Does not include the password.'))
   canvas.width = canvas.height = (side + 8) * 5
   const ctx = canvas.getContext('2d')!
   ctx.fillStyle = '#fff'
@@ -70,7 +72,7 @@ export function initLan(devices: Devices) {
   }, 6000)
   window.addEventListener('pagehide', () => window.clearInterval(refresh))
   const render = async () => {
-    const active = show('局域网访问', true)
+    const active = show(t('LAN access'), true)
     const info = await current()
     if (!active()) return
     const update = async (cmd: string, args?: Record<string, unknown>) => {
@@ -78,14 +80,18 @@ export function initLan(devices: Devices) {
       mark(next)
       if (active()) await render()
     }
-    foot.append(button('端口设置', () => settings(devices, 'network'), 'btn flat', 'Settings2'))
-    if (info.problem) body.append(note(info.problem, 'callout warn'))
+    foot.append(button(t('Port settings'), () => settings(devices, 'network'), 'btn flat', 'Settings2'))
+    if (info.problem) body.append(note(diagnostic(info.problem), 'callout warn'))
     if (!info.running) {
       const serial = devices.current
       body.append(
-        note('使用同一局域网的 iPhone、iPad 或 Mac 控制当前手机。首次开启时自动生成访问密码。'),
+        note(
+          t(
+            'Control this phone from another device on the same network. AAPhone creates a password the first time you share.',
+          ),
+        ),
       )
-      if (!serial) body.append(note('请先连接并选择要分享的手机。', 'callout'))
+      if (!serial) body.append(note(t('Select a connected phone to share first.'), 'callout'))
       const select = el('select', 'field')
       for (const n of info.networks) {
         const o = el('option', '', n.ip + ' / ' + n.prefix)
@@ -93,16 +99,18 @@ export function initLan(devices: Devices) {
         select.append(o)
       }
       body.append(
-        field('允许访问的局域网', select),
+        field(t('Allowed local network'), select),
         note(
-          '仅接受所选网段和本机的 HTTPS 连接。开启后桌面程序下次启动时会恢复分享，切换手机不会转移访问权。',
+          t(
+            'Only this computer and the selected subnet can connect over HTTPS. Sharing resumes when AAPhone starts and stays tied to the original phone.',
+          ),
           'callout',
         ),
       )
-      if (!info.networks.length) body.append(note('未发现可用的局域网 IPv4 地址。'))
-      if (info.enabled) foot.append(button('关闭分享', () => update('lan_disable')))
+      if (!info.networks.length) body.append(note(t('No local IPv4 address available.')))
+      if (info.enabled) foot.append(button(t('Stop sharing'), () => update('lan_disable')))
       const enable = button(
-        '开启局域网访问',
+        t('Enable LAN access'),
         () => update('lan_enable', { ip: select.value, serial }),
         'btn primary',
         'Wifi',
@@ -117,12 +125,12 @@ export function initLan(devices: Devices) {
     const address = el('div')
     address.append(
       el('strong', 'lan-url', url),
-      note('同一局域网下扫码或在浏览器打开，二维码只包含网址。'),
-      copyButton(url, '复制网址'),
+      note(t('Scan or open the address on your local network. The QR code contains only the URL.')),
+      copyButton(url, t('Copy URL')),
     )
     share.append(address)
-    const count = line('已登录的浏览器', String(info.sessions))
-    body.append(share, line('分享的手机', info.model), count)
+    const count = line(t('Signed-in browsers'), String(info.sessions))
+    body.append(share, line(t('Shared phone'), info.model), count)
     const timer = window.setInterval(async () => {
       if (!active()) {
         clearInterval(timer)
@@ -139,9 +147,9 @@ export function initLan(devices: Devices) {
       function hide() {
         visible = false
         value.textContent = '•••• •••• •••• ••••'
-        reveal.textContent = '查看密码'
+        reveal.textContent = t('View password')
       }
-      const reveal = button('查看密码', async () => {
+      const reveal = button(t('View password'), async () => {
         if (visible) {
           hide()
           return
@@ -150,24 +158,24 @@ export function initLan(devices: Devices) {
         if (!active()) return
         value.textContent = password
         visible = true
-        reveal.textContent = '隐藏密码'
+        reveal.textContent = t('Hide password')
         window.setTimeout(hide, 30000)
       })
-      const copy = button('复制密码', async () => {
+      const copy = button(t('Copy password'), async () => {
         const secret = await call<string>('lan_password')
         if (!active()) return
         await navigator.clipboard.writeText(secret)
-        toast('密码已复制')
+        toast(t('Password copied'))
       })
       $('dialog').addEventListener('close', hide, { once: true })
       password.append(value, reveal, copy)
-    } else password.append(note('正在使用自定义密码。如有遗忘，可在下方重新设置。'))
+    } else password.append(note(t('You use a custom password. Reset it below if you forgot it.')))
     body.append(password)
     const manage = el('details', 'lan-edit')
-    manage.append(el('summary', '', '更改访问密码'))
-    const text = input('至少 12 个字符', '', 'password')
+    manage.append(el('summary', '', t('Change access password')))
+    const text = input(t('At least 12 characters'), '', 'password')
     text.autocomplete = 'new-password'
-    const repeat = input('再次输入新密码', '', 'password')
+    const repeat = input(t('Repeat the new password'), '', 'password')
     repeat.autocomplete = 'new-password'
     $('dialog').addEventListener(
       'close',
@@ -180,42 +188,56 @@ export function initLan(devices: Devices) {
     const ops = el('div', 'lan-buttons')
     const change = async (password: string | null) => {
       await update('lan_change_password', { password })
-      toast('密码已更改，已有浏览器已退出')
+      toast(t('Password changed. All browsers signed out.'))
     }
     ops.append(
-      button('生成新密码', () => change(null)),
+      button(t('Generate password'), () => change(null)),
       button(
-        '保存新密码',
+        t('Save password'),
         () => {
-          if (!text.value || text.value !== repeat.value) throw new Error('请重复输入同一新密码')
+          if (!text.value || text.value !== repeat.value)
+            throw new Error(t('Enter the same password twice'))
           return change(text.value)
         },
         'btn primary',
       ),
     )
-    manage.append(note('更改密码会断开所有浏览器。自定义密码保存后无法查看。'), text, repeat, ops)
+    manage.append(
+      note(
+        t(
+          "Changing the password signs out every browser. You can't view a custom password after saving it.",
+        ),
+      ),
+      text,
+      repeat,
+      ops,
+    )
     body.append(manage)
     const cert = el('details', 'lan-cert')
     cert.append(
-      el('summary', '', '首次连接与证书指纹'),
+      el('summary', '', t('First connection and certificate fingerprint')),
       note(
-        '本机使用自签名证书。首次访问时请对照下面的 SHA-256 指纹，确认是这台电脑后再继续。无需安装根证书。',
+        t(
+          'This computer uses a self-signed certificate. Compare the SHA-256 fingerprint below with your browser before continuing. No root certificate is required.',
+        ),
       ),
       el('code', '', info.fingerprint),
     )
     body.append(
       cert,
       note(
-        '浏览器可选择保持登录 30 天。关闭分享、更改密码或断开所有浏览器会取消记忆。请保管好密码，不要将端口转发到公网。',
+        t(
+          'Browsers can stay signed in for 30 days. Stopping sharing, changing the password or signing out all browsers revokes access. Keep your password private and avoid public port forwarding.',
+        ),
       ),
     )
     foot.append(
-      button('关闭分享', () => update('lan_disable'), 'btn danger'),
-      button('断开所有浏览器', async () => {
+      button(t('Stop sharing'), () => update('lan_disable'), 'btn danger'),
+      button(t('Sign out all browsers'), async () => {
         await update('lan_revoke')
-        toast('已断开所有浏览器')
+        toast(t('All browsers signed out'))
       }),
-      button('完成', close, 'btn primary'),
+      button(t('Done'), close, 'btn primary'),
     )
   }
   bind('lan', render)

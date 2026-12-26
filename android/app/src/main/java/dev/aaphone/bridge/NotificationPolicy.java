@@ -67,7 +67,7 @@ final class NotificationPolicy {
     if (body.isEmpty()) body = alternate;
     if (title.isEmpty() && (body.isEmpty() || titlesOnly)) return null;
     if (secret || PRIVATE.matcher(title + "\n" + body + "\n" + alternate).find()) {
-      return new Preview("已隐藏敏感通知", "", true);
+      return new Preview("Sensitive notification content hidden", "", true);
     }
     return new Preview(title, titlesOnly ? "" : body, false);
   }

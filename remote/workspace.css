@@ -777,6 +777,22 @@ button.device:hover,
   }
 }
 
+/* Keep the complete action names visible in the compact English sidebar. */
+@media (max-height: 766px) {
+  :lang(en) .rail .grid-actions button,
+  :lang(en) .rail:has(#resources:not([hidden])) .grid-actions button {
+    flex-direction: column;
+    gap: 3px;
+    height: 43px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  :lang(en) .grid-actions button svg {
+    width: 16px;
+    height: 16px;
+  }
+}
+
 .stage-tools #sound[data-mode='playing'] {
   color: var(--accent);
   background: var(--pale);

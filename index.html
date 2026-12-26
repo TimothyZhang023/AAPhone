@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
@@ -15,38 +15,40 @@
       </div>
       <span class="divider"></span>
       <span id="connection" class="connection"
-        ><i class="lamp"></i><span id="connection-label">检查设备中</span></span
+        ><i class="lamp"></i><span data-i18n id="connection-label">Checking devices</span></span
       >
       <div class="spacer"></div>
       <button
+        data-i18n
         id="toggle-rail"
         class="icon-btn framed"
         aria-controls="device-panel"
-        aria-label="设备与快捷操作"
-        title="设备与快捷操作"
+        aria-label="Device and shortcuts"
+        title="Device and shortcuts"
         hidden
       >
         <i data-icon="Smartphone"></i>
       </button>
       <button
+        data-i18n
         id="toggle-inspector"
         class="icon-btn framed"
         aria-controls="notification-panel"
-        aria-label="通知中心"
-        title="通知中心"
+        aria-label="Notifications"
+        title="Notifications"
         hidden
       >
         <i data-icon="Bell"></i>
       </button>
-      <label class="theme-picker" title="外观 · 自适应跟随系统">
-        <select id="theme" data-theme-menu aria-label="外观" autocomplete="off"></select>
+      <label data-i18n class="theme-picker" title="Theme · Auto follows your system">
+        <select data-i18n id="theme" data-theme-menu aria-label="Theme" autocomplete="off"></select>
       </label>
-      <button id="lan" class="btn flat">
-        <i data-icon="Wifi"></i>局域网访问<span id="lan-live" hidden></span>
+      <button data-i18n id="lan" class="btn flat">
+        <i data-icon="Wifi"></i>LAN access<span id="lan-live" hidden></span>
       </button>
-      <button id="dots" class="btn flat"><i data-icon="Blocks"></i>Dots 接入</button>
-      <button id="devices" class="btn primary"><i data-icon="Plus"></i>连接设备</button>
-      <button id="about" class="icon-btn" title="应用设置" aria-label="应用设置">
+      <button data-i18n id="dots" class="btn flat"><i data-icon="Blocks"></i>ChatGPT Dots</button>
+      <button data-i18n id="devices" class="btn primary"><i data-icon="Plus"></i>Connect device</button>
+      <button data-i18n id="about" class="icon-btn" title="App settings" aria-label="App settings">
         <i data-icon="Settings2"></i>
       </button>
     </header>
@@ -54,59 +56,72 @@
       <aside id="device-panel" class="rail">
         <section class="summary">
           <div class="section-row">
-            <h2>当前设备</h2>
-            <button id="refresh" class="icon-btn small" title="刷新设备" aria-label="刷新设备">
+            <h2 data-i18n>Device</h2>
+            <button
+              data-i18n
+              id="refresh"
+              class="icon-btn small"
+              title="Refresh devices"
+              aria-label="Refresh devices"
+            >
               <i data-icon="RefreshCw"></i>
             </button>
           </div>
           <button id="switch-device" class="device">
             <span class="device-symbol"><i data-icon="Smartphone"></i></span>
             <span class="device-copy"
-              ><strong id="model">未连接设备</strong><small id="serial">选择或连接一台手机</small></span
+              ><strong data-i18n id="model">No phone connected</strong
+              ><small data-i18n id="serial">Connect or select a phone</small></span
             >
             <i data-icon="ChevronsUpDown"></i>
           </button>
           <dl class="facts">
             <div>
-              <dt>连接方式</dt>
+              <dt data-i18n>Connection</dt>
               <dd id="transport">—</dd>
             </div>
             <div>
-              <dt>系统版本</dt>
+              <dt data-i18n>System</dt>
               <dd id="android">—</dd>
             </div>
             <div>
-              <dt>分辨率</dt>
+              <dt data-i18n>Resolution</dt>
               <dd id="resolution">—</dd>
             </div>
             <div>
-              <dt>手机电量</dt>
+              <dt data-i18n>Battery</dt>
               <dd id="battery">—</dd>
             </div>
           </dl>
         </section>
-        <section id="resources" aria-label="手机资源监控" hidden></section>
+        <section data-i18n id="resources" aria-label="Phone resources" hidden></section>
         <section class="quick">
-          <h2>快捷操作</h2>
+          <h2 data-i18n>Shortcuts</h2>
           <div class="grid-actions">
-            <button data-phone id="capture"><i data-icon="ScanLine"></i>截图</button>
-            <button data-phone id="type-text"><i data-icon="Keyboard"></i>输入文字</button>
-            <button data-phone id="apps"><i data-icon="LayoutGrid"></i>启动应用</button>
-            <button data-phone id="inspect"><i data-icon="ScanSearch"></i>界面元素</button>
-            <button data-phone data-op="notifications"><i data-icon="Bell"></i>通知栏</button>
-            <button data-phone data-op="settings"><i data-icon="Settings"></i>系统设置</button>
+            <button data-i18n data-phone id="capture"><i data-icon="ScanLine"></i>Screenshot</button>
+            <button data-i18n data-phone id="type-text"><i data-icon="Keyboard"></i>Type text</button>
+            <button data-i18n data-phone id="apps"><i data-icon="LayoutGrid"></i>Open app</button>
+            <button data-i18n data-phone id="inspect"><i data-icon="ScanSearch"></i>UI elements</button>
+            <button data-i18n data-phone data-op="notifications"><i data-icon="Bell"></i>Alerts</button>
+            <button data-i18n data-phone data-op="settings"><i data-icon="Settings"></i>Settings</button>
           </div>
           <div class="hardware">
-            <button data-phone data-key="volume_down" title="降低音量" aria-label="降低音量">
+            <button
+              data-i18n
+              data-phone
+              data-key="volume_down"
+              title="Volume down"
+              aria-label="Volume down"
+            >
               <i data-icon="Volume1"></i>
             </button>
-            <button data-phone data-key="volume_up" title="提高音量" aria-label="提高音量">
+            <button data-i18n data-phone data-key="volume_up" title="Volume up" aria-label="Volume up">
               <i data-icon="Volume2"></i>
             </button>
-            <button data-phone data-key="wake" title="唤醒手机" aria-label="唤醒手机">
+            <button data-i18n data-phone data-key="wake" title="Wake phone" aria-label="Wake phone">
               <i data-icon="Sun"></i>
             </button>
-            <button data-phone data-key="power" title="电源键" aria-label="电源键">
+            <button data-i18n data-phone data-key="power" title="Power" aria-label="Power">
               <i data-icon="Power"></i>
             </button>
           </div>
@@ -115,7 +130,8 @@
           <button class="companion-open" id="companion">
             <span class="app-logo"><i data-icon="Smartphone"></i></span>
             <span class="device-copy"
-              ><strong>手机端应用</strong><small id="companion-status">安装与权限管理</small></span
+              ><strong data-i18n>Android app</strong
+              ><small data-i18n id="companion-status">Setup & access</small></span
             >
             <i data-icon="ChevronRight"></i>
           </button>
@@ -124,64 +140,89 @@
       <section class="stage">
         <div class="stage-tools">
           <div id="stream-state" class="stream-state">
-            <i class="lamp"></i><span id="stream-label">等待连接</span>
+            <i class="lamp"></i><span data-i18n id="stream-label">Waiting</span>
             <span class="metrics">
-              <span id="fps" title="实际显示帧率，画面静止时会降低">— FPS</span>
-              <span id="bandwidth" title="每秒收到的实际视频数据量，静止时可降至零">— Mbps</span>
+              <span
+                data-i18n
+                id="fps"
+                title="Displayed frames per second. This drops when the screen is still."
+                >— FPS</span
+              >
+              <span
+                data-i18n
+                id="bandwidth"
+                title="Incoming video data per second. It can drop to zero on a still screen."
+                >— Mbps</span
+              >
             </span>
           </div>
           <div class="spacer"></div>
-          <label class="quality" title="投屏分辨率 · 最长边上限">
-            <select id="quality" aria-label="投屏分辨率" autocomplete="off"></select
+          <label data-i18n class="quality" title="Resolution · Limit the longest edge">
+            <select data-i18n id="quality" aria-label="Stream resolution" autocomplete="off"></select
             ><i data-icon="ChevronDown"></i>
           </label>
           <button
+            data-i18n
             class="icon-btn"
             id="sound"
             data-phone
-            aria-label="在此设备播放"
-            title="在此设备播放"
+            aria-label="Play here"
+            title="Play here"
           ></button>
           <button
+            data-i18n
             class="icon-btn"
             data-phone
             id="display-settings"
-            aria-label="投屏与方向设置"
-            title="投屏与方向设置"
+            aria-label="Display and rotation"
+            title="Display and rotation"
           >
             <i data-icon="Settings2"></i>
           </button>
-          <button class="icon-btn" data-phone id="pause" aria-label="暂停投屏" title="暂停投屏">
+          <button
+            data-i18n
+            class="icon-btn"
+            data-phone
+            id="pause"
+            aria-label="Pause stream"
+            title="Pause stream"
+          >
             <i data-icon="Pause"></i>
           </button>
           <button
+            data-i18n
             class="icon-btn"
             id="retry-stream"
             data-phone
-            title="重新启动投屏"
-            aria-label="重新启动投屏"
+            title="Restart stream"
+            aria-label="Restart stream"
           >
             <i data-icon="RotateCw"></i>
           </button>
-          <button class="icon-btn" id="focus" aria-label="专注模式" title="专注模式">
+          <button data-i18n class="icon-btn" id="focus" aria-label="Focus mode" title="Focus mode">
             <i data-icon="Maximize"></i>
           </button>
         </div>
         <div class="viewport" id="viewport">
           <div id="phone" class="phone" hidden>
-            <canvas id="display" aria-label="手机画面，点击或拖动以操作" tabindex="0"></canvas>
+            <canvas
+              data-i18n
+              id="display"
+              aria-label="Phone screen. Click or drag to interact."
+              tabindex="0"
+            ></canvas>
             <video id="media-display" playsinline muted aria-hidden="true" hidden></video>
             <div class="veil" id="veil">
-              <i data-icon="LoaderCircle" class="spin"></i><span>启动投屏中</span>
+              <i data-icon="LoaderCircle" class="spin"></i><span data-i18n>Starting stream</span>
             </div>
-            <div class="nav-keys" aria-label="安卓导航">
-              <button data-phone data-key="back" title="返回" aria-label="返回">
+            <div data-i18n class="nav-keys" aria-label="Android navigation">
+              <button data-i18n data-phone data-key="back" title="Back" aria-label="Back">
                 <i data-icon="Triangle" class="back"></i>
               </button>
-              <button data-phone data-key="home" title="主屏幕" aria-label="主屏幕">
+              <button data-i18n data-phone data-key="home" title="Home" aria-label="Home">
                 <i data-icon="Circle"></i>
               </button>
-              <button data-phone data-key="recents" title="最近任务" aria-label="最近任务">
+              <button data-i18n data-phone data-key="recents" title="Recents" aria-label="Recents">
                 <i data-icon="Square"></i>
               </button>
             </div>
@@ -192,43 +233,63 @@
               <div class="outline-phone"><i data-icon="PlugZap"></i></div>
               <span></span>
             </div>
-            <h1 id="empty-title">等待手机连接</h1>
-            <p id="empty-message">用数据线连接手机并开启 USB 调试。<br />已授权的手机会自动连接。</p>
-            <button class="btn primary" id="offline-connect"><i data-icon="Wifi"></i>无线连接</button>
+            <h1 data-i18n id="empty-title">Waiting for a phone</h1>
+            <p data-i18n id="empty-message">
+              Connect a USB data cable and enable USB debugging.<br />An authorized phone connects
+              automatically.
+            </p>
+            <button data-i18n class="btn primary" id="offline-connect">
+              <i data-icon="Wifi"></i>Connect wirelessly
+            </button>
           </div>
         </div>
       </section>
       <aside id="notification-panel" class="inbox">
         <div class="inbox-top">
           <div class="section-row">
-            <h2 class="inbox-title">通知中心</h2>
+            <h2 data-i18n class="inbox-title">Notifications</h2>
             <span class="spacer"></span>
             <button
+              data-i18n
               class="icon-btn small"
               id="test-filter"
-              title="匹配通知与触发任务"
-              aria-label="匹配通知与触发任务"
+              title="Match notifications and trigger tasks"
+              aria-label="Match notifications and trigger tasks"
             >
               <i data-icon="Zap"></i>
             </button>
-            <button class="icon-btn small" id="clear" aria-label="清除记录" title="清除记录">
+            <button
+              data-i18n
+              class="icon-btn small"
+              id="clear"
+              aria-label="Clear history"
+              title="Clear history"
+            >
               <i data-icon="Trash2"></i>
             </button>
           </div>
           <button class="sync" id="sync">
-            <i class="lamp"></i><span id="sync-state">等待设备</span><i data-icon="ChevronRight"></i>
+            <i class="lamp"></i><span data-i18n id="sync-state">Waiting for device</span
+            ><i data-icon="ChevronRight"></i>
           </button>
           <div class="search-row">
             <label class="search"
               ><i data-icon="Search"></i
               ><input
+                data-i18n
                 type="search"
                 id="search"
                 maxlength="120"
-                placeholder="搜索应用或通知内容"
-                aria-label="搜索通知"
+                placeholder="Search apps or text"
+                aria-label="Search notifications"
             /></label>
-            <button class="icon-btn framed" id="filter" title="筛选通知" aria-label="筛选通知">
+            <button
+              data-i18n
+              class="icon-btn framed"
+              id="filter"
+              title="Filter notifications"
+              aria-label="Filter notifications"
+            >
               <i data-icon="ListFilter"></i>
             </button>
           </div>
@@ -237,9 +298,9 @@
           </button>
         </div>
         <div id="timeline" class="timeline"></div>
-        <div class="inbox-footer">
-          <i data-icon="Database"></i>本机保留 7 天<span class="spacer"></span
-          ><button id="view-all">查看历史<i data-icon="ArrowUpRight"></i></button>
+        <div data-i18n class="inbox-footer">
+          <i data-icon="Database"></i>Stored locally for 7 days<span class="spacer"></span
+          ><button data-i18n id="view-all">History<i data-icon="ArrowUpRight"></i></button>
         </div>
       </aside>
     </main>
@@ -249,8 +310,13 @@
       <span id="drop-action"></span>
       <span id="drop-device"></span>
     </div>
-    <aside id="transfer" hidden aria-label="文件传输">
-      <button id="dismiss-transfer" class="icon-btn small" aria-label="关闭传输结果">
+    <aside data-i18n id="transfer" hidden aria-label="File transfer">
+      <button
+        data-i18n
+        id="dismiss-transfer"
+        class="icon-btn small"
+        aria-label="Dismiss transfer results"
+      >
         <i data-icon="X"></i>
       </button>
       <div id="transfer-state" role="status"></div>
@@ -259,7 +325,9 @@
     <dialog id="dialog" aria-labelledby="dialog-title">
       <div class="dialog-top">
         <h2 id="dialog-title"></h2>
-        <button class="icon-btn" aria-label="关闭" id="close-dialog"><i data-icon="X"></i></button>
+        <button data-i18n class="icon-btn" aria-label="Close" id="close-dialog">
+          <i data-icon="X"></i>
+        </button>
       </div>
       <div id="dialog-body"></div>
       <p class="dialog-error" role="alert" id="dialog-error" hidden></p>

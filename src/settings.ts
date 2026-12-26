@@ -1,3 +1,4 @@
+import { languageMenu, normalizeLanguage, t } from '../remote/i18n.mjs'
 import { call } from './api'
 import type { Devices } from './device'
 import type { Preferences } from './preferences'
@@ -30,7 +31,7 @@ type Diagnostics = {
 type Tab = 'general' | 'network' | 'logs' | 'about'
 
 export async function pluginSetup() {
-  const active = show('连接 Dots 与 Codex', true)
+  const active = show('AAPhone for ChatGPT Dots', true)
   const info = await call<Diagnostics>('diagnostics')
   if (!active()) return
   const command = info.windows
@@ -39,26 +40,43 @@ export async function pluginSetup() {
   const install = el('details')
   install.open = !info.plugin_files
   install.append(
-    el('summary', '', '安装或更新本地插件'),
-    note('将便携包解压到任意可写目录，在包根目录运行以下命令。安装脚本会复制插件并注册本地市场。'),
+    el('summary', '', t('Install or update the local plugin')),
+    note(
+      t(
+        'Extract the portable package to a writable folder. Run this command there to copy the plugin and register the local marketplace.',
+      ),
+    ),
     note(command, 'callout'),
-    copyButton(command, '复制安装命令'),
+    copyButton(command, t('Copy install command')),
   )
   body.append(
-    line('本机插件文件', info.plugin_files ? '已找到' : '未找到'),
-    line('本地市场安装目录', info.plugin_dir),
-    note('Codex 通过 aaphone-local 市场加载 AAPhone。在插件页确认已启用，新建会话输入 $android-phone。'),
+    note(
+      t(
+        'Ask your Dot to check your battery, open an app or wait for a calendar reminder. AAPhone runs the task on the computer connected to your Android phone.',
+      ),
+    ),
+    line(t('Local plugin files'), info.plugin_files ? t('Found') : t('Not found')),
+    line(t('Marketplace folder'), info.plugin_dir),
     install,
     note(
-      '使用云端 Dot 时，请启用 AAPhone for Dots，在 Dot 个人资料的 Computers 中允许这台电脑，并保持 ChatGPT 桌面应用在线。',
+      t(
+        'Enable AAPhone for ChatGPT Dots in ChatGPT. In your Dot’s Computers settings, allow the Windows PC that has the local plugin. Keep the ChatGPT desktop app online on that PC.',
+      ),
+    ),
+    note(
+      t(
+        'To use Codex directly, enable AAPhone from aaphone-local in Plugins. Start a new session and type $android-phone.',
+      ),
     ),
   )
-  const prompt = '用 AAPhone 在我连接的电脑上查看安卓手机的型号和电量，并检查通知同步状态。'
+  const prompt = t(
+    'Use AAPhone to check my Android phone’s model, battery level and notification sync status. Do not read the screen or notification content.',
+  )
   body.append(note(prompt, 'callout'))
   foot.append(
-    copyButton(info.plugin_dir, '复制目录'),
-    copyButton(prompt, '复制测试指令'),
-    button('完成', close, 'btn primary'),
+    copyButton(info.plugin_dir, t('Copy folder')),
+    copyButton(prompt, t('Copy test prompt')),
+    button(t('Done'), close, 'btn primary'),
   )
 }
 
@@ -97,7 +115,7 @@ function staged(original: HTMLSelectElement) {
 }
 
 export async function settings(devices: Devices, initial: Tab = 'general') {
-  const active = show('应用设置', true)
+  const active = show(t('App settings'), true)
   const target = devices.current
   const [data, info] = await Promise.all([devices.preferences.read(), call<Diagnostics>('diagnostics')])
   if (!active()) return
@@ -121,62 +139,72 @@ export async function settings(devices: Devices, initial: Tab = 'general') {
     panes.append(pane)
     return pane
   }
-  const general = panel('general', '通用', 'Settings')
-  const network = panel('network', '连接与端口', 'Cable')
-  const logs = panel('logs', '本地日志', 'SquareTerminal')
-  const about = panel('about', '关于', 'AppWindow')
+  const general = panel('general', t('General'), 'Settings')
+  const network = panel('network', t('Connections'), 'Cable')
+  const logs = panel('logs', t('Local logs'), 'SquareTerminal')
+  const about = panel('about', t('About'), 'AppWindow')
 
   const theme = staged($<HTMLSelectElement>('theme'))
+  const language = languageMenu(el('select', 'field'))
+  language.id = 'app-language'
   const screen = screenMenu(devices.preferences.screen)
-  const hide = check('关闭窗口时隐藏到系统托盘')
-  const start = check('启动时直接进入托盘')
+  const hide = check(t('Close to the system tray'))
+  const start = check(t('Start in the tray'))
   hide.control.disabled = start.control.disabled = !data.tray
   general.append(
-    grid(field('应用外观', theme.menu), field('连接时手机屏幕', screen)),
+    grid(field(t('Language'), language), field(t('App theme'), theme.menu)),
+    field(t('Phone screen on connect'), screen),
     note(
       target
-        ? '更改屏幕选项并保存后，当前手机会通过 ADB 重连一次。仅关闭实体屏时仍可投屏操作。'
-        : '屏幕选项在下次连接手机时生效。仅关闭实体屏时仍可投屏操作。',
+        ? t(
+            'Changing this screen setting reconnects the current phone over ADB once. With the display off, mirroring and controls stay available.',
+          )
+        : t('Applies next time you connect. Mirroring and controls still work with the display off.'),
     ),
-    el('h3', '', '系统托盘'),
+    el('h3', '', t('System tray')),
     hide.holder,
     start.holder,
     note(
       data.tray
-        ? '隐藏后暂停本地预览，继续接收通知并保留局域网分享。通过托盘菜单退出应用。'
-        : '当前系统托盘不可用，窗口将正常显示和关闭。',
+        ? t(
+            'Hiding the window pauses the local preview. Notifications and LAN sharing stay active. Use the tray menu to quit.',
+          )
+        : t('The tray is unavailable. Closing the window quits the app.'),
       'callout',
     ),
   )
 
-  const lanPort = numeric('局域网 HTTPS 端口', 1024, 65535)
-  const adbPort = numeric('本机 ADB 服务端口', 1024, 65535)
+  const lanPort = numeric(t('LAN HTTPS port'), 1024, 65535)
+  const adbPort = numeric(t('Local ADB server port'), 1024, 65535)
   adbPort.required = false
-  adbPort.placeholder = '自动 · 跟随系统'
+  adbPort.placeholder = t('Auto · system default')
   const current = data.activeAdbPort
   const maintenance = el('div', 'settings-actions')
   const confirm = el('div', 'settings-confirm')
   confirm.hidden = true
   const serial = devices.selected
-  const reconnect = button('重连当前手机', () => devices.reconnect(serial), 'btn', 'RefreshCw')
+  const reconnect = button(t('Reconnect phone'), () => devices.reconnect(serial), 'btn', 'RefreshCw')
   reconnect.disabled = !serial
   maintenance.append(
     reconnect,
-    button('重启 ADB 服务', () => {
+    button(t('Restart ADB server'), () => {
       confirm.hidden = false
     }),
   )
   confirm.append(
-    note('将中断所有共用本机 ADB 服务的设备连接，其他开发工具也会暂时断开。', 'callout warn'),
+    note(
+      t('This briefly disconnects all devices and developer tools using this ADB server.'),
+      'callout warn',
+    ),
     button(
-      '取消',
+      t('Cancel'),
       () => {
         confirm.hidden = true
       },
       'btn flat',
     ),
     button(
-      '确认重启服务',
+      t('Restart server'),
       async () => {
         await devices.restartAdb()
         confirm.hidden = true
@@ -185,49 +213,67 @@ export async function settings(devices: Devices, initial: Tab = 'general') {
     ),
   )
   network.append(
-    grid(field('局域网 HTTPS 端口', lanPort), field('本机 ADB 服务端口', adbPort)),
-    note('端口范围为 1024 至 65535。修改分享端口后，使用「局域网访问」中的新网址或二维码重新连接。'),
-    line('当前 ADB 服务端口', current ? String(current) : '无法识别'),
-    note('ADB 端口留空时跟随系统，默认 5037。修改后需退出并重新打开 AAPhone 和本地插件。'),
+    grid(field(t('LAN HTTPS port'), lanPort), field(t('Local ADB server port'), adbPort)),
+    note(
+      t(
+        'Use ports 1024–65535. After changing the sharing port, reconnect using the new URL or QR code under LAN access.',
+      ),
+    ),
+    line(t('Active ADB port'), current ? String(current) : t('Unknown')),
+    note(
+      t(
+        'Leave blank for the system default, usually 5037. Restart AAPhone and the local plugin after changing this port.',
+      ),
+    ),
     maintenance,
     confirm,
   )
 
   const level = el('select', 'field')
   for (const [id, text] of Object.entries({
-    off: '关闭',
-    error: 'Error · 错误',
-    warn: 'Warn · 警告',
-    info: 'Info · 信息',
-    debug: 'Debug · 调试',
-    trace: 'Trace · 跟踪',
+    off: t('Off'),
+    error: t('Error'),
+    warn: t('Warning'),
+    info: t('Info'),
+    debug: t('Debug'),
+    trace: t('Trace'),
   })) {
     level.append(new Option(text, id))
   }
-  const size = numeric('单份日志上限（MB）', 1, 50)
+  const size = numeric(t('Max size per log (MB)'), 1, 50)
   logs.append(
-    grid(field('日志级别', level), field('单份日志上限（MB）', size)),
+    grid(field(t('Log level'), level), field(t('Max size per log (MB)'), size)),
     note(
-      '保存后立即生效。最多保留 3 份日志，仅记录运行事件，不记录通知正文、画面、剪贴板、配对码或密码。',
+      t(
+        'Changes take effect on save. Up to three logs record app events. Notification text, screen content, clipboard data, pairing codes and passwords are excluded.',
+      ),
     ),
-    line('日志目录', data.logDir),
-    button('打开日志目录', () => call('open_log_folder'), 'btn', 'ArrowUpRight'),
+    line(t('Log folder'), data.logDir),
+    button(t('Open log folder'), () => call('open_log_folder'), 'btn', 'ArrowUpRight'),
   )
-  if (data.logProblem) logs.append(note('无法写入日志，请检查目录权限或磁盘空间。', 'callout warn'))
+  if (data.logProblem)
+    logs.append(
+      note(t("Can't write logs. Check folder permissions and available space."), 'callout warn'),
+    )
 
   const details = el('details')
-  details.append(el('summary', '', 'scrcpy 开源许可'), el('pre', 'license', info.license))
+  details.append(el('summary', '', t('scrcpy license')), el('pre', 'license', info.license))
   about.append(
-    line('版本', devices.version),
+    line(t('Version'), devices.version),
     line('ADB', devices.adb),
-    line('本地数据库', info.database),
-    line('本地插件', info.plugin_dir),
-    line('投屏', 'scrcpy 5.0.1 · WebCodecs'),
-    note('手机上的测试通知权限仅用于发送测试消息。建议仅同步需要的应用。'),
+    line(t('Local database'), info.database),
+    line(t('Local plugin'), info.plugin_dir),
+    line(t('Mirroring'), 'scrcpy 5.0.1 · WebCodecs'),
+    note(
+      t(
+        'The Android app requests permission to post notifications only for testing. Sync only the apps you need.',
+      ),
+    ),
     details,
   )
 
   function fill(prefs: Preferences) {
+    language.value = normalizeLanguage(prefs.language)
     lanPort.value = String(prefs.lanPort)
     adbPort.value = prefs.adbPort == null ? '' : String(prefs.adbPort)
     level.value = prefs.logLevel
@@ -238,37 +284,38 @@ export async function settings(devices: Devices, initial: Tab = 'general') {
   fill(data.preferences)
   select(initial)
   const defaults = button(
-    '恢复默认',
+    t('Restore defaults'),
     () => {
       fill(data.defaults)
       theme.menu.value = 'light'
       screen.value = screenMode(data.defaults.screenOnConnect)
       confirm.hidden = true
-      toast('已填入默认值，保存后生效')
+      toast(t('Defaults filled in. Save to apply.'))
     },
     'btn flat',
   )
   defaults.classList.add('settings-reset')
   foot.append(
     defaults,
-    button('取消', close),
+    button(t('Cancel'), close),
     button(
-      '保存设置',
+      t('Save settings'),
       async () => {
         if (![lanPort, adbPort].every((node) => node.validity.valid)) {
           select('network')
-          throw new Error('端口须为 1024 至 65535 之间的整数')
+          throw new Error(t('Enter a whole number from 1024 to 65535'))
         }
         const adb = adbPort.value === '' ? null : adbPort.valueAsNumber
         if (lanPort.valueAsNumber === (adb ?? current)) {
           select('network')
-          throw new Error('局域网端口与 ADB 服务端口不能相同')
+          throw new Error(t('LAN and ADB ports must be different'))
         }
         if (!size.validity.valid) {
           select('logs')
-          throw new Error('每份日志大小应为 1 至 50 MB 之间的整数')
+          throw new Error(t('Enter a log size from 1 to 50 MB in whole numbers'))
         }
         const preferences: Preferences = {
+          language: normalizeLanguage(language.value),
           lanPort: lanPort.valueAsNumber,
           adbPort: adb,
           logLevel: level.value,

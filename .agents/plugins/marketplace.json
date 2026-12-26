@@ -1,7 +1,7 @@
 {
   "name": "aaphone-local",
   "interface": {
-    "displayName": "AAPhone 本地插件"
+    "displayName": "AAPhone Local"
   },
   "plugins": [
     {

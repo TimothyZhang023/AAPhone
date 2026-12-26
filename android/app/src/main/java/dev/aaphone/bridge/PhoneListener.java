@@ -25,7 +25,7 @@ public final class PhoneListener extends NotificationListenerService {
   static final String SOCKET = "aaphone_notifications_v1";
   static volatile boolean connected;
   static volatile boolean bound;
-  static volatile String error;
+  static volatile boolean bridgeError;
   private static volatile PhoneListener current;
   private volatile int generation;
   private volatile LocalServerSocket server;
@@ -77,7 +77,7 @@ public final class PhoneListener extends NotificationListenerService {
   private synchronized void restart(boolean clearQueue) {
     stopBridge();
     if (clearQueue) Outbox.execute(outbox::clear);
-    error = null;
+    bridgeError = false;
     if (!prefs.getBoolean("share", true)) return;
     final int id = generation;
     Thread thread = new Thread(() -> listen(id), "aaphone-local-bridge");
@@ -126,7 +126,7 @@ public final class PhoneListener extends NotificationListenerService {
           if (id != generation) return;
           server = socket;
         }
-        error = null;
+        bridgeError = false;
         while (id == generation) {
           try (LocalSocket peer = socket.accept()) {
             int uid = peer.getPeerCredentials().getUid();
@@ -152,7 +152,7 @@ public final class PhoneListener extends NotificationListenerService {
         }
       } catch (Exception ex) {
         if (id != generation) return;
-        error = getString(R.string.bridge_error);
+        bridgeError = true;
         Log.w("AAPhone", "Bridge unavailable: " + ex.getClass().getSimpleName());
         try {
           Thread.sleep(2500);

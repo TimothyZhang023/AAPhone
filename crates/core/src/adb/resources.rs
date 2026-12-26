@@ -239,7 +239,7 @@ mod tests {
     #[ignore = "requires a selected phone with readable CPU and memory counters"]
     async fn selected_phone_resources() -> anyhow::Result<()> {
         let serial = std::env::var("AAPHONE_PHONE_SERIAL")?;
-        anyhow::ensure!(!serial.trim().is_empty(), "请指定目标手机");
+        anyhow::ensure!(!serial.trim().is_empty(), "Select a phone first.");
         let adb = Adb::discover();
         let devices = adb.devices().await?;
         let target = selected(&devices, Some(&serial))?;

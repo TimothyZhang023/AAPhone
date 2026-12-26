@@ -32,7 +32,7 @@ impl AudioCodec {
             Self::Raw => *b"\0raw",
         });
         // scrcpy emits 0 when capture is unavailable and 1 on a config error.
-        ensure!(id == expected, "手机未能启动音频输出");
+        ensure!(id == expected, "Could not start audio on the phone.");
         Ok(())
     }
 }
@@ -65,12 +65,12 @@ async fn read_packet(stream: &mut (impl AsyncRead + Unpin), codec: AudioCodec) -
     // No video session records. Raw is always 48 kHz stereo signed PCM16LE.
     ensure!(
         header[0] & 0x80 == 0 && (1..=8192).contains(&len),
-        "无效的音频包"
+        "Invalid audio packet."
     );
     if codec == AudioCodec::Raw {
         ensure!(
             len.is_multiple_of(4) && header[0] & 0x40 == 0,
-            "无效的 PCM 音频包"
+            "Invalid PCM audio packet."
         );
     }
     packet::read_wire(stream, header, len).await

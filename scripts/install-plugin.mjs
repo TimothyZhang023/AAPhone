@@ -33,7 +33,7 @@ export function stagePlugin(market, binary = join(source, server)) {
 }
 
 function install() {
-  if (process.platform === 'win32') throw new Error('Windows 请运行 scripts/install-plugin.ps1')
+  if (process.platform === 'win32') throw new Error('On Windows, run scripts/install-plugin.ps1.')
   const base =
     process.platform === 'darwin'
       ? join(homedir(), 'Library/Application Support')

@@ -1,12 +1,11 @@
 // Run explicitly on an unlocked, authorized phone. Only the companion app is operated.
+import { companionLabels } from './companion-labels.mjs'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { binary, LocalClient } from '../plugins/aaphone/skills/android-phone/scripts/phone.mjs'
 
 const pkg = 'dev.aaphone.bridge'
-const title = 'AAPhone 连接测试'
-const button = '发送测试通知'
 const uri = 'aaphone://notifications/recent'
 
 function check(ok, message) {
@@ -29,21 +28,27 @@ async function close(client) {
 }
 
 // This opt-in test edits a temporary dialog and only dismisses it. Never press Save.
-async function verifyInput(call, foreground) {
+async function verifyInput(call, foreground, labels) {
   const nodes = async () => {
     await foreground()
     return (await call('android_ui')).nodes.filter((n) => n.package === pkg)
   }
   const has = (items, text) => items.some((n) => n.text === text && n.enabled)
   const editor = (items) => items.find((n) => n.class === 'android.widget.EditText')
-  const range = '来源范围 · 全部应用'
+  const range = labels.source_filter.replace('%1$s', labels.all_apps)
   const start = await nodes()
-  check(has(start, range) && has(start, '选择来源应用'), '仅在默认同步范围且来源设置可见时执行输入检查')
-  await call('android_tap_node', { selector: '选择来源应用' })
+  check(
+    has(start, range) && has(start, labels.select_sources),
+    'The input check requires the default sync scope and a visible source selector.',
+  )
+  await call('android_tap_node', { selector: labels.select_sources })
   await delay(600)
   const dialog = await nodes()
   const field = editor(dialog)
-  check(field && has(dialog, '取消') && has(dialog, '只同步这些包名'), '未打开 AAPhone 来源设置')
+  check(
+    field && has(dialog, labels.cancel) && has(dialog, labels.package_title),
+    'AAPhone source settings did not open.',
+  )
   try {
     if (!field.focused) {
       const [x, y] = field.center
@@ -51,50 +56,56 @@ async function verifyInput(call, foreground) {
       await call('android_tap', { x, y })
       await delay(600)
     }
-    check(editor(await nodes())?.focused, '包名输入框未获得焦点')
+    check(editor(await nodes())?.focused, 'The package name field is not focused.')
     const text = 'dev.aaphone.check42'
     await foreground()
     await call('android_type', { text, paste: false })
     await delay(500)
-    check(editor(await nodes())?.text === text, '手机输入法改写了包名')
+    check(editor(await nodes())?.text === text, 'The phone keyboard changed the package name.')
   } finally {
     // Back can dismiss the keyboard or the dialog. Query again before taking action.
     let current = await nodes()
-    if (editor(current) && has(current, '取消')) {
+    if (editor(current) && has(current, labels.cancel)) {
       await call('android_key', { key: 'back' })
       await delay(600)
       current = await nodes()
     }
-    if (editor(current) && has(current, '取消')) {
-      await call('android_tap_node', { selector: '取消' })
+    if (editor(current) && has(current, labels.cancel)) {
+      await call('android_tap_node', { selector: labels.cancel })
       await delay(600)
       current = await nodes()
     }
-    check(!editor(current) && has(current, range), '请检查手机上的来源设置对话框')
+    check(!editor(current) && has(current, range), 'Check the source selection dialog on the phone.')
   }
-  console.log('包名逐字输入、取消编辑和同步范围核对通过')
+  console.log('Typing, cancelling and preserving sync scope passed.')
 }
 
 // Exercise both MCP wire revisions against the same Android notification. The current
 // protocol uses inline client capabilities on a dedicated long-lived listen request.
-async function verifyBackground(bin, client, serial, updates) {
+async function verifyBackground(bin, client, serial, updates, labels) {
   const modern = new LocalClient(bin)
   const id = 'background-check'
   let acknowledged = false,
     updated = false
   const call = async (name, args = {}) =>
     (await client.call(name, { serial, ...args })).structuredContent
-  const selector = '退到后台并测试'
+  const selector = labels.guide_test
   const panel = async () => {
     await call('android_panel', { panel: 'background_settings' })
     for (const wait of [850, 400]) {
       await delay(wait)
-      check((await call('android_info')).foreground === pkg, '未打开后台运行设置或前台已切换')
+      check(
+        (await call('android_info')).foreground === pkg,
+        'Background settings did not open or another app is in front.',
+      )
       const items = (await call('android_ui')).nodes.filter((n) => n.package === pkg)
-      check((await call('android_info')).foreground === pkg, '读取后台运行设置时前台已切换，已停止操作')
+      check(
+        (await call('android_info')).foreground === pkg,
+        'The foreground app changed while reading Background settings. Stopped.',
+      )
       if (items.some((n) => n.text === selector)) return items
     }
-    throw new Error('未找到后台测试按钮，请确认后台运行设置页面可见')
+    throw new Error('Show Background settings with the test button visible.')
   }
   try {
     modern.onNotification = (msg) => {
@@ -117,28 +128,34 @@ async function verifyBackground(bin, client, serial, updates) {
         notifications: { resourceSubscriptions: [uri] },
       },
     })
-    await until(() => acknowledged, '新版 MCP 未确认订阅')
+    await until(() => acknowledged, 'The new MCP client did not acknowledge the subscription.')
     const items = await panel()
     const { next_cursor: after_id, receiver: initial } = (await client.call('notifications_status'))
       .structuredContent
-    check(initial.serial === serial && initial.state === 'live', '当前手机的通知通道未就绪')
     check(
-      initial.background?.running && items.some((n) => n.text === '停止常驻服务'),
-      initial.background?.running === false && items.some((n) => n.text === '开启常驻服务')
-        ? '请先在手机端开启常驻服务'
-        : '手机与电脑的常驻服务状态尚未同步，请稍后再试',
+      initial.serial === serial && initial.state === 'live',
+      'The notification channel for this phone is not ready.',
+    )
+    check(
+      initial.background?.running && items.some((n) => n.text === labels.background_stop),
+      initial.background?.running === false && items.some((n) => n.text === labels.background_start)
+        ? 'Start the background service on your phone first.'
+        : 'The computer and phone disagree on service status. Try again shortly.',
     )
     check(
       items.some((n) => n.text === selector && n.enabled),
-      '后台测试按钮暂不可用，请等待上一次测试结束',
+      'Wait for the previous background test to finish.',
     )
     const before = updates()
     updated = false
-    check((await call('android_info')).foreground === pkg, '前台已切换')
+    check((await call('android_info')).foreground === pkg, 'The foreground app changed.')
     await call('android_tap_node', { selector })
     await delay(1600)
-    check((await call('android_info')).foreground !== pkg, '手机端未进入后台')
-    const keyword = 'AAPhone 后台测试'
+    check(
+      (await call('android_info')).foreground !== pkg,
+      'The companion did not move to the background.',
+    )
+    const keyword = labels.background_test_title
     const result = await call('notifications_wait', {
       package: pkg,
       keyword,
@@ -147,21 +164,29 @@ async function verifyBackground(bin, client, serial, updates) {
     })
     check(
       !result.timed_out && result.items.length === 1 && result.items[0].title === keyword,
-      '未收到唯一的后台测试通知',
+      'Expected one background test notification.',
     )
-    await until(() => updated && updates() > before, '未同时收到两种 MCP 订阅更新')
+    await until(
+      () => updated && updates() > before,
+      'Only one or neither of the two MCP subscriptions received an update.',
+    )
     const { receiver } = (await client.call('notifications_status')).structuredContent
     check(
       receiver.state === 'live' && receiver.serial === serial && receiver.background?.running,
-      '电脑未确认常驻服务状态',
+      'The computer did not confirm background service status.',
     )
-    check((await call('android_info')).foreground !== pkg, '测试结束前手机端返回了前台')
+    check(
+      (await call('android_info')).foreground !== pkg,
+      'The companion came to the foreground before the test ended.',
+    )
     const final = await panel()
     check(
-      final.some((n) => n.text.startsWith('上次后台测试已送达电脑')),
-      '手机端未确认电脑回执',
+      final.some((n) => n.text.startsWith(labels.guide_test_ack.split(' · ')[0])),
+      'The phone did not receive confirmation from the computer.',
     )
-    console.log('后台接收、回执、resources/subscribe 和 subscriptions/listen 两种订阅通过')
+    console.log(
+      'Background receipt, acknowledgement, resources/subscribe and subscriptions/listen passed.',
+    )
   } finally {
     if (acknowledged)
       modern.send({
@@ -181,14 +206,20 @@ async function verify(requested, input, background) {
     const hello = await first.initialize()
     const { active, devices } = await call(first, 'android_devices')
     const serial = requested ?? active
-    check(serial && serial === active, '请在 AAPhone 桌面端选择要验收的实体手机')
+    check(serial && serial === active, 'Select the physical test phone in AAPhone on the computer.')
     const device = devices.find((d) => d.serial === serial && d.state === 'device')
-    check(device && ['usb', 'wireless'].includes(device.transport), '手机不在线或未授权')
+    check(
+      device && ['usb', 'wireless'].includes(device.transport),
+      'The phone is offline or unauthorized.',
+    )
     const apps = await call(first, 'android_apps', { serial, filter: pkg })
-    check(apps.packages.includes(pkg), '请先安装 AAPhone 手机端')
+    check(apps.packages.includes(pkg), 'Install AAPhone on your phone first.')
     const foreground = async (client) => {
       const info = await call(client, 'android_info', { serial })
-      check(info.foreground === pkg, '当前前台不是 AAPhone，已停止操作。请解锁手机并打开 AAPhone')
+      check(
+        info.foreground === pkg,
+        'Stopped because AAPhone is not in front. Unlock the phone and open AAPhone.',
+      )
       return info
     }
     await call(first, 'android_panel', { serial, panel: 'companion' })
@@ -209,14 +240,14 @@ async function verify(requested, input, background) {
     )
     check(
       png.length > 24 && png.readUInt32BE(16) === info.width && png.readUInt32BE(20) === info.height,
-      '截图尺寸与当前方向不符，请保持手机方向稳定',
+      'Screenshot dimensions do not match. Keep the phone orientation steady.',
     )
     const live = async (client) => {
       const { receiver } = await call(client, 'notifications_status')
       return receiver.serial === serial && receiver.state === 'live'
     }
-    await until(() => live(first), '手机通知通道未就绪，请检查通知访问和同步开关')
-    console.log('应用启动、原分辨率截图、通知连接通过')
+    await until(() => live(first), 'Check notification access and the sync switch on the phone.')
+    console.log('Launch, native resolution screenshot and notification connection passed.')
 
     second = new LocalClient(bin)
     await second.initialize()
@@ -225,13 +256,16 @@ async function verify(requested, input, background) {
       if (msg.method === 'notifications/resources/updated' && msg.params?.uri === uri) changes++
     }
     await second.request('resources/subscribe', { uri })
+    await foreground(first)
+    const labels = companionLabels((await call(first, 'android_ui', { serial })).nodes)
+    const { send_test: button, test_title: title } = labels
     const filter = { serial, package: pkg, keyword: title }
     const send = async (client) => {
       await foreground(client)
       const { nodes } = await call(client, 'android_ui', { serial, contains: button })
       check(
         nodes.length === 1 && nodes[0].package === pkg && nodes[0].text === button && nodes[0].enabled,
-        '请打开手机端，确保“发送测试通知”按钮可见且可用',
+        'Open AAPhone and make sure Send test notification is visible and enabled.',
       )
       const { next_cursor: after_id } = await call(second, 'notifications_status')
       const before = changes
@@ -240,38 +274,39 @@ async function verify(requested, input, background) {
         call(second, 'notifications_wait', { ...filter, after_id, timeout_ms: 20000 }),
         call(client, 'android_tap_node', { serial, selector: button }),
       ])
-      check(!page.timed_out, '等待超时，请在手机上允许 AAPhone 发送测试通知')
+      check(!page.timed_out, 'Timed out. Allow AAPhone to post test notifications on the phone.')
       check(
         page.items.length === 1 && page.items[0].id > after_id && page.items[0].title === title,
-        '测试通知未按序到达或重复投递',
+        'The test notification was out of order or duplicated.',
       )
-      await until(() => changes > before, '未收到 MCP 资源更新事件')
+      await until(() => changes > before, 'No MCP resource update received.')
       return page.items[0].id
     }
     const firstId = await send(first)
-    console.log('界面识别、按钮点击、新通知等待、资源订阅通过')
+    console.log('UI inspection, tap, notification wait and subscription passed.')
     await close(first)
-    await until(() => live(second), '首个客户端退出后通知未恢复')
+    await until(() => live(second), 'Notification sync did not recover after the first client exited.')
     const secondId = await send(second)
     const latest = await call(second, 'notifications_recent', { ...filter, limit: 1 })
     check(
       latest.items[0]?.id === secondId && latest.has_more && latest.next_before,
-      '通知历史缺少最新记录',
+      'The newest event is missing from notification history.',
     )
     const older = await call(second, 'notifications_recent', {
       ...filter,
       before_id: latest.next_before,
       limit: 1,
     })
-    check(older.items[0]?.id === firstId, '通知分页错误或重复投递')
-    console.log('首个客户端退出后继续接收、历史查询、去重与翻页通过')
+    check(older.items[0]?.id === firstId, 'Pagination failed or the notification was delivered twice.')
+    console.log('Client handoff, history, deduplication and pagination passed.')
     if (input) {
       await verifyInput(
         (name, args = {}) => call(second, name, { ...args, serial }),
         () => foreground(second),
+        labels,
       )
     }
-    if (background) await verifyBackground(bin, second, serial, () => changes)
+    if (background) await verifyBackground(bin, second, serial, () => changes, labels)
     await second.request('resources/unsubscribe', { uri })
   } finally {
     await Promise.all([close(first), close(second)])
@@ -289,12 +324,12 @@ try {
   })
   if (values.help) {
     console.log(
-      'node scripts/check-phone.mjs [--serial SERIAL] [--input] [--background]  发送两条 AAPhone 测试通知。--input 检查包名输入并取消编辑。--background 将手机端移入后台，再发一条测试通知并核对两种 MCP 订阅。',
+      'node scripts/check-phone.mjs [--serial SERIAL] [--input] [--background]  Sends two AAPhone test notifications. --input tests typing and cancels the edit. --background sends one more from the background and checks both MCP subscriptions.',
     )
   } else {
     await verify(values.serial ?? process.env.AAPHONE_PHONE_SERIAL, values.input, values.background)
   }
 } catch (error) {
-  console.error('真机验收失败', error.message)
+  console.error('Physical device check failed', error.message)
   process.exitCode = 1
 }

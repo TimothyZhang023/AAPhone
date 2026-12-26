@@ -35,6 +35,15 @@ public final class SyncService extends Service {
     return current != null;
   }
 
+  // Called on the main thread after the user changes the companion's language.
+  static void languageChanged() {
+    SyncService service = current;
+    if (service == null) return;
+    service.updateChannel();
+    service.lastText = 0;
+    service.check();
+  }
+
   static SharedPreferences prefs(Context context) {
     return context.getSharedPreferences(PhoneListener.PREFS, MODE_PRIVATE);
   }
@@ -106,6 +115,7 @@ public final class SyncService extends Service {
   }
 
   private Notification notice(int text) {
+    Context localized = AppLanguage.localized(this);
     PendingIntent open =
         PendingIntent.getActivity(
             this,
@@ -122,8 +132,8 @@ public final class SyncService extends Service {
             PendingIntent.FLAG_IMMUTABLE);
     return new Notification.Builder(this, CHANNEL)
         .setSmallIcon(R.drawable.ic_status)
-        .setContentTitle(getString(R.string.background_notification))
-        .setContentText(getString(text))
+        .setContentTitle(localized.getString(R.string.background_notification))
+        .setContentText(localized.getString(text))
         .setContentIntent(open)
         .setCategory(Notification.CATEGORY_SERVICE)
         .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -131,9 +141,18 @@ public final class SyncService extends Service {
         .setOnlyAlertOnce(true)
         .setShowWhen(false)
         .addAction(
-            new Notification.Action.Builder(null, getString(R.string.background_stop_short), stop)
+            new Notification.Action.Builder(null, localized.getString(R.string.background_stop_short), stop)
                 .build())
         .build();
+  }
+
+  private void updateChannel() {
+    NotificationManager manager = getSystemService(NotificationManager.class);
+    manager.createNotificationChannel(
+        new NotificationChannel(
+            CHANNEL,
+            AppLanguage.localized(this).getString(R.string.background_channel),
+            NotificationManager.IMPORTANCE_LOW));
   }
 
   @Override
@@ -142,10 +161,7 @@ public final class SyncService extends Service {
       stopSelf();
       return START_NOT_STICKY;
     }
-    NotificationManager manager = getSystemService(NotificationManager.class);
-    manager.createNotificationChannel(
-        new NotificationChannel(
-            CHANNEL, getString(R.string.background_channel), NotificationManager.IMPORTANCE_LOW));
+    updateChannel();
     lastText = message();
     try {
       if (Build.VERSION.SDK_INT >= 34) {

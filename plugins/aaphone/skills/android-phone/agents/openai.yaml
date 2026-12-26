@@ -1,4 +1,4 @@
 interface:
-  display_name: 'AAPhone 安卓手机'
-  short_description: '通过本机连接查看和操作 Android 手机，读取通知并等待新消息'
-  default_prompt: '使用 $android-phone 查看已连接的手机、当前界面和最近三条通知。'
+  display_name: 'AAPhone'
+  short_description: 'Control Android and check notifications locally'
+  default_prompt: 'Use $android-phone to identify the connected phone, read its current screen and show the three latest notifications.'
