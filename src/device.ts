@@ -30,6 +30,7 @@ import {
 } from './api'
 import { resourcePanel } from '../remote/resources.mjs'
 import { Preview } from './preview'
+import { AppPreferences } from './preferences'
 import { connectScreen, screenFields } from './screen'
 import { pluginSetup, settings } from './settings'
 
@@ -37,12 +38,17 @@ export class Devices {
   private resources = resourcePanel($('resources'))
   private state?: Status
   private info?: Info
-  private preview = new Preview((value) => this.inputDialog(value))
+  readonly preferences = new AppPreferences(this)
+  private preview = new Preview(
+    (value) => this.inputDialog(value),
+    () => screenFields(this),
+  )
   private reading?: Promise<void>
   private infoId = 0
   private detailsAt = 0
   private rendered = ''
   private maintaining = false
+  private reapplyScreen = false
   onRefresh?: (revision?: Status['inboxRevision']) => Promise<void>
   get version() {
     return this.state?.version ?? '—'
@@ -105,6 +111,7 @@ export class Devices {
   async refresh(manual = false) {
     // A selection made during a poll must be followed by a fresh read.
     if (this.reading) await this.reading
+    if (this.maintaining) return
     if (!this.reading)
       this.reading = this.readStatus(manual).finally(() => {
         this.reading = undefined
@@ -124,14 +131,24 @@ export class Devices {
       }
       const visible = !document.hidden && !document.body.classList.contains('focus')
       const showDevice = visible && document.body.classList.contains('with-panel')
+      if (!this.state) await this.preferences.ready
       const next = await call<Status>('status', { resources: showDevice })
+      if (this.maintaining) return
       this.resources(next.active && !next.minimized ? next.resources : null)
-      const connected = next.active && next.active !== this.current ? next.active : null
+      // A fast USB reconnect can replace the transport without an offline poll.
+      const connected =
+        next.active &&
+        (this.reapplyScreen ||
+          next.active !== this.current ||
+          next.activeTransportId !== this.state?.activeTransportId)
+          ? next.active
+          : null
+      this.reapplyScreen = false
       const changed =
         next.active !== this.current || next.selected !== this.state?.selected || !this.state
       this.state = next
       if (connected) {
-        void connectScreen(connected).catch((e) => {
+        void connectScreen(connected, this.preferences.screen).catch((e) => {
           if (this.current === connected) error('未能设置手机屏幕 · ' + String(e))
         })
       }
@@ -257,22 +274,28 @@ export class Devices {
     }
   }
 
-  async reconnect(serial = this.selected) {
+  async reconnect(serial = this.selected, announce = true) {
     if (!serial) throw new Error('请先选择一台手机')
     if (serial !== this.selected) throw new Error('目标手机已切换，请重新选择')
-    await this.maintenance({ kind: 'reconnect', serial })
+    await this.maintenance({ kind: 'reconnect', serial }, announce)
   }
 
   async restartAdb() {
     await this.maintenance({ kind: 'restart_server' })
   }
 
-  private async maintenance(action: { kind: 'reconnect'; serial: string } | { kind: 'restart_server' }) {
+  private async maintenance(
+    action: { kind: 'reconnect'; serial: string } | { kind: 'restart_server' },
+    announce = true,
+  ) {
     if (this.maintaining) throw new Error('正在重连，请稍候')
     this.maintaining = true
     try {
+      await this.reading
       await call('adb_maintenance', { action })
-      toast(action.kind === 'reconnect' ? '已请求重新连接当前手机' : '本机 ADB 服务已重启')
+      // A restarted server can reuse IDs. Older ADB versions may not supply IDs.
+      this.reapplyScreen = action.kind === 'restart_server' || this.state?.activeTransportId == null
+      if (announce) toast(action.kind === 'reconnect' ? '已请求重新连接当前手机' : '本机 ADB 服务已重启')
     } finally {
       this.maintaining = false
       this.detailsAt = 0
@@ -344,7 +367,7 @@ export class Devices {
       body.append(
         list,
         note('自动选择只在一台设备在线时生效。手动选定后会等待该设备重连。'),
-        ...screenFields(),
+        ...screenFields(this),
         ...(this.state?.supportsDrop
           ? [note('连接后可将文件拖入桌面窗口，普通文件保存到手机「下载」，APK 自动安装。')]
           : []),
@@ -385,7 +408,7 @@ export class Devices {
       field('连接地址', address),
       found,
       remember.holder,
-      ...screenFields(),
+      ...screenFields(this),
     )
     void call<string[]>('wireless_devices')
       .then((devices) => {

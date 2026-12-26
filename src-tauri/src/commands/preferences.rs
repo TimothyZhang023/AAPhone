@@ -89,6 +89,8 @@ pub async fn adb_maintenance(
     mirror.suspend().await;
     match result {
         Ok(()) => {
+            // The old panel controller belongs to the previous ADB transport.
+            mirror.retain_display(None).await;
             record(LogLevel::Info, "adb.maintenance_completed");
             Ok(())
         }

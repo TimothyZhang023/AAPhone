@@ -13,8 +13,11 @@ export function bindTheme(
   fallback: 'light' | 'dark',
   changed?: (mode: 'light' | 'dark' | 'auto') => void,
 ): void
+export type ScreenMode = 'keep' | 'wake' | 'off'
+export function screenMode(value: unknown): ScreenMode
+export function fillScreenMenu(menu: HTMLSelectElement, value: ScreenMode): void
 export function screenPreference(warn: (message: string) => void): {
-  readonly value: 'keep' | 'wake' | 'off'
+  readonly value: ScreenMode
   bind(...menus: HTMLSelectElement[]): void
 }
 export const minAutoMbps: number

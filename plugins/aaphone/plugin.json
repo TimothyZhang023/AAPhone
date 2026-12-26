@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "aaphone",
-  "version": "0.3.17",
+  "version": "0.3.18",
   "description": "通过本机 ADB 操作 Android 手机、读取界面和查询通知，支持按条件等待新消息。",
   "author": {
     "name": "AAPhone"

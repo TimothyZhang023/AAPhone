@@ -969,15 +969,17 @@ test('unavailable HEVC offers explicit H.264 recovery and never selects JPEG', a
   expect(requests.streams.at(-1)).toMatchObject({ codec: 'h265', mbps: '12' })
 })
 
-test('without H.264 support login does not open a socket or request frames', async ({ page }) => {
+test('without H.264 support login still wakes once without opening a video socket', async ({ page }) => {
   await page.addInitScript(() => {
     delete window.VideoDecoder
     delete window.MediaSource
     delete window.ManagedMediaSource
   })
-  const { login, requests } = await fixture(page)
+  const { login, requests, actions } = await fixture(page)
+  await page.selectOption('#login-screen', 'wake')
   await login(false)
   await expect(page.locator('#hint')).toContainText('不支持 H.264')
+  await expect.poll(() => actions).toEqual([{ op: 'key', key: 'wake' }])
   expect(requests.credentials).toEqual([false])
   expect(requests.streams).toEqual([])
   expect(requests.screenshots).toBe(0)

@@ -11,8 +11,8 @@ android {
         applicationId = "dev.aaphone.bridge"
         minSdk = 26
         targetSdk = 36
-        versionCode = 25
-        versionName = "0.3.17"
+        versionCode = 26
+        versionName = "0.3.18"
     }
 
     // For local development only. A private key is never shipped with this repository.

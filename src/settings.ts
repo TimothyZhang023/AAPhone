@@ -1,5 +1,7 @@
 import { call } from './api'
 import type { Devices } from './device'
+import type { Preferences } from './preferences'
+import { screenMode } from '../remote/display.mjs'
 import { screenMenu } from './screen'
 import {
   $,
@@ -18,22 +20,6 @@ import {
   toast,
 } from './ui'
 
-type Preferences = {
-  lanPort: number
-  adbPort: number | null
-  logLevel: string
-  logSizeMb: number
-  closeToTray: boolean
-  startInTray: boolean
-}
-type Settings = {
-  preferences: Preferences
-  defaults: Preferences
-  activeAdbPort: number | null
-  tray: boolean
-  logDir: string
-  logProblem: boolean
-}
 type Diagnostics = {
   windows: boolean
   database: string
@@ -91,7 +77,7 @@ function grid(...items: HTMLElement[]) {
   return row
 }
 
-// Stage changes to the existing appearance and screen controls until Save succeeds.
+// Keep the toolbar's theme unchanged until Save succeeds.
 function staged(original: HTMLSelectElement) {
   const menu = original.cloneNode(true) as HTMLSelectElement
   menu.className = 'field'
@@ -112,10 +98,8 @@ function staged(original: HTMLSelectElement) {
 
 export async function settings(devices: Devices, initial: Tab = 'general') {
   const active = show('应用设置', true)
-  const [data, info] = await Promise.all([
-    call<Settings>('app_settings'),
-    call<Diagnostics>('diagnostics'),
-  ])
+  const target = devices.current
+  const [data, info] = await Promise.all([devices.preferences.read(), call<Diagnostics>('diagnostics')])
   if (!active()) return
   const tabs = el('div', 'tabs')
   const panes = el('div', 'settings-panes')
@@ -143,13 +127,17 @@ export async function settings(devices: Devices, initial: Tab = 'general') {
   const about = panel('about', '关于', 'AppWindow')
 
   const theme = staged($<HTMLSelectElement>('theme'))
-  const screen = staged(screenMenu())
+  const screen = screenMenu(devices.preferences.screen)
   const hide = check('关闭窗口时隐藏到系统托盘')
   const start = check('启动时直接进入托盘')
   hide.control.disabled = start.control.disabled = !data.tray
   general.append(
-    grid(field('应用外观', theme.menu), field('连接时手机屏幕', screen.menu)),
-    note('屏幕选项在下次连接时生效。仅关闭实体屏时仍可投屏操作。'),
+    grid(field('应用外观', theme.menu), field('连接时手机屏幕', screen)),
+    note(
+      target
+        ? '更改屏幕选项并保存后，当前手机会通过 ADB 重连一次。仅关闭实体屏时仍可投屏操作。'
+        : '屏幕选项在下次连接手机时生效。仅关闭实体屏时仍可投屏操作。',
+    ),
     el('h3', '', '系统托盘'),
     hide.holder,
     start.holder,
@@ -254,7 +242,7 @@ export async function settings(devices: Devices, initial: Tab = 'general') {
     () => {
       fill(data.defaults)
       theme.menu.value = 'light'
-      screen.menu.value = 'keep'
+      screen.value = screenMode(data.defaults.screenOnConnect)
       confirm.hidden = true
       toast('已填入默认值，保存后生效')
     },
@@ -287,18 +275,19 @@ export async function settings(devices: Devices, initial: Tab = 'general') {
           logSizeMb: size.valueAsNumber,
           closeToTray: hide.control.checked,
           startInTray: start.control.checked,
+          screenOnConnect: screenMode(screen.value),
         }
-        await call('save_app_settings', { preferences })
+        const result = await devices.preferences.save(preferences, target)
         theme.apply()
-        screen.apply()
         if (active()) {
           close()
           toast(
             adb === data.preferences.adbPort
-              ? '设置已保存'
-              : '设置已保存，请重启应用和本地插件以使用新 ADB 端口',
+              ? result.message
+              : result.message + '。请重启应用和本地插件以使用新 ADB 端口',
+            result.warning,
           )
-        }
+        } else if (result.warning) toast(result.message, true)
       },
       'btn primary',
       'Check',

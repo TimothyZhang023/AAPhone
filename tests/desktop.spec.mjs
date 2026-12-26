@@ -18,7 +18,9 @@ async function open(page, serials = ['A']) {
       panels: [],
       transfers: [],
       maintenance: [],
-      preferences: null,
+      transportId: 1,
+      // Mimic the native preferences row across reloads of this test tab.
+      preferences: JSON.parse(sessionStorage.getItem('test.appSettings') ?? 'null'),
       openedLogs: false,
       defaults: {
         lanPort: 8843,
@@ -27,6 +29,7 @@ async function open(page, serials = ['A']) {
         logSizeMb: 5,
         closeToTray: true,
         startInTray: false,
+        screenOnConnect: null,
       },
       resources: {
         cpu_percent: 24,
@@ -123,6 +126,7 @@ async function open(page, serials = ['A']) {
               inboxRevision: [1, state.historyVersion, null],
               resources: active && params.resources ? state.resources : null,
               active,
+              activeTransportId: active ? state.transportId : null,
               minimized: !!state.minimized,
               supportsDrop: !state.unix,
               selected,
@@ -320,15 +324,19 @@ async function open(page, serials = ['A']) {
               logProblem: false,
             }
           case 'save_app_settings':
+            if (state.rejectSettings) throw new Error('测试保存失败')
             if (params.preferences.lanPort === 19999)
               throw new Error('无法监听局域网端口 19999，请检查端口占用')
             state.preferences = params.preferences
+            sessionStorage.setItem('test.appSettings', JSON.stringify(state.preferences))
             return
           case 'open_log_folder':
             state.openedLogs = true
             return
           case 'adb_maintenance':
             state.maintenance.push(params.action)
+            if (state.rejectReconnect) throw new Error('测试重连失败')
+            if (!state.holdTransport && state.transportId != null) state.transportId++
             return
           case 'wireless_devices':
             return ['192.168.50.2:35511']
@@ -377,6 +385,7 @@ test('settings stage theme, phone display, ports, tray and log options until Sav
   await expect(page.locator('#dialog-error')).toContainText('端口占用')
   await expect(page.locator('#theme')).toHaveValue('light')
   expect(await page.evaluate(() => window.deviceTest.preferences)).toBeNull()
+  expect(await page.evaluate(() => window.deviceTest.maintenance)).toEqual([])
   await port.fill('9443')
   await dialog.getByLabel('本机 ADB 服务端口').fill('15037')
   await click('保存设置')
@@ -388,7 +397,12 @@ test('settings stage theme, phone display, ports, tray and log options until Sav
     startInTray: true,
     logLevel: 'debug',
     logSizeMb: 8,
+    screenOnConnect: 'off',
   })
+  expect(await page.evaluate(() => window.deviceTest.maintenance)).toEqual([
+    { kind: 'reconnect', serial: 'A' },
+  ])
+  expect(await page.evaluate(() => window.deviceTest.panels)).toEqual(['A'])
   await expect(page.locator('#theme')).toHaveValue('dark')
   await page.click('#devices')
   await expect(page.locator('#connect-screen')).toHaveValue('off')
@@ -402,6 +416,137 @@ test('settings stage theme, phone display, ports, tray and log options until Sav
   await expect(port).toHaveValue('8843')
   await click('保存设置')
   await expect(page.locator('#theme')).toHaveValue('light')
+  expect(await page.evaluate(() => window.deviceTest.preferences.screenOnConnect)).toBe('keep')
+  expect(await page.evaluate(() => window.deviceTest.maintenance)).toEqual(
+    Array(2).fill({ kind: 'reconnect', serial: 'A' }),
+  )
+})
+
+test('screen migration preserves the original choice and never reconnects on startup', async ({
+  page,
+}) => {
+  await page.addInitScript(() => localStorage.setItem('aaphone.screenOnConnect', 'off'))
+  await open(page)
+  const panels = () => page.evaluate(() => window.deviceTest.panels)
+  await expect.poll(panels).toEqual(['A'])
+  expect(await page.evaluate(() => window.deviceTest.preferences.screenOnConnect)).toBe('off')
+  expect(await page.evaluate(() => localStorage.getItem('aaphone.screenOnConnect'))).toBeNull()
+  expect(await page.evaluate(() => window.deviceTest.maintenance)).toEqual([])
+  await page.click('#about')
+  await expect(page.locator('#connect-screen')).toHaveValue('off')
+  await page.selectOption('#connect-screen', 'keep')
+  await page.getByRole('button', { name: '保存设置' }).click()
+  await expect(page.locator('#dialog')).toBeHidden()
+  // The old WebView value is injected again. Explicit native "keep" must still win.
+  await page.reload()
+  await expect(page.locator('#connection-label')).toHaveText('已连接')
+  await page.click('#devices')
+  await expect(page.locator('#connect-screen')).toHaveValue('keep')
+  expect(await panels()).toEqual([])
+  expect(await page.evaluate(() => window.deviceTest.maintenance)).toEqual([])
+})
+
+test('screen settings wait for the new ADB transport and apply once without a visible disconnect', async ({
+  page,
+}) => {
+  await open(page)
+  const maintenance = () => page.evaluate(() => window.deviceTest.maintenance)
+  const dialog = page.locator('#dialog')
+  const save = () => dialog.getByRole('button', { name: '保存设置' }).click()
+  await page.evaluate(() => {
+    window.deviceTest.holdTransport = true
+  })
+  await page.click('#about')
+  await page.selectOption('#connect-screen', 'wake')
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  expect(await maintenance()).toEqual([])
+  await page.click('#about')
+  await expect(page.locator('#connect-screen')).toHaveValue('keep')
+  await page.selectOption('#connect-screen', 'wake')
+  await save()
+  await expect(dialog).toBeHidden()
+  expect(await maintenance()).toEqual([{ kind: 'reconnect', serial: 'A' }])
+  await page.click('#refresh')
+  expect(await actions(page)).toEqual([])
+  await page.evaluate(() => {
+    window.deviceTest.transportId++
+  })
+  await page.click('#refresh')
+  const wake = { serial: 'A', action: { op: 'key', key: 'wake' } }
+  await expect.poll(() => actions(page)).toEqual([wake])
+  await page.click('#about')
+  await page.getByLabel('应用外观').selectOption('dark')
+  await save()
+  await expect(dialog).toBeHidden()
+  await page.click('#refresh')
+  await page.click('#retry-stream')
+  expect(await maintenance()).toHaveLength(1)
+  expect(await actions(page)).toEqual([wake])
+})
+
+test('screen settings skip a replacement phone and reconnect only on explicit changes', async ({
+  page,
+}) => {
+  await open(page)
+  await page.click('#about')
+  await page.selectOption('#connect-screen', 'off')
+  await page.evaluate(() => {
+    window.deviceTest.names = ['B']
+  })
+  await expect(page.locator('#serial')).toHaveText('B')
+  await page.getByRole('button', { name: '保存设置' }).click()
+  await expect(page.locator('#dialog')).toBeHidden()
+  await page.click('#refresh')
+  expect(await page.evaluate(() => window.deviceTest.maintenance)).toEqual([])
+  expect(await page.evaluate(() => window.deviceTest.panels)).toEqual([])
+  expect(await page.evaluate(() => window.deviceTest.preferences.screenOnConnect)).toBe('off')
+})
+
+test('quick screen preference rolls back a failed save and retains the choice on reconnect failure', async ({
+  page,
+}) => {
+  await open(page)
+  await page.evaluate(() => {
+    window.deviceTest.rejectSettings = true
+  })
+  await page.click('#devices')
+  await page.selectOption('#connect-screen', 'off')
+  await expect(page.locator('#dialog-error')).toContainText('保存失败')
+  await expect(page.locator('#connect-screen')).toHaveValue('keep')
+  expect(await page.evaluate(() => window.deviceTest.maintenance)).toEqual([])
+  await page.evaluate(() => {
+    window.deviceTest.rejectSettings = false
+    window.deviceTest.rejectReconnect = true
+  })
+  await page.selectOption('#connect-screen', 'off')
+  await expect(page.locator('#toast')).toContainText('设置已保存，重连失败')
+  await expect(page.locator('#connect-screen')).toHaveValue('off')
+  expect(await page.evaluate(() => window.deviceTest.preferences.screenOnConnect)).toBe('off')
+  await page.click('#close-dialog')
+  await page.click('#refresh')
+  expect(await page.evaluate(() => window.deviceTest.maintenance)).toEqual([
+    { kind: 'reconnect', serial: 'A' },
+  ])
+  expect(await page.evaluate(() => window.deviceTest.panels)).toEqual([])
+})
+
+test('screen menu reconnects a wireless phone once on ADB without transport IDs', async ({ page }) => {
+  const serial = '192.168.50.2:35511'
+  await open(page, [serial])
+  await page.evaluate(() => {
+    window.deviceTest.transportId = null
+  })
+  await page.click('#refresh')
+  await page.click('#devices')
+  await page.selectOption('#connect-screen', 'off')
+  await expect.poll(() => page.evaluate(() => window.deviceTest.panels)).toEqual([serial])
+  await page.click('#close-dialog')
+  await page.click('#refresh')
+  await page.click('#retry-stream')
+  expect(await page.evaluate(() => window.deviceTest.maintenance)).toEqual([
+    { kind: 'reconnect', serial },
+  ])
+  expect(await page.evaluate(() => window.deviceTest.panels)).toEqual([serial])
 })
 
 test('tray restores the settings and scoped reconnect never silently restarts the server', async ({
@@ -945,6 +1090,10 @@ test('connection screen choice follows actual device changes, never a preview re
   await page.click('#devices')
   await expect(page.locator('#connect-screen')).toHaveValue('keep')
   await page.selectOption('#connect-screen', 'off')
+  await expect
+    .poll(() => page.evaluate(() => window.deviceTest.preferences?.screenOnConnect))
+    .toBe('off')
+  expect(await page.evaluate(() => window.deviceTest.maintenance)).toEqual([])
   await page.reload()
   await page.click('#devices')
   await expect(page.locator('#connect-screen')).toHaveValue('off')
@@ -956,12 +1105,16 @@ test('connection screen choice follows actual device changes, never a preview re
   await page.click('#display-settings')
   await page.selectOption('#connect-screen', 'wake')
   await page.keyboard.press('Escape')
-  expect(await actions(page)).toEqual([])
+  const wakeB = { serial: 'B', action: { op: 'key', key: 'wake' } }
+  await expect.poll(() => actions(page)).toEqual([wakeB])
+  expect(await page.evaluate(() => window.deviceTest.maintenance)).toEqual([
+    { kind: 'reconnect', serial: 'B' },
+  ])
   expect(await panels()).toEqual(['B'])
   await page.click('#devices')
   await page.locator('.choice').filter({ hasText: 'Phone A' }).click()
   const wake = { serial: 'A', action: { op: 'key', key: 'wake' } }
-  await expect.poll(() => actions(page)).toEqual([wake])
+  await expect.poll(() => actions(page)).toEqual([wakeB, wake])
   await page.evaluate(() => {
     window.deviceTest.names = ['B']
   })
@@ -969,7 +1122,7 @@ test('connection screen choice follows actual device changes, never a preview re
   await expect(page.locator('#connection-label')).toHaveText('等待重连')
   await page.evaluate(() => window.deviceTest.names.push('A'))
   await page.click('#refresh')
-  await expect.poll(() => actions(page)).toEqual([wake, wake])
+  await expect.poll(() => actions(page)).toEqual([wakeB, wake, wake])
 })
 
 test('offline, wireless connection and returning to the selected device', async ({ page }) => {

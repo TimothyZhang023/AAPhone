@@ -138,13 +138,25 @@ export function bindTheme(fallback, changed = () => {}) {
   })
 }
 
-// The desktop WebView and each LAN origin remember their own choice.
+export function screenMode(value) {
+  return value === 'wake' || value === 'off' ? value : 'keep'
+}
+
+export function fillScreenMenu(menu, value) {
+  menu.replaceChildren(
+    new Option('保持原状', 'keep'),
+    new Option('点亮屏幕', 'wake'),
+    new Option('仅关闭实体屏', 'off'),
+  )
+  menu.value = screenMode(value)
+}
+
+// LAN viewers keep an independent choice per browser and origin.
 export function screenPreference(warn) {
   const key = 'aaphone.screenOnConnect'
   let value = 'keep'
   try {
-    const saved = localStorage.getItem(key)
-    if (saved === 'wake' || saved === 'off') value = saved
+    value = screenMode(localStorage.getItem(key))
   } catch {
     // Private browsing may disable storage. The controls still work for this visit.
   }
@@ -154,14 +166,9 @@ export function screenPreference(warn) {
     },
     bind(...menus) {
       for (const menu of menus) {
-        menu.replaceChildren(
-          new Option('保持原状', 'keep'),
-          new Option('点亮屏幕', 'wake'),
-          new Option('仅关闭实体屏', 'off'),
-        )
-        menu.value = value
+        fillScreenMenu(menu, value)
         menu.onchange = () => {
-          value = menu.value
+          value = screenMode(menu.value)
           for (const other of menus) other.value = value
           try {
             localStorage.setItem(key, value)

@@ -74,6 +74,13 @@ pub struct Device {
     transport_id: Option<u64>,
 }
 
+impl Device {
+    /// The serial may be unchanged across a reconnect between two status polls.
+    pub fn transport_id(&self) -> Option<u64> {
+        self.transport_id
+    }
+}
+
 // Filter before selection, including unauthorized or offline transports which cannot run getprop.
 pub(crate) fn unsupported_serial(serial: &str) -> bool {
     let id = serial.to_ascii_lowercase();

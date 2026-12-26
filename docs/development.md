@@ -43,7 +43,11 @@ WebCodecs 允许冷启动阶段临时提高队列上限。首帧最多宽限 1 �
 
 ## 连接时的实体屏控制
 
-桌面端只在活动序列号首次出现或变化时读取连接偏好。网页端在通过认证且分享手机在线后执行一次，确认离线或退出后重置。两端分别记住偏好，不随视频重试、调码率或编码器切换重复发送唤醒键。
+桌面偏好保存在应用配置的 `screenOnConnect` 字段，允许 `keep`、`wake`、`off`。旧配置未写入该字段时，桌面首次启动会导入 WebView 原来的选择，写入成功后移除旧值。显式选择的 `keep` 优先于旧值。迁移本身不会触发 ADB 重连。
+
+通用设置与快捷入口共用同一保存流程。只有屏幕选项改变且保存成功，当前在线手机仍与打开设置时相同，才会调用一次 `adb_maintenance` 的 `reconnect`。目标由核心层再次核对。重连失败仍保留偏好，并提示手动重连。桌面通过序列号和 ADB 传输 ID 识别新连接，兼容两次轮询间已经完成的重连。旧版 ADB 没有传输 ID 时，成功的重连请求会触发一次重新应用。
+
+网页端独立保存偏好，在通过认证且分享手机在线后执行一次，确认离线或退出后重置。网页不能触发 ADB 重连。两端都不会因视频重试、调码率或切换编码器重复发送唤醒键。
 
 仅关闭实体屏使用独立的 scrcpy 控制通道，禁用音视频、启动唤醒和剪贴板同步，启用 Android 清理进程。等清理进程自行删除上传文件、复核当前目标后，发送 [SET_DISPLAY_POWER](https://github.com/Genymobile/scrcpy/blob/v5.0.1/server/src/main/java/com/genymobile/scrcpy/control/Controller.java) 关闭实体屏。检测到系统休眠时，才通过同一通道发送 WAKEUP。scrcpy 没有该控制包的执行回执。每个序列号共用一个控制通道，最后一个持有者退出时由 [CleanUp](https://github.com/Genymobile/scrcpy/blob/v5.0.1/server/src/main/java/com/genymobile/scrcpy/CleanUp.java) 尝试恢复仍处于唤醒状态的显示屏。显式唤醒会释放该手机的关屏控制。
 

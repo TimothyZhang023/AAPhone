@@ -58,6 +58,7 @@ pub async fn status(
     );
     Ok(
         json!({"devices":devices,"selected":settings.selected,"active":serial,"wireless":settings.wireless,
+        "activeTransportId":active.and_then(|device| device.transport_id()),
         "inboxRevision":inbox_revision,"supportsDrop":cfg!(windows),"minimized":minimized,"resources":resources,"reconfigurePreview":mirror.reconfigure(),
         "receiver":receiver,"adb":host.adb.path(),"error":error,"version":env!("CARGO_PKG_VERSION")}),
     )

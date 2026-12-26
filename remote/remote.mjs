@@ -128,21 +128,24 @@ function state(label, mode = 'waiting') {
 }
 const screen = screenPreference(toast)
 screen.bind($('login-screen'), $('connect-screen'))
-let connected = false
+let phoneSession
 let displaySocket
 function releaseDisplay() {
   displaySocket?.close()
   displaySocket = undefined
 }
 function disconnectPhone() {
-  connected = false
+  phoneSession = undefined
   releaseDisplay()
 }
 // Keep the panel independent of video retries, transport changes and encoder switches.
 function connectPhone() {
-  if (connected) return
-  connected = true
-  if (screen.value === 'wake') return void action({ op: 'key', key: 'wake' })
+  if (phoneSession) return
+  const session = Symbol()
+  phoneSession = session
+  // A codec fallback resets the video generation, not the phone connection.
+  if (screen.value === 'wake')
+    return void action({ op: 'key', key: 'wake' }, () => phoneSession === session)
   if (screen.value !== 'off') return
   try {
     const socket = new WebSocket('wss://' + location.host + '/api/display-off')
@@ -158,7 +161,7 @@ function connectPhone() {
       clearInterval(timer)
       if (socket !== displaySocket) return
       displaySocket = undefined
-      if (ready) connected = false
+      if (ready) phoneSession = undefined
       toast(ready ? '实体屏控制已断开，请检查手机屏幕' : '无法关闭实体屏，请检查手机屏幕')
     }
   } catch {
@@ -817,15 +820,16 @@ function live(id, jpeg, player) {
 }
 
 // Send once, in order. A failed input can have reached Android; never replay it.
-function action(data) {
+function action(data, isCurrent) {
   const id = generation
+  const active = isCurrent ?? (() => id === generation)
   pending = pending.then(async () => {
-    if (id !== generation || remote.hidden) return false
+    if (!active() || remote.hidden) return false
     try {
       await api('input', data)
       return true
     } catch (e) {
-      if (id === generation) toast(e.message)
+      if (active()) toast(e.message)
       return false
     }
   })
@@ -948,7 +952,7 @@ $('capture').onclick = async () => {
   } catch (e) {
     if (id === generation) toast(e.message)
   } finally {
-    button.disabled = !connected
+    button.disabled = !phoneSession
   }
 }
 function openComposer(value = '') {

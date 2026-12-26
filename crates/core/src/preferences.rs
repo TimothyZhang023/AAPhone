@@ -19,6 +19,14 @@ pub enum LogLevel {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenOnConnect {
+    Keep,
+    Wake,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferences {
     pub lan_port: u16,
@@ -28,6 +36,8 @@ pub struct Preferences {
     pub log_size_mb: u8,
     pub close_to_tray: bool,
     pub start_in_tray: bool,
+    // Missing on older installs. Only the desktop WebView can import its old choice.
+    pub screen_on_connect: Option<ScreenOnConnect>,
 }
 
 impl Default for Preferences {
@@ -39,6 +49,7 @@ impl Default for Preferences {
             log_size_mb: 5,
             close_to_tray: !cfg!(target_os = "linux"),
             start_in_tray: false,
+            screen_on_connect: None,
         }
     }
 }
@@ -76,6 +87,29 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_choice_distinguishes_legacy_settings_from_explicit_keep() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        store.set("preferences", &serde_json::json!({"lanPort": 9443}))?;
+        let mut prefs = store.preferences()?;
+        assert_eq!(prefs.screen_on_connect, None);
+        for mode in [
+            ScreenOnConnect::Off,
+            ScreenOnConnect::Wake,
+            ScreenOnConnect::Keep,
+        ] {
+            prefs.screen_on_connect = Some(mode);
+            store.save_preferences(&prefs)?;
+            let saved = Store::open(dir.path())?.preferences()?;
+            assert_eq!(saved.screen_on_connect, Some(mode));
+            assert_eq!(saved.lan_port, 9443);
+        }
+        assert!(serde_json::from_str::<Preferences>(r#"{"screenOnConnect":"sleep"}"#).is_err());
+        Ok(())
+    }
+
     #[test]
     fn preserves_selection_and_rejects_invalid_ports() -> Result<()> {
         let dir = tempfile::tempdir()?;

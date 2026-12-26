@@ -15,7 +15,6 @@ import {
 } from '../remote/display.mjs'
 import { bindPhoneInput } from '../remote/input.mjs'
 import { call, action, type Device } from './api'
-import { screenFields } from './screen'
 import {
   $,
   bind,
@@ -78,7 +77,10 @@ export class Preview {
     return quality.value === 'window' ? (this.windowLimit ?? 1600) : Number(quality.value)
   }
 
-  constructor(compose: (text: string) => void) {
+  constructor(
+    compose: (text: string) => void,
+    private readonly screenFields: () => HTMLElement[],
+  ) {
     resolutionMenu(quality)
     this.panels(0)
     window.addEventListener('resize', () =>
@@ -198,7 +200,7 @@ export class Preview {
             : '自动码率随分辨率和帧率调整，最低 ' + minAutoMbps + ' Mbps。手动码率保持固定。',
       ),
       ...this.sound.fields(),
-      ...screenFields(),
+      ...this.screenFields(),
       field('手机方向', select),
       holder,
       status,

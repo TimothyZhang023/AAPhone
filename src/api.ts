@@ -15,6 +15,7 @@ export type Status = {
   devices: Device[]
   selected: string | null
   active: string | null
+  activeTransportId?: number | null
   wireless: string | null
   adb: string
   version: string

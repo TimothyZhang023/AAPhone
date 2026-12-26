@@ -1,25 +1,41 @@
-import { screenPreference } from '../remote/display.mjs'
+import { fillScreenMenu, screenMode, type ScreenMode } from '../remote/display.mjs'
 import { action, call } from './api'
-import { el, field, note, toast } from './ui'
+import type { Devices } from './device'
+import { el, field, note, run, toast } from './ui'
 
-const screen = screenPreference((message) => toast(message, true))
-
-export function screenMenu() {
+export function screenMenu(value: ScreenMode) {
   const menu = el('select', 'field')
   menu.id = 'connect-screen'
-  screen.bind(menu)
+  fillScreenMenu(menu, value)
   return menu
 }
 
-export function screenFields() {
-  const menu = screenMenu()
+export function screenFields({ current, preferences }: Devices) {
+  const menu = screenMenu(preferences.screen)
+  menu.onchange = () =>
+    void run(async () => {
+      const mode = screenMode(menu.value)
+      if (mode === preferences.screen || menu.disabled) return
+      menu.disabled = true
+      try {
+        const result = await preferences.save(mode, current)
+        toast(result.message, result.warning)
+      } finally {
+        menu.value = preferences.screen
+        menu.disabled = false
+      }
+    })
   return [
     field('连接时手机屏幕', menu),
-    note('下次连接生效。仅关闭实体屏时仍可投屏操作，手机不会自动解锁。'),
+    note(
+      current
+        ? '修改后自动保存并重连当前手机一次。仅关闭实体屏时仍可投屏操作。'
+        : '修改后自动保存，下次连接手机时生效。',
+    ),
   ]
 }
 
-export async function connectScreen(serial: string) {
-  if (screen.value === 'wake') return action(serial, { op: 'key', key: 'wake' })
-  if (screen.value === 'off') return call('blank_display', { serial })
+export async function connectScreen(serial: string, mode: ScreenMode) {
+  if (mode === 'wake') return action(serial, { op: 'key', key: 'wake' })
+  if (mode === 'off') return call('blank_display', { serial })
 }
