@@ -235,7 +235,7 @@ SOFTWARE.
       </symbol>
     </svg>
     <main id="login" hidden>
-      <form id="login-form">
+      <form id="login-form" name="login" method="post" action="/api/login" autocomplete="on">
         <div class="login-top">
           <div class="brand"><img src="/icon.png" width="32" height="32" alt="" />AAPhone</div>
           <label class="theme-picker" title="外观 · 自适应跟随系统"
@@ -243,7 +243,9 @@ SOFTWARE.
           ></label>
         </div>
         <h1>连接手机</h1>
-        <p>电脑端「局域网访问」可查看密码。</p>
+        <p>在电脑端「局域网访问」查看密码。<br />可用系统密码管理器保存并自动填充。</p>
+        <!-- Stable service name for password managers. Never submitted to the API. -->
+        <input type="text" name="username" autocomplete="username" value="AAPhone" hidden />
         <label for="password">访问密码</label>
         <div class="pass">
           <svg><use href="#i-lock" /></svg
@@ -253,16 +255,23 @@ SOFTWARE.
             type="password"
             autocomplete="current-password"
             autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            enterkeyhint="go"
             required
             maxlength="128"
             placeholder="输入访问密码"
-          /><button type="button" id="show-password">显示</button>
+          /><button type="button" id="show-password" aria-controls="password" aria-label="显示密码">
+            显示
+          </button>
         </div>
         <div class="preferences">
           <label for="login-screen">连接时手机屏幕</label>
           <select id="login-screen" autocomplete="off"></select>
         </div>
-        <label class="toggle"><input type="checkbox" id="remember" />在此浏览器保持登录 30 天</label>
+        <label class="toggle"
+          ><input type="checkbox" id="remember" autocomplete="off" />在此浏览器保持登录 30 天</label
+        >
         <p role="alert" id="error" hidden></p>
         <button id="connect" class="primary" type="submit">
           连接 <svg><use href="#i-arrow" /></svg>

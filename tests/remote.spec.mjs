@@ -23,7 +23,7 @@ const assets = new Map([
 // Static page, mocked network boundary. Never connect to an ADB server, real LAN or phone here.
 async function fixture(
   page,
-  { live = false, hevc = false, avc = false, audio, nativeFullscreen = false } = {},
+  { live = false, hevc = false, avc = false, audio, nativeFullscreen = false, autofill = false } = {},
 ) {
   const actions = []
   const events = []
@@ -104,9 +104,18 @@ async function fixture(
     const asset = assets.get(path)
     if (asset) return route.fulfill({ path: fileURLToPath(new URL('../' + asset, import.meta.url)) })
     if (req.headers()['x-aaphone'] !== '1') return route.fulfill({ status: 403 })
+    if (autofill && path === '/api/status') {
+      // A password manager may fill the input before the first status response.
+      autofill = false
+      await page.locator('#password').evaluate((input) => {
+        input.value = 'test-fixture'
+      })
+    }
     if (path === '/api/login') {
-      requests.credentials.push(req.postDataJSON().remember)
-      loggedIn = req.postDataJSON().password === 'test-fixture'
+      const credentials = req.postDataJSON()
+      expect(Object.keys(credentials).sort()).toEqual(['password', 'remember'])
+      requests.credentials.push(credentials.remember)
+      loggedIn = credentials.password === 'test-fixture'
       return route.fulfill({ status: loggedIn ? 204 : 401 })
     }
     if (!loggedIn) return route.fulfill({ status: 401 })
@@ -214,6 +223,95 @@ async function fixture(
     },
   }
 }
+
+test('mobile password autofill survives the initial session check and clears on logout', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const { requests } = await fixture(page, { autofill: true })
+  const password = page.locator('#password')
+  await expect(password).toHaveValue('test-fixture')
+  const form = page.locator('#login-form')
+  await expect(form).toHaveAttribute('method', 'post')
+  await expect(form).toHaveAttribute('action', '/api/login')
+  await expect(form.locator('input[autocomplete="username"]')).toHaveValue('AAPhone')
+  await expect(password).toHaveAttribute('autocomplete', 'current-password')
+  await expect(page.locator('#remember')).not.toBeChecked()
+  await page.check('#remember')
+  await password.press('Enter')
+  await expect(page.locator('#remote')).toBeVisible()
+  await expect(form).toHaveCount(0)
+  expect(requests.credentials).toEqual([true])
+  expect(
+    await page.evaluate(() =>
+      [location.href, ...Object.values(localStorage), ...Object.values(sessionStorage)].some((value) =>
+        value.includes('test-fixture'),
+      ),
+    ),
+  ).toBe(false)
+
+  // A valid session bypasses the form entirely and never resubmits credentials.
+  await page.reload()
+  await expect(page.locator('#remote')).toBeVisible()
+  await expect(form).toHaveCount(0)
+  expect(requests.credentials).toEqual([true])
+  await page.click('#more')
+  await page.click('#logout')
+  await expect(password).toBeVisible()
+  await expect(password).toHaveValue('')
+  await expect(password).toHaveAttribute('type', 'password')
+  await expect(page.locator('#remember')).not.toBeChecked()
+})
+
+test('switching apps masks the password and leaving the page clears it', async ({ page }) => {
+  const { requests } = await fixture(page)
+  const password = page.locator('#password')
+  await password.fill('test-fixture')
+  await page.click('#show-password')
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    delete document.hidden
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect(password).toHaveAttribute('type', 'password')
+  await expect(password).toHaveValue('test-fixture')
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
+  await expect(password).toHaveValue('')
+  expect(requests.credentials).toEqual([])
+})
+
+test('password stays masked and editable on failed login without changing the session choice', async ({
+  page,
+}) => {
+  const { requests } = await fixture(page)
+  const password = page.locator('#password')
+  await page.check('#remember')
+  await password.fill('test-fixture')
+  await page.click('#show-password')
+  await expect(password).toHaveAttribute('type', 'text')
+  await page.route(origin + '/api/login', (route) => route.abort(), { times: 1 })
+  await page.click('#connect')
+  await expect(page.locator('#error')).toContainText('连接中断')
+  await expect(password).toHaveAttribute('type', 'password')
+  await expect(password).toHaveValue('test-fixture')
+  await expect(page.locator('#remember')).toBeChecked()
+  await password.fill('typo')
+  await page.click('#connect')
+  await expect(page.locator('#error')).toContainText('密码不正确')
+  await expect(password).toHaveValue('typo')
+  await expect(page.locator('#remember')).toBeChecked()
+
+  await page.uncheck('#remember')
+  await password.fill('test-fixture')
+  await page.click('#connect')
+  await expect(page.locator('#remote')).toBeVisible()
+  await page.click('#more')
+  await page.click('#logout')
+  await expect(password).toHaveValue('')
+  await expect(page.locator('#error')).toBeHidden()
+  expect(requests.credentials).toEqual([true, false])
+})
 
 test('web theme follows the system, persists and leaves active video and shortcuts usable', async ({
   page,

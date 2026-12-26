@@ -352,6 +352,34 @@ function reset(message) {
   state('连接中')
   return generation
 }
+
+const loginForm = $('login-form')
+const password = $('password')
+const showPassword = $('show-password')
+const remember = $('remember')
+const connect = $('connect')
+function revealPassword(show) {
+  if (show === (password.type === 'text')) return
+  const label = show ? '隐藏' : '显示'
+  password.type = show ? 'text' : 'password'
+  showPassword.textContent = label
+  showPassword.setAttribute('aria-label', label + '密码')
+}
+function hideLogin(submitted = false) {
+  if (!loginForm.isConnected) return
+  login.hidden = true
+  // Signal a completed sign-in to password managers before clearing the detached fields.
+  loginForm.remove()
+  if (submitted) {
+    try {
+      history.replaceState(history.state, '')
+    } catch {
+      // A web view may restrict the History API. The session is already active.
+    }
+  }
+  password.value = ''
+  remember.checked = false
+}
 function signedOut(message = '') {
   disconnectPhone()
   sound.stop()
@@ -361,13 +389,12 @@ function signedOut(message = '') {
   tools.close()
   composer.close()
   $('text').value = ''
-  $('password').value = ''
-  if (!message) $('remember').checked = false
   mode.value = 'direct'
   adaptiveSize.checked = false
   describeMode()
-  $('password').type = 'password'
-  $('show-password').textContent = '显示'
+  // An initial 401 or a failed attempt must not erase a password already filled in.
+  if (!loginForm.isConnected) login.append(loginForm)
+  revealPassword(false)
   updateDevice(null)
   remote.hidden = true
   login.hidden = false
@@ -404,25 +431,21 @@ async function api(path, body) {
     clearTimeout(timer)
   }
 }
-$('show-password').onclick = () => {
-  const show = $('password').type === 'password'
-  $('password').type = show ? 'text' : 'password'
-  $('show-password').textContent = show ? '隐藏' : '显示'
-}
-$('login-form').onsubmit = async (e) => {
+showPassword.onclick = () => revealPassword(password.type === 'password')
+loginForm.onsubmit = async (e) => {
   e.preventDefault()
-  if ($('connect').disabled) return
+  if (login.hidden || connect.disabled) return
   sound.unlock()
-  $('connect').disabled = true
+  revealPassword(false)
+  connect.disabled = true
   try {
-    await api('login', { password: $('password').value, remember: $('remember').checked })
-    $('password').value = ''
-    login.hidden = true
+    await api('login', { password: password.value, remember: remember.checked })
+    hideLogin(true)
     await start()
   } catch (e) {
     signedOut(e.message)
   } finally {
-    $('connect').disabled = false
+    connect.disabled = false
   }
 }
 $('logout').onclick = async () => {
@@ -527,7 +550,7 @@ async function start() {
     if (id !== generation) return
     updateDevice(data)
     remote.hidden = false
-    login.hidden = true
+    hideLogin()
     layout.fit()
     if (!data.online) {
       disconnectPhone()
@@ -981,6 +1004,7 @@ composer.onclose = () => {
 }
 
 document.addEventListener('visibilitychange', () => {
+  if (document.hidden) revealPassword(false)
   if (paused) return
   if (document.hidden) {
     sound.stop()
@@ -988,6 +1012,7 @@ document.addEventListener('visibilitychange', () => {
   } else if (login.hidden) void start()
 })
 window.addEventListener('pagehide', () => {
+  password.value = ''
   disconnectPhone()
   sound.stop()
   if (!paused) reset('已暂停')
