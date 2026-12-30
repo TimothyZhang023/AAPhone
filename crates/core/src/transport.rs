@@ -126,6 +126,31 @@ pub(crate) async fn open(port: Option<u16>, serial: &str, name: &str) -> Result<
     connect(port, serial, &format!("localabstract:{name}")).await
 }
 
+// Only validated integers are interpolated. The exec service does not
+// transmit exit codes, so require an explicit success marker. Never retry
+// an interrupted write, even if the peer closed before returning the marker.
+pub(crate) async fn tap(
+    port: Option<u16>,
+    serial: &str,
+    x: u32,
+    y: u32,
+    hold_ms: u32,
+) -> Result<()> {
+    timeout(Duration::from_secs(4), async {
+        let command = format!("exec:input swipe {x} {y} {x} {y} {hold_ms} && echo AAPHONE_TAP_OK");
+        let socket = connect(port, serial, &command).await?;
+        let mut reply = Vec::new();
+        socket.take(128).read_to_end(&mut reply).await?;
+        ensure!(
+            reply.as_slice() == b"AAPHONE_TAP_OK\n" || reply.as_slice() == b"AAPHONE_TAP_OK\r\n",
+            "Phone tap was not confirmed."
+        );
+        Ok(())
+    })
+    .await
+    .context("Timed out waiting for phone tap.")?
+}
+
 // Only for small, read-only, compile-time probes on a selected device.
 // Reuse the local server rather than starting an adb.exe on each cold tap.
 pub(crate) async fn probe(

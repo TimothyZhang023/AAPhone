@@ -1,7 +1,11 @@
-import { localizedError, t } from './i18n.mjs'
+import { receiveRtc, offersHevc } from './rtc.mjs'
+import { WorkerDecoder } from './worker-decoder.mjs'
+import { localizedError, messageText, t } from './i18n.mjs'
 import {
+  AnimationFramePacer,
   configuration,
   DecodeQueue,
+  FramePacer,
   mediaSource,
   playVideo,
   videoChunk,
@@ -11,21 +15,53 @@ import {
 // One WebSocket and one active decoder per live preview. All resources and
 // late callbacks belong to this stream, independent of the login and panel.
 export function openStream(
-  { format, jpeg, size, fps, adaptive, mbps },
-  { native, link, rate, draw, present, videoTime, resize, report, unavailable, reconnect },
+  { format, jpeg, size, fps, adaptive, mbps, backend = 'auto', appleMobile = false },
+  {
+    native,
+    link,
+    rate,
+    draw,
+    present,
+    videoTime,
+    resize,
+    report,
+    unavailable,
+    reconnect,
+    engine = () => {},
+  },
 ) {
   const hevc = format === 'h265'
   const name = hevc ? 'H.265' : 'H.264'
-  let player = typeof VideoDecoder !== 'function'
-  if (!jpeg && player && !mediaSource())
+  const rtcMode = !jpeg && ['rtc', 'rtc-udp', 'rtc-tcp'].includes(backend)
+  if (rtcMode && (typeof RTCPeerConnection !== 'function' || (hevc && !offersHevc())))
+    throw localizedError(() => t('WebRTC codec unavailable'))
+  const hasWebCodecs = typeof VideoDecoder === 'function'
+  const hasNative = !jpeg && !!mediaSource()
+  let workerMode =
+    !jpeg &&
+    hasWebCodecs &&
+    typeof Worker === 'function' &&
+    (backend === 'worker' || (backend === 'auto' && appleMobile))
+  let player =
+    backend === 'native' ||
+    (backend === 'auto' && !workerMode && (appleMobile ? hasNative || !hasWebCodecs : !hasWebCodecs))
+  let fallbackUsed = false
+  if (!jpeg && !rtcMode && (player ? !hasNative : !hasWebCodecs))
     throw localizedError(() =>
       t("This browser doesn't support {0} direct streaming. Choose a different mode.", name),
     )
 
   const params = new URLSearchParams({ size: String(size), fps: String(fps) })
-  if (jpeg) params.set('jpeg', '1')
+  if (jpeg) {
+    params.set('jpeg', '1')
+    params.set('ack', 'paint')
+  }
   if (adaptive) params.set('adaptive', '1')
   if (hevc) params.set('codec', format)
+  if (rtcMode) {
+    params.set('rtc', '1')
+    if (backend !== 'rtc') params.set('transport', backend.slice(4))
+  }
   if (!jpeg && mbps) params.set('mbps', String(mbps))
   let socket
   try {
@@ -42,22 +78,30 @@ export function openStream(
     height,
     needKey = true
   let rendering = false,
-    queued
-  const queue = new DecodeQueue(fps, Math.max(3, Math.ceil(fps * 0.08)))
-  // A decoder with a single frame in flight can output a steady 60 FPS
-  // while always trailing the newest packet. Suppress only bursts closer
-  // than half the requested frame interval. Always draw the final frame.
-  const burstInterval = 500 / fps
+    queued,
+    jpegPaint,
+    jpegSequence = 0
+  const queue = new DecodeQueue(fps, Math.max(3, Math.ceil(fps * 0.08)), Math.ceil(fps * 0.13))
   let newestTimestamp = 0
-  let lastDraw = -Infinity
+  const paint = (frame) => {
+    rendered()
+    draw(frame, frame.displayWidth, frame.displayHeight, 'live')
+    videoTime(frame.timestamp)
+  }
+  const pacer =
+    appleMobile && typeof requestAnimationFrame === 'function'
+      ? new AnimationFramePacer(paint)
+      : new FramePacer(paint, 16)
 
   function closeDecoder() {
+    pacer.reset()
     if (decoder && decoder.state !== 'closed') decoder.close()
     decoder = undefined
   }
 
   function fail(message) {
-    if (!closed) unavailable(() => t('{0}. Retry or change the video mode in settings.', message()))
+    if (!closed)
+      unavailable(() => t('{0}. Retry or change the video mode in settings.', messageText(message)))
   }
   function waitForFrame(message) {
     clearTimeout(deadline)
@@ -76,12 +120,23 @@ export function openStream(
     waitForFrame(() => t('Timed out waiting for a keyframe'))
   }
 
+  function drainJpeg(sequence) {
+    jpegPaint = undefined
+    if (closed) return
+    if (socket.readyState === WebSocket.OPEN) socket.send('paint:' + sequence)
+    if (queued) {
+      const latest = queued
+      queued = undefined
+      void imagePacket(latest)
+    }
+  }
   async function imagePacket(bytes) {
-    if (rendering) {
+    if (rendering || jpegPaint !== undefined) {
       queued = bytes
       return
     }
     rendering = true
+    const sequence = jpegSequence
     let image, url
     try {
       const blob = new Blob([bytes], { type: 'image/jpeg' })
@@ -95,32 +150,44 @@ export function openStream(
       if (closed) return
       rendered()
       draw(image, image.width, image.height, 'jpeg')
+      // JPEGs are independent. When a busy WebKit compositor falls behind,
+      // keep only the latest compressed picture until the next paint.
+      jpegPaint = requestAnimationFrame(() => drainJpeg(sequence))
     } catch {
       fail(() => t("Can't decode the JPEG frame"))
     } finally {
       image?.close?.()
       if (url) URL.revokeObjectURL(url)
       rendering = false
-      if (queued && !closed) {
-        const latest = queued
-        queued = undefined
-        void imagePacket(latest)
-      }
     }
   }
   function decoderFailed() {
     if (closed) return
-    // Both decoders use the same byte stream. Retain the socket, audio,
-    // rate controller and Android capture when switching to MSE.
-    if (!player && config && mediaSource()) {
+    // A Worker API can exist but reject the codec or VideoFrame transfer.
+    // Fall back to main-thread WebCodecs without reconnecting the socket.
+    if (workerMode && config) {
       const waiting = needKey
-      player = true
+      workerMode = false
       try {
         configure(config)
         if (!waiting) resync()
         return
       } catch {
-        // A browser can support MediaSource but reject this codec/profile.
+        // Auto can still fall back to native playback below.
+      }
+    }
+    // Both decoders use the same byte stream. Retain the socket, audio,
+    // rate controller and Android capture when switching to MSE.
+    if (backend === 'auto' && !fallbackUsed && config && (player ? hasWebCodecs : hasNative)) {
+      const waiting = needKey
+      fallbackUsed = true
+      player = !player
+      try {
+        configure(config)
+        if (!waiting) resync()
+        return
+      } catch {
+        // A browser can support an API but reject this codec/profile.
       }
     }
     fail(() => t("The browser couldn't decode {0}", name))
@@ -132,6 +199,7 @@ export function openStream(
     config = bytes
     needKey = true
     if (player) {
+      engine('Native player')
       decoder = playVideo(
         native,
         params,
@@ -143,26 +211,40 @@ export function openStream(
           rendered()
           present(w, h, 'live', true, frames)
         },
-        fail,
+        decoderFailed,
+        appleMobile,
       )
       return
     }
+    if (workerMode) {
+      engine('WebCodecs (Worker)')
+      const current = new WorkerDecoder({
+        codec: params.codec,
+        width,
+        height,
+        fps,
+        config: bytes,
+        paint(frame) {
+          if (closed || decoder !== current) return
+          paint(frame)
+        },
+        resync() {
+          if (!closed && decoder === current) resync()
+        },
+        fail() {
+          if (!closed && decoder === current) decoderFailed()
+        },
+      })
+      decoder = current
+      return
+    }
+    engine('WebCodecs')
     queue.reset(bytes.byteLength)
     const current = new VideoDecoder({
       output(frame) {
-        try {
-          if (closed || decoder !== current) return
-          queue.output(current.decodeQueueSize)
-          if (newestTimestamp - frame.timestamp > 100000) return
-          const now = performance.now()
-          if (frame.timestamp < newestTimestamp && now - lastDraw < burstInterval) return
-          rendered()
-          draw(frame, frame.displayWidth, frame.displayHeight, 'live')
-          videoTime(frame.timestamp)
-          lastDraw = now
-        } finally {
-          frame.close()
-        }
+        if (closed || decoder !== current) return frame.close()
+        queue.output(current.decodeQueueSize)
+        pacer.push(frame, newestTimestamp)
       },
       error() {
         if (decoder === current) decoderFailed()
@@ -174,29 +256,61 @@ export function openStream(
       codedWidth: width,
       codedHeight: height,
       optimizeForLatency: true,
+      ...(appleMobile ? { hardwareAcceleration: 'prefer-hardware' } : {}),
     })
   }
   function packet(data) {
     const header = new DataView(data)
     const flags = header.getUint8(0)
     if (flags & 0x80) {
-      width = header.getUint32(4)
-      height = header.getUint32(8)
+      const nextWidth = header.getUint32(4)
+      const nextHeight = header.getUint32(8)
+      // An encoder refresh can announce the same format again. Keep the
+      // native MediaSource alive until the new codec parameters are known.
+      const unchanged =
+        appleMobile && (player || workerMode) && decoder && width === nextWidth && height === nextHeight
+      width = nextWidth
+      height = nextHeight
       resize(width, height)
-      config = undefined
       needKey = true
-      closeDecoder()
+      if (!unchanged) {
+        config = undefined
+        closeDecoder()
+      }
       waitForFrame(() => t('No new frames received'))
       return
     }
     const bytes = new Uint8Array(data, 12)
-    if (flags & 0x40) return configure(bytes)
+    if (flags & 0x40) {
+      if (
+        appleMobile &&
+        (player || workerMode) &&
+        decoder &&
+        config?.length === bytes.length &&
+        config.every((b, i) => b === bytes[i])
+      ) {
+        needKey = true
+        return
+      }
+      return configure(bytes)
+    }
     const key = !!(flags & 0x20)
     if (!config || (!key && needKey)) return
     const timestamp = videoTimestamp(header)
     needKey = false
     if (player) {
       if (decoder.push(bytes, key, timestamp) === false) resync()
+      return
+    }
+    if (workerMode) {
+      if (!decoder) {
+        configure(config)
+        needKey = false
+      }
+      if (decoder.push(bytes, key, timestamp) === false) {
+        closeDecoder()
+        resync()
+      }
       return
     }
     if (decoder && queue.full(decoder.decodeQueueSize, bytes.byteLength)) {
@@ -214,12 +328,39 @@ export function openStream(
   socket.onopen = () => {
     if (!closed) link.route(jpeg ? 'JPEG' : 'Direct')
   }
+  const rtc = rtcMode
+    ? receiveRtc(native, socket, {
+        hevc,
+        automatic: !mbps,
+        present: (w, h, frames) => {
+          rendered()
+          engine('WebRTC')
+          present(w, h, 'live', true, frames)
+        },
+        fail,
+        unreachable: () => fail(() => t('WebRTC connection unavailable')),
+        received: (bytes) => rate.received(bytes || 0),
+        stats: (sample, rtt) => {
+          if (Number.isFinite(rtt)) link.timing(rtt * 1000)
+        },
+      })
+    : undefined
   socket.binaryType = 'arraybuffer'
+  // Only one timed tap may be awaiting a controller write. A late reply
+  // cannot confirm a later request, and an uncertain tap is never replayed.
+  let pendingTap
+  function finishTap(ok) {
+    if (!pendingTap) return
+    clearTimeout(pendingTap.timeout)
+    pendingTap.resolve(ok)
+    pendingTap = undefined
+  }
   const heartbeat = setInterval(() => {
     if (socket.readyState === WebSocket.OPEN) socket.send('keepalive')
   }, 18000)
   waitForFrame(() => t('Timed out waiting for the stream'))
   socket.onclose = () => {
+    finishTap(false)
     if (closed) return
     if (!shown)
       fail(() => (hevc ? t("The phone couldn't start H.265 streaming") : t('Stream connection failed')))
@@ -227,10 +368,22 @@ export function openStream(
   }
   socket.onmessage = ({ data }) => {
     if (closed) return
+    if (data === 'rtc-timeout') return fail(() => t('WebRTC negotiation timed out'))
+    if (rtc && typeof data === 'string' && data.startsWith('v=0')) return rtc.answer(data)
     if (data === 'unavailable') return fail(() => t("The phone couldn't start {0} encoding", name))
     if (typeof data === 'string') {
       try {
-        report(JSON.parse(data), player)
+        const status = JSON.parse(data)
+        if (Number.isInteger(status.tap)) {
+          if (status.tap === pendingTap?.seq) finishTap(status.ok === true)
+          return
+        }
+        if (rtc && status.transport) {
+          rtc.transport(status.transport)
+          link.route('WebRTC', status.transport.toUpperCase())
+          return
+        }
+        report(status, player || rtcMode)
       } catch {
         fail(() => t('Unexpected stream state'))
       }
@@ -239,7 +392,10 @@ export function openStream(
     if (!(data instanceof ArrayBuffer) || data.byteLength < 12)
       return fail(() => t('Invalid video data'))
     rate.received(jpeg ? data.byteLength : data.byteLength - 12)
-    if (jpeg) return void imagePacket(data)
+    if (jpeg) {
+      jpegSequence++
+      return void imagePacket(data)
+    }
     try {
       packet(data)
     } catch {
@@ -253,13 +409,27 @@ export function openStream(
     send(event) {
       if (!closed && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event))
     },
+    tap(event) {
+      if (pendingTap || closed || socket.readyState !== WebSocket.OPEN) return false
+      return new Promise((resolve) => {
+        pendingTap = { seq: event.seq, resolve, timeout: setTimeout(() => finishTap(false), 5000) }
+        try {
+          socket.send(JSON.stringify(event))
+        } catch {
+          finishTap(false)
+        }
+      })
+    },
     close() {
       if (closed) return
       closed = true
+      finishTap(false)
       clearInterval(heartbeat)
       clearTimeout(deadline)
       queued = undefined
+      if (jpegPaint !== undefined) cancelAnimationFrame(jpegPaint)
       socket.onclose = socket.onmessage = socket.onopen = null
+      rtc?.close()
       socket.close()
       closeDecoder()
     },

@@ -105,6 +105,13 @@ export const desktopChinese = {
   'Local ADB service restarted': '本机 ADB 服务已重启',
   'Text to type on your phone': '输入要写入手机的文字',
   'Paste using the phone clipboard': '使用手机剪贴板粘贴',
+  'Keyboard shortcuts in the preview': '投屏画面快捷键',
+  'If spaces or punctuation appear out of order, you can paste the whole draft using the phone clipboard. This replaces its contents.':
+    '若空格或标点错位，可勾选「使用手机剪贴板粘贴」一次写入整段文字。此操作会替换手机剪贴板内容。',
+  'Click the preview first. Shift + arrows selects text. Ctrl + Left or Right moves by word. Home and End move within a line. Alt + Home opens the phone home screen.':
+    '先点击投屏画面。Shift + 方向键选中文字，Ctrl + 左右键按词移动，Home / End 移到行首 / 行尾，Alt + Home 回手机主屏幕。',
+  'Ctrl + A selects all. Ctrl + Z undoes and Ctrl + Y redoes. On Mac, use ⌘ in place of Ctrl.':
+    'Ctrl + A 全选，Ctrl + Z 撤销，Ctrl + Y 重做。Mac 上也可以用 ⌘ 代替 Ctrl。',
   'Select an input field on your phone first. This types your text without sending it.':
     '请先点选手机上的输入框。此操作只输入文字，不会按下发送键。',
   'Pasting replaces the phone clipboard and supports non-ASCII and multiline text. Select an input field first.':

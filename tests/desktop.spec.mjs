@@ -16,6 +16,7 @@ async function open(page, serials = ['A'], language = 'zh-CN') {
         names,
         selected: null,
         actions: [],
+        inputs: [],
         panels: [],
         transfers: [],
         maintenance: [],
@@ -41,6 +42,7 @@ async function open(page, serials = ['A'], language = 'zh-CN') {
         audio: { starts: [], stops: [], busy: false },
         streams: 0,
         snapshots: 0,
+        overviewReads: 0,
         rotations: [],
         receiver: {
           state: 'live',
@@ -172,6 +174,7 @@ async function open(page, serials = ['A'], language = 'zh-CN') {
               state.selected = params.serial
               return
             case 'device_info':
+              state.overviewReads++
               return {
                 serial: params.serial,
                 android: '15',
@@ -278,6 +281,10 @@ async function open(page, serials = ['A'], language = 'zh-CN') {
             case 'device_action':
               state.actions.push(params)
               return
+            case 'touch':
+              if (params.id !== window.testVideo?.reader?.id) throw new Error('stale controller')
+              state.inputs.push(params)
+              return state.writeInput?.(params.event)
             case 'blank_display':
               state.panels.push(params.serial)
               return
@@ -1064,6 +1071,235 @@ async function mockVideo(page) {
   })
 }
 
+async function startTyping(page) {
+  await mockVideo(page)
+  await open(page)
+  await page.waitForFunction(() => window.testVideo.reader)
+  await page.evaluate(() => window.testVideo.start())
+  await page.locator('#display').click()
+  await expect(page.locator('.phone-keyboard')).toBeFocused()
+  await page.waitForFunction(() => window.deviceTest.inputs.at(-1)?.event.action === 'up')
+  await page.evaluate(() => {
+    window.deviceTest.inputs.length = 0
+  })
+  return () => page.evaluate(() => window.deviceTest.inputs.map(({ event }) => event))
+}
+
+test('desktop Alt scrolling supports repeats, stops before lifting and preserves plain arrows', async ({
+  page,
+}) => {
+  const events = await startTyping(page)
+  await page.keyboard.down('Alt')
+  await page.keyboard.down('ArrowDown')
+  await page.keyboard.down('ArrowDown')
+  await page.keyboard.up('ArrowDown')
+  await page.keyboard.up('Alt')
+  await expect.poll(async () => (await events()).at(-1)?.action).toBe('up')
+  const small = await events()
+  expect(small.filter((e) => e.action === 'down')).toHaveLength(1)
+  expect(small[0].y - small.at(-1).y).toBe(Math.round(small[0].height * 0.16))
+  expect(small.at(-1).elapsed_ms - small.at(-2).elapsed_ms).toBeGreaterThan(40)
+  await page.keyboard.press('Alt+PageUp')
+  await expect.poll(async () => (await events()).filter((e) => e.action === 'up')).toHaveLength(2)
+  const large = (await events()).slice(small.length)
+  expect(large.at(-1).y - large[0].y).toBe(Math.round(large[0].height * 0.75))
+  await page.keyboard.press('ArrowUp')
+  await expect.poll(async () => (await events()).at(-1)).toEqual({ op: 'key', key: 'up' })
+})
+
+test('desktop editing shortcuts only target the focused phone and leave paste and IME scoped', async ({
+  page,
+}) => {
+  const events = await startTyping(page)
+  for (const key of [
+    'Control+a',
+    'Control+c',
+    'Control+x',
+    'Control+Shift+v',
+    'Control+z',
+    'Control+Shift+z',
+    'Meta+a',
+    'Control+ArrowLeft',
+    'Shift+ArrowDown',
+    'Control+Shift+ArrowRight',
+    'Control+Backspace',
+    'Control+Delete',
+    'Home',
+    'End',
+    'PageUp',
+    'PageDown',
+    'Shift+Home',
+    'Control+End',
+    'Shift+Tab',
+    'Shift+Enter',
+    'F2',
+    'Alt+Home',
+  ])
+    await page.keyboard.press(key)
+  const edited = (key, ctrl = false, shift = false) => ({ op: 'edit', key, ctrl, shift })
+  const expected = [
+    ...['a', 'c', 'x', 'v', 'z', 'y', 'a'].map((key) => ({ op: 'edit', key, ctrl: true })),
+    edited('left', true),
+    edited('down', false, true),
+    edited('right', true, true),
+    { op: 'edit', key: 'backspace', ctrl: true },
+    { op: 'edit', key: 'delete', ctrl: true },
+    edited('home'),
+    edited('end'),
+    edited('page_up'),
+    edited('page_down'),
+    edited('home', false, true),
+    edited('end', true),
+    { op: 'edit', key: 'tab', shift: true },
+    { op: 'edit', key: 'enter', shift: true },
+    { op: 'edit', key: 'shift' },
+    { op: 'key', key: 'home' },
+  ]
+  await expect.poll(events).toEqual(expected)
+  await page.locator('.phone-keyboard').evaluate((field) => {
+    for (const key of ['v', 'p', 'r']) {
+      const e = new KeyboardEvent('keydown', { key, ctrlKey: true, cancelable: true })
+      if (!field.dispatchEvent(e)) throw new Error('Browser shortcut intercepted')
+    }
+    const data = new DataTransfer()
+    data.setData('text/plain', 'abc 123')
+    field.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, cancelable: true }))
+    field.dispatchEvent(new CompositionEvent('compositionstart'))
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true }))
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace' }))
+    field.value = '录入'
+    field.dispatchEvent(new CompositionEvent('compositionend', { data: field.value }))
+    field.dispatchEvent(new InputEvent('input'))
+  })
+  await expect(page.locator('textarea')).toHaveValue('录入')
+  await page.keyboard.press('Control+a')
+  await page.keyboard.press('Backspace')
+  await page.keyboard.press('Escape')
+  await expect.poll(events).toEqual([...expected, { op: 'text', text: 'abc 123' }])
+  expect(await actions(page)).toEqual([])
+})
+
+test('F3 edits a local draft, cancels cleanly and confirms exactly once without phone Enter', async ({
+  page,
+}) => {
+  const events = await startTyping(page)
+  const draft = page.locator('textarea')
+  await page.keyboard.down('F2')
+  await page.keyboard.down('F2')
+  await page.keyboard.up('F2')
+  await page.keyboard.press('F3')
+  await expect(draft).toBeFocused()
+  await expect(draft).toHaveValue('')
+  await draft.fill('临时文字')
+  await draft.evaluate((el) => {
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, isComposing: true }))
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, repeat: true }))
+  })
+  await expect(draft).toHaveValue('临时文字')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.phone-keyboard')).toBeFocused()
+  await page.keyboard.press('F3')
+  await expect(draft).toHaveValue('')
+  await page.keyboard.type('word 32')
+  await page.keyboard.press('Shift+ArrowLeft')
+  await page.keyboard.type('4')
+  await expect(draft).toHaveValue('word 34')
+  await page.keyboard.press('Control+Backspace')
+  await page.keyboard.type('42')
+  await expect(draft).toHaveValue('word 42')
+  await page.keyboard.press('Control+Enter')
+  await expect(page.locator('.phone-keyboard')).toBeFocused()
+  await expect.poll(events).toEqual([
+    { op: 'edit', key: 'shift' },
+    { op: 'text', text: 'word 42' },
+  ])
+  expect(await actions(page)).toEqual([])
+})
+
+test('F3 does not keep an automatic clipboard choice after the draft changes', async ({ page }) => {
+  const events = await startTyping(page)
+  const draft = page.locator('#dialog textarea')
+  const paste = page.locator('#dialog').getByRole('checkbox')
+  await page.keyboard.press('F3')
+  await draft.fill('输入测试')
+  await expect(paste).toBeChecked()
+  await expect(paste).toBeDisabled()
+  await draft.fill('  45  67  ')
+  await expect(paste).toBeEnabled()
+  await expect(paste).not.toBeChecked()
+  await page.keyboard.press('Control+Enter')
+  await expect.poll(events).toEqual([{ op: 'text', text: '  45  67  ' }])
+  await expect(page.locator('.phone-keyboard')).toBeFocused()
+  await page.keyboard.press('F3')
+  await paste.check()
+  await draft.fill('line one\nline two')
+  await expect(paste).toBeDisabled()
+  await draft.fill('a b c')
+  await expect(paste).toBeEnabled()
+  await expect(paste).toBeChecked()
+  expect(await actions(page)).toEqual([])
+  await page.keyboard.press('Control+Enter')
+  await expect
+    .poll(() => actions(page))
+    .toEqual([{ serial: 'A', action: { op: 'text', text: 'a b c', paste: true } }])
+  await expect(page.locator('.phone-keyboard')).toBeFocused()
+  await page.keyboard.press('F3')
+  await expect(paste).not.toBeChecked()
+})
+
+test('desktop combines only pending text and bounds held-key work behind a slow controller', async ({
+  page,
+}) => {
+  const events = await startTyping(page)
+  const stall = () =>
+    page.evaluate(() => {
+      const state = window.deviceTest
+      state.writeInput = () =>
+        new Promise((resolve) => {
+          state.release = resolve
+          state.writeInput = undefined
+        })
+    })
+  const resume = () => page.evaluate(() => window.deviceTest.release())
+  await stall()
+  await page.keyboard.type('abcdef')
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.type('12')
+  await page.keyboard.insertText('z'.repeat(300))
+  await expect.poll(events).toEqual([{ op: 'text', text: 'a' }])
+  await resume()
+  await expect.poll(events).toEqual([
+    { op: 'text', text: 'a' },
+    { op: 'text', text: 'bcdef' },
+    { op: 'key', key: 'left' },
+    { op: 'text', text: '12' },
+    { op: 'text', text: 'z'.repeat(300) },
+  ])
+  await stall()
+  for (let i = 0; i < 32; i++) await page.keyboard.down('Backspace')
+  await page.keyboard.up('Backspace')
+  await resume()
+  await page.keyboard.press('Backspace')
+  await page.keyboard.down('ArrowRight')
+  await page.keyboard.down('ArrowRight')
+  await page.keyboard.up('ArrowRight')
+  await page.keyboard.down('Enter')
+  await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await expect
+    .poll(async () => (await events()).slice(5).map((e) => e.key))
+    .toEqual(['delete', 'delete', 'right', 'right', 'enter'])
+  await page.keyboard.down('Delete')
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  await page.keyboard.down('Delete')
+  await page.keyboard.up('Delete')
+  await page.keyboard.press('ArrowUp')
+  await expect
+    .poll(async () => (await events()).slice(-2).map((e) => e.key))
+    .toEqual(['forward_delete', 'up'])
+  expect(await events()).toHaveLength(12)
+})
+
 test('desktop keeps the newest frame, recovers from backlog and retries hardware errors', async ({
   page,
 }) => {
@@ -1223,6 +1459,33 @@ test('multiple devices require a choice, stale text cannot go to the next device
   expect(await actions(page)).toHaveLength(0)
 })
 
+test('desktop screenshot typing batches behind a pending tap without crossing edit keys', async ({
+  page,
+}) => {
+  await open(page)
+  await chooseScreenshots(page)
+  await page.evaluate(() => {
+    const ipc = window.__TAURI_INTERNALS__
+    const invoke = ipc.invoke
+    ipc.invoke = async (cmd, params) => {
+      if (cmd === 'device_action' && params.action.op === 'frame_tap')
+        await new Promise((resolve) => {
+          window.deviceTest.release = resolve
+        })
+      return invoke(cmd, params)
+    }
+  })
+  await page.locator('#display').click()
+  await page.keyboard.type('fast')
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.type('12%s')
+  await page.keyboard.press('Control+a')
+  await page.evaluate(() => window.deviceTest.release())
+  await expect
+    .poll(async () => (await actions(page)).map((x) => x.action.text ?? x.action.key ?? x.action.op))
+    .toEqual(['frame_tap', 'fast', 'left', '12%', 's', 'a'])
+})
+
 test('manual screenshot preview maps gestures, pause, navigation, Unicode and app launch', async ({
   page,
 }) => {
@@ -1233,7 +1496,7 @@ test('manual screenshot preview maps gestures, pause, navigation, Unicode and ap
   await expect.poll(() => actions(page)).toHaveLength(1)
   const tap = (await actions(page))[0]
   expect(tap.serial).toBe('A')
-  expect(tap.action.op).toBe('tap')
+  expect(tap.action).toMatchObject({ op: 'frame_tap', width: 360, height: 720 })
   expect(Math.abs(tap.action.x - 180)).toBeLessThan(3)
   expect(Math.abs(tap.action.y - 360)).toBeLessThan(3)
   const rect = await display.boundingBox()
@@ -1583,4 +1846,108 @@ test('English desktop switches in place only on Save, remembers Chinese and rese
   await page.reload()
   await play()
   await expect(page.locator('#stream-label')).toHaveText('USB direct')
+})
+
+test('desktop live timed region taps use one stream command per point without shell commands', async ({
+  page,
+}) => {
+  const inputs = await startTyping(page)
+  await page.click('#timed-tap')
+  await page.fill('#timed-tap-interval', '10')
+  await page.fill('#timed-tap-jitter', '0')
+  await page.fill('#timed-tap-count', '40')
+  const reads = await page.evaluate(() => window.deviceTest.overviewReads)
+  await page.click('#timed-tap-toggle')
+  await expect(page.locator('#timed-tap-panel')).toContainText('已完成：40 / 40')
+  await expect(page.locator('#timed-tap-speed')).toContainText('平均发送间隔')
+  const taps = (await inputs()).filter((e) => e.op === 'tap')
+  expect(taps).toHaveLength(40)
+  expect(taps.every((tap) => tap.interval_ms === 10)).toBeTruthy()
+  expect(await page.evaluate(() => window.deviceTest.overviewReads)).toBe(reads)
+  expect(
+    taps.every((t, i) => t.seq === i + 1 && t.width === 32 && t.height === 64 && t.x < 32 && t.y < 64),
+  ).toBeTruthy()
+  expect((await actions(page)).filter((a) => ['tap', 'frame_tap'].includes(a.action.op))).toHaveLength(0)
+})
+
+test('desktop timed region taps allow a manual pause or stop to cancel auto-resume', async ({
+  page,
+}) => {
+  const inputs = await startTyping(page)
+  const taps = async () => (await inputs()).filter((e) => e.op === 'tap')
+  const toggle = page.locator('#timed-tap-toggle')
+  await page.click('#timed-tap')
+  await page.fill('#timed-tap-interval', '200')
+  await page.fill('#timed-tap-jitter', '0')
+  await toggle.click()
+  await page.locator('#display').click()
+  await expect(toggle).toHaveText('保持暂停')
+  await expect(page.locator('#timed-tap-panel')).toContainText('空闲 1000 ms 后自动继续')
+  await toggle.click()
+  await expect(toggle).toHaveText('继续')
+  const paused = await taps()
+  await page.waitForTimeout(2500)
+  expect(await taps()).toEqual(paused)
+  await toggle.click()
+  await page.locator('#display').click()
+  await expect(toggle).toHaveText('保持暂停')
+  await page.keyboard.press('Escape')
+  const stopped = await taps()
+  await page.waitForTimeout(2500)
+  expect(await taps()).toEqual(stopped)
+  await expect(toggle).toHaveText('开始')
+})
+
+test('desktop timed region taps bind to the selected device and finish the finite count', async ({
+  page,
+}) => {
+  await open(page)
+  await chooseScreenshots(page)
+  const canvas = page.locator('#display')
+  await expect(canvas).toBeVisible()
+  await page.click('#timed-tap')
+  await expect(page.locator('#timed-tap-mode')).toHaveValue('random')
+  await expect(page.locator('#timed-tap-speed')).toContainText('截图模式')
+  await expect(page.locator('#timed-tap-toggle')).toBeEnabled()
+  await page.fill('#timed-tap-interval', '10')
+  await page.fill('#timed-tap-jitter', '0')
+  await page.selectOption('#timed-tap-mode', 'center')
+  await page.fill('#timed-tap-count', '2')
+  await page.click('#timed-tap-pick')
+  const b = await canvas.boundingBox()
+  await page.mouse.move(b.x + b.width * 0.3, b.y + b.height * 0.3)
+  await page.mouse.down()
+  await page.mouse.move(b.x + b.width * 0.7, b.y + b.height * 0.7)
+  await page.mouse.up()
+  const reads = await page.evaluate(() => window.deviceTest.overviewReads)
+  await page.keyboard.press('Control+d')
+  await expect
+    .poll(async () => (await actions(page)).filter((a) => a.action.op === 'frame_tap'))
+    .toHaveLength(2)
+  await expect(page.locator('.timed-tap-summary')).toContainText('1 / 100')
+  await page.waitForTimeout(150)
+  const taps = (await actions(page)).filter((a) => a.action.op === 'frame_tap')
+  expect(await page.evaluate(() => window.deviceTest.overviewReads)).toBe(reads)
+  expect(taps).toHaveLength(2)
+  expect(
+    taps.every(
+      (a) =>
+        a.serial === 'A' &&
+        a.action.width === 360 &&
+        a.action.height === 720 &&
+        Math.abs(a.action.x - 180) < 3 &&
+        Math.abs(a.action.y - 360) < 3,
+    ),
+  ).toBeTruthy()
+  await page.reload()
+  await chooseScreenshots(page)
+  await expect(canvas).toBeVisible()
+  await page.click('#timed-tap')
+  await expect(page.locator('#timed-tap-interval')).toHaveValue('10')
+  await expect(page.locator('#timed-tap-count')).toHaveValue('2')
+  await expect(page.locator('#timed-tap-jitter')).toHaveValue('0')
+  await expect(page.locator('#timed-tap-mode')).toHaveValue('center')
+  await expect(page.locator('#timed-tap-panel')).toContainText('已恢复上次区域')
+  await expect(page.locator('.timed-tap-summary')).toContainText('0 / 100')
+  expect((await actions(page)).filter((a) => a.action.op === 'frame_tap')).toEqual([])
 })

@@ -1,5 +1,12 @@
 import { t } from '../remote/i18n.mjs'
-import { configuration, DecodeQueue, playVideo, videoChunk, videoTimestamp } from '../remote/mse.mjs'
+import {
+  configuration,
+  DecodeQueue,
+  FramePacer,
+  playVideo,
+  videoChunk,
+  videoTimestamp,
+} from '../remote/mse.mjs'
 
 type Output = {
   draw: (frame: VideoFrame | HTMLVideoElement, frames: number) => void
@@ -14,10 +21,7 @@ export class DesktopDecoder {
   private player?: ReturnType<typeof playVideo>
   private needKey = true
   private config?: Uint8Array<ArrayBuffer>
-  private pending?: VideoFrame
-  private drawTimer?: number
-  private lastDraw = 0
-  private lastTimestamp?: number
+  private readonly pacer = new FramePacer((frame) => this.output.draw(frame, 1), 10, true)
   private newestTimestamp = 0
   private readonly queue: DecodeQueue
   private received = 0
@@ -48,63 +52,12 @@ export class DesktopDecoder {
     this.received = this.decoded = this.merged = 0
   }
 
-  private present(frame: VideoFrame) {
-    this.decoded++
-    // Startup may release many reference frames at once. Keep decoding
-    // the whole chain, but do not display pictures far behind its tip.
-    if (this.newestTimestamp - frame.timestamp > 100000) {
-      frame.close()
-      this.merged++
-      return
-    }
-    if (this.pending) {
-      this.pending.close()
-      this.merged++
-      this.pending = frame
-      return
-    }
-    // Submit regular frames directly. Smooth early arrivals using the
-    // source timestamps, without adding a full display tick of latency.
-    // Never postpone a pending deadline or queue more than one frame.
-    if (this.lastTimestamp !== undefined) {
-      const interval = (frame.timestamp - this.lastTimestamp) / 1000
-      const due = this.lastDraw + Math.min(15, interval * 0.9) - performance.now()
-      if (due <= 0) return this.draw(frame)
-      this.drawTimer = window.setTimeout(this.flush, Math.min(10, due))
-    } else {
-      // The initial decoder burst can contain several frames in one task.
-      this.drawTimer = window.setTimeout(this.flush, 0)
-    }
-    this.pending = frame
-  }
-
-  private flush = () => {
-    this.drawTimer = undefined
-    const latest = this.pending
-    this.pending = undefined
-    if (latest) this.draw(latest)
-  }
-
-  private draw(frame: VideoFrame) {
-    this.lastDraw = performance.now()
-    this.lastTimestamp = frame.timestamp
-    try {
-      this.output.draw(frame, 1)
-    } finally {
-      frame.close()
-    }
-  }
-
   private close() {
     this.player?.close()
     this.player = undefined
     this.needKey = true
     if (this.media) this.media.hidden = true
-    window.clearTimeout(this.drawTimer)
-    this.drawTimer = undefined
-    this.lastTimestamp = undefined
-    this.pending?.close()
-    this.pending = undefined
+    this.pacer.reset()
     const old = this.current
     this.current = undefined
     if (old && old.state !== 'closed') old.close()
@@ -194,7 +147,8 @@ export class DesktopDecoder {
         output: (frame) => {
           if (this.current === decoder) {
             this.queue.output(decoder.decodeQueueSize)
-            this.present(frame)
+            this.decoded++
+            if (this.pacer.push(frame, this.newestTimestamp)) this.merged++
           } else frame.close()
         },
         error: (reason) => {

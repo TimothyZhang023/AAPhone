@@ -25,13 +25,14 @@ rcgen = "0.14"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
+str0m = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
 tempfile = "3"
 time = { version = "0.3", features = ["formatting"] }
 tokio.workspace = true
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
-tokio-util = "0.7"
+tokio-util = { version = "0.7", features = ["codec"] }
 uuid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { LocalClient } from '../plugins/aaphone/skills/android-phone/scripts/phone.mjs'
+import manifest from '../plugins/aaphone/plugin.json' with { type: 'json' }
 
 const executable = process.platform === 'win32' ? 'aaphone-mcp.exe' : 'aaphone-mcp'
 const bin = process.env.AAPHONE_MCP_BIN || resolve('target/debug', executable)
@@ -43,6 +44,7 @@ test('phone CLI lists tools when the plugin directory is reached through a link'
   const scripts = 'skills/android-phone/scripts'
   await mkdir(join(root, scripts), { recursive: true })
   await mkdir(join(root, 'bin'))
+  await copyFile(resolve('plugins/aaphone/plugin.json'), join(root, 'plugin.json'))
   await copyFile(resolve('plugins/aaphone', scripts, 'phone.mjs'), join(root, scripts, 'phone.mjs'))
   await copyFile(bin, join(root, 'bin', executable))
   await symlink(root, link, process.platform === 'win32' ? 'junction' : 'dir')
@@ -60,6 +62,7 @@ test('MCP advertises typed Android tools and a single subscribable resource', as
   const client = (await setup(t))()
   const hello = await client.initialize()
   assert.equal(hello.serverInfo.name, 'aaphone')
+  assert.equal(hello.serverInfo.version, manifest.version)
   assert.equal(hello.capabilities.resources.subscribe, true)
   const { tools } = await client.request('tools/list')
   const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
@@ -115,6 +118,17 @@ test('MCP advertises typed Android tools and a single subscribable resource', as
   assert.match(JSON.stringify(byName.android_panel.inputSchema), /background_settings/)
   assert.match(JSON.stringify(byName.android_key.inputSchema), /"forward_delete"/)
   assert.match(JSON.stringify(byName.android_rotation.inputSchema), /"reverse_landscape"/)
+  const type = byName.android_type.inputSchema
+  assert.equal(type.properties.paced.type, 'boolean')
+  assert.equal(type.properties.paced.default, false)
+  assert.match(byName.android_type.description, /paced=true/)
+  for (const name of ['android_tap', 'android_tap_node']) {
+    assert.match(byName[name].description, /65–105 ms/)
+    assert.equal(byName[name].inputSchema.properties.interval_ms, undefined)
+  }
+  assert.match(type.properties.paced.description, /clipboard/i)
+  assert.deepEqual(type.required, ['text'])
+  assert.equal(type.additionalProperties, false)
   assert.equal(byName.android_swipe.inputSchema.additionalProperties, false)
   const { resources } = await client.request('resources/list')
   assert.deepEqual(
@@ -126,6 +140,24 @@ test('MCP advertises typed Android tools and a single subscribable resource', as
   assert.deepEqual(JSON.parse(page.contents[0].text).items, [])
   await client.request('resources/unsubscribe', { uri })
   await assert.rejects(client.request('resources/read', { uri: 'aaphone://unknown' }))
+})
+
+test('android_type validates the complete draft before selecting a device', async (t) => {
+  const client = (await setup(t))()
+  await client.initialize()
+  const type = (args) => client.call('android_type', args)
+  await assert.rejects(type({ text: 'example', paced: 'true' }), /boolean|bool|parameters/i)
+  await assert.rejects(type({ text: '12345%s6789012', paced: true }), /paste mode/)
+  await assert.rejects(type({ text: 'x'.repeat(1025), paced: true }), /1,024/)
+  const utf8Limit = 8192
+  const draft = '中'.repeat(Math.floor(utf8Limit / Buffer.byteLength('中')))
+  const atLimit = draft + 'x'.repeat(utf8Limit - Buffer.byteLength(draft))
+  await assert.rejects(type({ text: atLimit, paste: true, paced: true }), /ADB/)
+  await assert.rejects(type({ text: atLimit + 'x', paste: true, paced: true }), /8,192/)
+  await assert.rejects(type({ text: '123456789012\0', paste: true, paced: true }), /8,192/)
+  // Valid requests reach the deliberately unavailable ADB rather than failing schema checks.
+  await assert.rejects(type({ text: 'ordinary input' }), /ADB/)
+  await assert.rejects(type({ text: '组合字符和表情 👩🏽‍💻\n测试文字', paste: true, paced: true }), /ADB/)
 })
 
 test('MCP 2026-07-28 acknowledges an inline resource subscription on the listen request', async (t) => {

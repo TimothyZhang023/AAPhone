@@ -469,10 +469,50 @@ impl Adb {
             .collect())
     }
 
+    pub(crate) async fn send_tap(
+        &self,
+        serial: &str,
+        x: u32,
+        y: u32,
+        hold_ms: u32,
+    ) -> Result<String> {
+        if self.local_server {
+            crate::transport::tap(self.port, serial, x, y, hold_ms).await?;
+            return Ok(String::new());
+        }
+        let (x, y) = (x.to_string(), y.to_string());
+        self.shell(
+            serial,
+            &["input", "swipe", &x, &y, &x, &y, &hold_ms.to_string()],
+        )
+        .await
+    }
+
     pub(crate) async fn shell(&self, serial: &str, args: &[&str]) -> Result<String> {
         let args = [&["shell"][..], args].concat();
         let out = self.run(Some(serial), &args, 16, None).await?;
         Ok(String::from_utf8_lossy(&out).trim().to_owned())
+    }
+
+    // The command is fixed. Pass text as data on stdin so it cannot be
+    // interpreted as shell syntax or appear in the host's argument list.
+    pub(crate) async fn type_lines(&self, serial: &str, lines: &str) -> Result<()> {
+        const TYPE: &str = r#"sent=
+        while IFS= read -r value; do
+            if [ -n "$sent" ]; then sleep 0.16; fi
+            input text "$value" </dev/null || exit 1
+            sent=1
+        done"#;
+        let out = self
+            .run(Some(serial), &["shell", "-T", TYPE], 16, Some(lines))
+            .await
+            .map_err(|_| anyhow::anyhow!("Direct input failed. Check the text field."))?;
+        let result = String::from_utf8_lossy(&out);
+        ensure!(
+            !result.contains("Exception") && !result.contains("Error"),
+            "Android rejected the input. Check the text field."
+        );
+        Ok(())
     }
 
     pub(crate) async fn exec_out(&self, serial: &str, args: &[&str]) -> Result<Vec<u8>> {
@@ -534,6 +574,95 @@ impl Adb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::android::Action;
+    use tokio::{
+        io::AsyncReadExt,
+        net::{TcpListener, TcpStream},
+    };
+
+    async fn fake_service(server: &TcpListener, reply: &str) -> Result<String> {
+        async fn read_request(socket: &mut TcpStream) -> Result<String> {
+            let mut header = [0; 4];
+            socket.read_exact(&mut header).await?;
+            let len = usize::from_str_radix(std::str::from_utf8(&header)?, 16)?;
+            let mut bytes = vec![0; len];
+            socket.read_exact(&mut bytes).await?;
+            socket.write_all(b"OKAY").await?;
+            Ok(String::from_utf8(bytes)?)
+        }
+        let (mut socket, _) = server.accept().await?;
+        assert_eq!(
+            read_request(&mut socket).await?,
+            "host:transport:test-phone"
+        );
+        let command = read_request(&mut socket).await?;
+        socket.write_all(reply.as_bytes()).await?;
+        Ok(command)
+    }
+
+    #[tokio::test]
+    async fn screenshot_tap_uses_one_probe_and_never_replays_an_uncertain_write() -> Result<()> {
+        let server = TcpListener::bind("127.0.0.1:0").await?;
+        let mut adb =
+            Adb::at("unused-test-adb".into()).with_port(Some(server.local_addr()?.port()));
+        adb.local_server = true;
+        for (size, state, result, success) in [
+            ("720x1600", "ON", Some("AAPHONE_TAP_OK\n"), true),
+            ("720x1600", "ON", Some(""), false),
+            ("1600x720", "ON", None, false),
+            ("720x1600", "OFF", None, false),
+        ] {
+            let fake = async {
+                let output = format!(
+                    "Display: mDisplayId=1\ncur=800x800\nDisplay: mDisplayId=0\ncur={size}\nmDisplayId=0\nmPowerRequest=policy=BRIGHT\nmScreenState={state}\n"
+                );
+                let probe = fake_service(&server, &output).await?;
+                assert!(probe.starts_with("exec:dumpsys window displays"));
+                assert!(probe.contains("dumpsys display"));
+                for unwanted in ["battery", "getprop", "wm size", "mCurrentFocus"] {
+                    assert!(!probe.contains(unwanted));
+                }
+                if let Some(reply) = result {
+                    let command = fake_service(&server, reply).await?;
+                    let hold: u32 = command
+                        .strip_prefix("exec:input swipe 181 401 181 401 ")
+                        .unwrap()
+                        .strip_suffix(" && echo AAPHONE_TAP_OK")
+                        .unwrap()
+                        .parse()?;
+                    assert!((5..=8).contains(&hold));
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            let tap = Action::FrameTap {
+                interval_ms: Some(10),
+                x: 90,
+                y: 200,
+                width: 360,
+                height: 800,
+            };
+            let (mock, sent) = timeout(Duration::from_secs(3), async {
+                tokio::join!(fake, adb.act("test-phone", tap))
+            })
+            .await?;
+            mock?;
+            assert_eq!(sent.is_ok(), success);
+        }
+        let invalid = Action::FrameTap {
+            interval_ms: None,
+            x: 360,
+            y: 0,
+            width: 360,
+            height: 800,
+        };
+        assert!(adb.act("test-phone", invalid).await.is_err());
+        assert!(
+            timeout(Duration::from_millis(30), server.accept())
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
     #[test]
     fn no_silent_device_switch() {
         let mut list = parse_devices(

@@ -1,23 +1,94 @@
-import { t } from './i18n.mjs'
+import { onLanguageChange, t } from './i18n.mjs'
 // Shared by the Tauri preview and LAN page. A gesture belongs to one frame
 // size and transport. Never retry part of it on a replacement stream.
 const keys = new Map(
   Object.entries({
     Escape: 'back',
-    Home: 'home',
     Enter: 'enter',
     Tab: 'tab',
     Backspace: 'delete',
     Delete: 'forward_delete',
+  }),
+)
+const navigation = new Map(
+  Object.entries({
     ArrowUp: 'up',
     ArrowDown: 'down',
     ArrowLeft: 'left',
     ArrowRight: 'right',
+    Home: 'home',
+    End: 'end',
+    PageUp: 'page_up',
+    PageDown: 'page_down',
   }),
 )
+
+function keyCommand(e) {
+  const ctrl = e.ctrlKey || e.metaKey
+  const shift = e.shiftKey
+  if (e.altKey) {
+    if (!ctrl && !shift && e.key === 'Home') return { op: 'key', key: 'home' }
+    return
+  }
+  if (e.ctrlKey && e.metaKey) return
+  // Some Android IMEs consume letters as pinyin until a standalone Shift.
+  // Use an explicit shortcut so the host's own IME can keep its Shift key.
+  if (!ctrl && !shift && e.key === 'F2') return { op: 'edit', key: 'shift' }
+  const key = keys.get(e.key)
+  if (key && !ctrl && !shift) return { op: 'key', key }
+  const move = navigation.get(e.key)
+  if (move && !ctrl && !shift && e.key.startsWith('Arrow')) return { op: 'key', key: move }
+  if (move) return { op: 'edit', key: move, ctrl, shift }
+  if (ctrl) {
+    const letter = e.key.toLowerCase()
+    // Leave Ctrl+V to the browser's trusted paste event. Ctrl+Shift+V
+    // uses Android's own clipboard without reading it into this page.
+    if (shift && letter === 'v') return { op: 'edit', key: 'v', ctrl: true }
+    if (shift && letter === 'z') return { op: 'edit', key: 'y', ctrl: true }
+    if (!shift && /^[acxyz]$/.test(letter)) return { op: 'edit', key: letter, ctrl: true }
+    if (!shift && (e.key === 'Backspace' || e.key === 'Delete'))
+      return { op: 'edit', key: letter, ctrl: true }
+  } else if (shift && (e.key === 'Enter' || e.key === 'Tab')) {
+    return { op: 'edit', key, shift: true }
+  }
+}
+
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n))
 
-function bindKeyboard(canvas, { ready, live, send, fallback, compose }) {
+// The controller accepts at most 300 printable ASCII bytes per command.
+export function* textCommands(text) {
+  for (let i = 0; i < text.length; i += 300) yield { op: 'text', text: text.slice(i, i + 300) }
+}
+
+// Let the first keystroke go immediately. Combine only *unsent* neighbors
+// within one session. Every touch, key or clipboard operation is a barrier.
+export class PendingText {
+  append(event, revision) {
+    const previous = this.pending
+    this.pending = undefined
+    if (event.op !== 'text' || event.paste) return false
+    const direct = event.paste === undefined
+    if (previous && this.revision === revision && previous.paste === event.paste) {
+      const value = previous.text + event.text
+      // Android's screenshot fallback treats %s as a space, including
+      // when '%' and 's' arrived as two independent keystrokes.
+      if (direct ? value.length <= 300 : value.length <= 1024 && !value.includes('%s')) {
+        previous.text = value
+        this.pending = previous
+        return true
+      }
+    }
+    this.revision = revision
+    this.pending = event
+    return false
+  }
+
+  clear(event) {
+    if (!event || this.pending === event) this.pending = undefined
+  }
+}
+
+function bindKeyboard(canvas, { ready, live, send, fallback, compose }, scroll) {
   // Only mouse users need a text target for desktop IMEs. Touch focuses the
   // non-editable canvas, so the OS keyboard stays on the Android device.
   const keyboard = document.createElement('input')
@@ -27,17 +98,36 @@ function bindKeyboard(canvas, { ready, live, send, fallback, compose }) {
   keyboard.autocomplete = 'off'
   keyboard.autocapitalize = 'off'
   keyboard.spellcheck = false
-  keyboard.setAttribute('aria-label', t('Phone keyboard input'))
+  const label = () => keyboard.setAttribute('aria-label', t('Phone keyboard input'))
+  label()
+  onLanguageChange(label)
   keyboard.className = 'phone-keyboard'
   canvas.after(keyboard)
   let composing = false
+  const held = new Map()
   function clear() {
+    held.clear()
     composing = false
     keyboard.value = ''
   }
-  function command(event) {
-    if (live()) send(event)
-    else fallback(event)
+  function command(e, event) {
+    e.preventDefault()
+    const id = e.code || e.key
+    if (e.repeat) {
+      // Each command is a complete press and release. Do not build up a
+      // tail of auto-deletes behind a slow IPC call or an ADB screenshot.
+      if (!held.has(id) || held.get(id)) return
+    }
+    const result = live() ? send(event) : fallback(event)
+    if (navigation.has(e.key) || e.key === 'Backspace' || e.key === 'Delete') {
+      held.set(id, result)
+      if (result) {
+        const done = () => {
+          if (held.get(id) === result) held.set(id, undefined)
+        }
+        result.then(done, done)
+      }
+    }
   }
   function insert(text) {
     if (!text || !ready()) return
@@ -46,7 +136,7 @@ function bindKeyboard(canvas, { ready, live, send, fallback, compose }) {
       return
     }
     if (live()) {
-      for (let i = 0; i < text.length; i += 300) send({ op: 'text', text: text.slice(i, i + 300) })
+      for (const event of textCommands(text)) send(event)
     } else fallback({ op: 'text', text, paste: false })
   }
   function read() {
@@ -55,49 +145,67 @@ function bindKeyboard(canvas, { ready, live, send, fallback, compose }) {
     keyboard.value = ''
     insert(value)
   }
-  keyboard.onblur = clear
-  keyboard.oncompositionstart = () => {
+  window.addEventListener('blur', clear)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clear()
+  })
+  keyboard.addEventListener('compositionstart', () => {
+    held.clear()
     composing = true
-  }
-  keyboard.oncompositionend = () => {
+  })
+  keyboard.addEventListener('compositionend', () => {
+    if (!composing) return
     composing = false
     // Engines differ in whether the final input event precedes compositionend.
     queueMicrotask(read)
-  }
+  })
   keyboard.oninput = (e) => {
     if (!e.isComposing) read()
   }
   for (const target of [keyboard, canvas]) {
+    target.onblur = clear
+    target.onkeyup = (e) => held.delete(e.code || e.key)
     target.onpaste = (e) => {
       if (!ready() || composing) return
       e.preventDefault()
       insert(e.clipboardData?.getData('text/plain'))
     }
     target.onkeydown = (e) => {
-      if (
-        !ready() ||
-        composing ||
-        e.isComposing ||
-        e.keyCode === 229 ||
-        e.ctrlKey ||
-        e.metaKey ||
-        e.altKey
-      )
+      if (!ready() || e.defaultPrevented) return
+      if (composing || e.isComposing || e.keyCode === 229) {
+        if (e.key === 'Escape') e.stopPropagation()
         return
+      }
       if (e.key === 'Escape' && document.body.classList.contains('focus')) return
-      const key = keys.get(e.key)
-      if (key) {
+      // Leave unmodified arrows and page keys available to Android text fields.
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && /^(Arrow|Page)(Up|Down)$/.test(e.key)) {
         e.preventDefault()
-        command({ op: 'key', key })
-      } else if (target === canvas && e.key.length === 1) {
+        const id = e.code || e.key
+        if (e.repeat && !held.has(id)) return
+        held.set(id, undefined)
+        const fraction = e.key.startsWith('Page') ? 0.75 : 0.08
+        scroll(false, e.key.endsWith('Down') ? fraction : -fraction)
+        return
+      }
+      if (e.key === 'F3' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        e.preventDefault()
+        if (!e.repeat) compose('')
+        return
+      }
+      const event = keyCommand(e)
+      if (event) command(e, event)
+      else if (target === canvas && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
         e.preventDefault()
         insert(e.key)
       }
     }
   }
   return {
+    get active() {
+      return composing || held.size > 0
+    },
     focus(pointerType) {
-      const useIME = pointerType === 'mouse' && !matchMedia('(pointer: coarse)').matches
+      const useIME = pointerType === 'mouse'
       const target = useIME ? keyboard : canvas
       target.focus({ preventScroll: true })
     },
@@ -111,10 +219,9 @@ function bindKeyboard(canvas, { ready, live, send, fallback, compose }) {
 
 export function bindPhoneInput(canvas, options) {
   const { ready, live, send, fallback } = options
-  const keyboard = bindKeyboard(canvas, options)
-  let gesture, wheelTimer, moveTimer, pending, settleTimer, prepareTimer
+  const keyboard = bindKeyboard(canvas, options, scroll)
+  let gesture, scrolling, moveTimer, pending, settleTimer, prepareTimer
   let lastMove = -Infinity,
-    lastWheel = -Infinity,
     lastPrepare = -Infinity
   function prepare(e) {
     if (
@@ -182,7 +289,6 @@ export function bindPhoneInput(canvas, options) {
   function finish(cancel, p, time) {
     const g = gesture
     if (!g) return
-    clearInterval(wheelTimer)
     clearTimeout(settleTimer)
     if (g.touch) canvas.removeEventListener('pointerrawupdate', rawMove)
     if (cancel) pending = undefined
@@ -194,13 +300,16 @@ export function bindPhoneInput(canvas, options) {
     } else if (!cancel) {
       const duration = clamp(Math.round(time - g.time), 60, 5000)
       const { x, y } = g.from
-      if (duration < 450 && g.travel < 4) fallback({ op: 'tap', x, y })
+      if (duration < 450 && g.travel < 4)
+        fallback({ op: 'frame_tap', x, y, width: g.width, height: g.height })
       else if (g.travel < 4 || Math.hypot(x - p.x, y - p.y) >= 2)
         fallback({ op: 'swipe', x1: x, y1: y, x2: p.x, y2: p.y, duration_ms: duration })
     }
     gesture = undefined
   }
   function cancel() {
+    clearTimeout(scrolling?.timer)
+    scrolling = undefined
     finish(true, null, performance.now())
   }
   // Suppress small mouse recoil before move coalescing. Once the pointer
@@ -330,6 +439,7 @@ export function bindPhoneInput(canvas, options) {
   }
   canvas.onpointerenter = prepare
   canvas.onpointerdown = (e) => {
+    if (scrolling && e.isPrimary) cancel()
     if (!ready() || gesture || e.button !== 0 || !e.isPrimary) return
     e.preventDefault()
     const rect = canvas.getBoundingClientRect()
@@ -354,33 +464,116 @@ export function bindPhoneInput(canvas, options) {
       else fallback(event)
     }
   }
+  // Keep the unconsumed distance as a fraction of the displayed axis. This
+  // survives an encoder resize and retains fractional trackpad movements.
+  function scroll(horizontal, delta, pointer, mode) {
+    if (!delta || !Number.isFinite(delta) || (gesture && !scrolling)) return
+    const rect = canvas.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+    const size = horizontal ? rect.width : rect.height
+    // Keys use screen fractions. Wheel events report CSS pixels, lines or pages.
+    let fraction = delta
+    if (pointer) fraction *= mode === 2 ? 0.75 : (mode === 1 ? 16 : 1) / size
+    if (scrolling && (scrolling.horizontal !== horizontal || scrolling.live !== live())) cancel()
+    const s = (scrolling ??= {
+      horizontal,
+      live: live(),
+      axis: horizontal ? 'x' : 'y',
+      remaining: 0,
+      minimum: (0.035 * Math.min(rect.width, rect.height)) / size,
+    })
+    s.pointer = pointer
+    // Limit the backlog on a slow connection. A stalled client should
+    // never play back several screens of scrolling after the user stops.
+    s.remaining = clamp(s.remaining + fraction, -0.8, 0.8)
+    s.steps = 5
+    if (!s.running) beginScroll(s, rect)
+  }
+  function beginScroll(s, rect) {
+    clearTimeout(s.timer)
+    if (!ready() || live() !== s.live || !rect.width || !rect.height) return cancel()
+    // An isolated sub-slop swipe can register as a tap on a link or button.
+    if (Math.abs(s.remaining) < s.minimum) {
+      s.timer = setTimeout(cancel, 160)
+      return
+    }
+    const { axis, remaining } = s
+    const n = s.horizontal ? canvas.width : canvas.height
+    const distance = Math.round(remaining * n)
+    if (!distance) return cancel()
+    const from = s.pointer
+      ? point(s.pointer, rect)
+      : { x: Math.floor(canvas.width / 2), y: Math.floor(canvas.height / 2) }
+    const margin = Math.round(n * 0.08)
+    const low = margin,
+      high = n - 1 - margin
+    if (Math.abs(distance) > high - low) return cancel()
+    from[axis] = clamp(from[axis], low + Math.max(0, distance), high + Math.min(0, distance))
+    s.running = true
+    if (!s.live) {
+      const to = { ...from, [axis]: from[axis] - distance }
+      s.remaining = 0
+      // ADB only supports complete swipes. Accumulate new input while
+      // this one is outstanding, including auto-repeat on a held key.
+      const result = fallback({
+        op: 'swipe',
+        x1: from.x,
+        y1: from.y,
+        x2: to.x,
+        y2: to.y,
+        duration_ms: clamp(Math.round(Math.abs(remaining) * 650), 140, 480),
+      })
+      Promise.resolve(result).then((ok) => {
+        if (scrolling !== s) return
+        if (ok === false) cancel()
+        else endScroll(s)
+      })
+      return
+    }
+    start(from, -1, performance.now(), rect)
+    let travel = 0
+    function step() {
+      if (!ready() || !live()) return cancel()
+      const last = gesture.last
+      const target = clamp(last[axis] - Math.round(s.remaining * n), low, high)
+      const diff = target - last[axis]
+      if (!diff) {
+        // The control writer recognizes a stationary lift after 40 ms
+        // and preserves the pause even when packets arrive in a burst.
+        if (performance.now() - lastMove < 60) {
+          s.timer = setTimeout(step, 16)
+          return
+        }
+        // Opposite deltas can cancel before the finger clears touch slop.
+        finish(travel < Math.round(s.minimum * n), last, performance.now())
+        endScroll(s)
+        return
+      }
+      const move = Math.sign(diff) * Math.ceil(Math.abs(diff) / s.steps)
+      if (s.steps > 1) s.steps--
+      s.remaining += move / n
+      travel = Math.max(travel, Math.abs(last[axis] + move - from[axis]))
+      contact('move', { ...last, [axis]: last[axis] + move }, performance.now())
+      s.timer = setTimeout(step, 16)
+    }
+    step()
+  }
+  function endScroll(s) {
+    s.running = false
+    s.steps = 5
+    if (Math.abs(s.remaining) >= s.minimum) beginScroll(s, canvas.getBoundingClientRect())
+    else scrolling = undefined
+  }
   canvas.addEventListener(
     'wheel',
     (e) => {
       if (e.ctrlKey || e.metaKey) return
       e.preventDefault()
-      const now = performance.now()
-      if (gesture || !ready() || now - lastWheel < 280) return
+      if (!ready()) return
+      const mode = e.deltaMode
       const horizontal = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)
       const delta = horizontal ? e.deltaX || e.deltaY : e.deltaY
-      if (!delta) return
-      lastWheel = now
-      const coord = (t) => ({
-        x: Math.floor(canvas.width * (horizontal ? t : 0.5)),
-        y: Math.floor(canvas.height * (horizontal ? 0.5 : t)),
-      })
-      const startAt = delta > 0 ? 0.73 : 0.27
-      const from = coord(startAt),
-        to = coord(1 - startAt)
-      if (!live())
-        return fallback({ op: 'swipe', x1: from.x, y1: from.y, x2: to.x, y2: to.y, duration_ms: 180 })
-      start(from, -1, now, canvas.getBoundingClientRect())
-      let step = 0
-      wheelTimer = setInterval(() => {
-        const p = coord(startAt + ((1 - 2 * startAt) * ++step) / 10)
-        if (step === 10) finish(false, to, performance.now())
-        else contact('move', p, performance.now())
-      }, 18)
+      scroll(horizontal, delta, e, mode)
     },
     { passive: false },
   )
@@ -390,7 +583,7 @@ export function bindPhoneInput(canvas, options) {
   })
   return {
     get active() {
-      return !!gesture
+      return !!gesture || !!scrolling || keyboard.active
     },
     cancel,
     adapt() {
@@ -401,7 +594,7 @@ export function bindPhoneInput(canvas, options) {
     reset() {
       clearTimeout(prepareTimer)
       cancel()
-      lastWheel = lastPrepare = -Infinity
+      lastPrepare = -Infinity
       keyboard.reset()
     },
   }

@@ -4,8 +4,13 @@ mod audio;
 pub use audio::{Audio, AudioCodec};
 mod display;
 pub use display::{DisplayOff, Displays};
+mod keyboard;
+use keyboard::Typing;
 mod packet;
-use crate::{adb::Adb, android::Key};
+use crate::{
+    adb::Adb,
+    android::{Edit, Key, tap_hold_ms},
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::{
@@ -23,6 +28,7 @@ use uuid::Uuid;
 const SERVER: &[u8] = include_bytes!("../assets/scrcpy-server");
 const VERSION: &str = "5.0.1";
 const MAX_PACKET: usize = 8 * 1024 * 1024;
+pub(crate) const PASTE_BYTE_LIMIT: usize = 8 * 1024;
 
 pub struct Video {
     socket: TcpStream,
@@ -34,6 +40,8 @@ pub struct Control {
     adb: Adb,
     serial: String,
     last_touch: Option<Instant>,
+    typing: Typing,
+    clipboard_sequence: u64,
     finger: Option<Finger>,
     warmup: Option<tokio::task::JoinHandle<Option<Instant>>>,
     last_probe: Option<Instant>,
@@ -71,18 +79,43 @@ pub enum StreamInput {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StreamCommand {
     Prepare,
-    Key { key: Key },
-    Text { text: String },
+    Tap {
+        seq: u32,
+        interval_ms: Option<u32>,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+    },
+    Key {
+        key: Key,
+    },
+    Edit(Edit),
+    Text {
+        text: String,
+    },
 }
 
 impl StreamInput {
+    pub fn tap_sequence(&self) -> Option<u32> {
+        match self {
+            Self::Command(StreamCommand::Tap { seq, .. }) => Some(*seq),
+            _ => None,
+        }
+    }
+
     pub fn requires_selection(&self) -> bool {
         matches!(
             self,
             Self::Touch(Touch {
                 action: TouchAction::Down,
                 ..
-            }) | Self::Command(StreamCommand::Key { .. } | StreamCommand::Text { .. })
+            }) | Self::Command(
+                StreamCommand::Tap { .. }
+                    | StreamCommand::Key { .. }
+                    | StreamCommand::Edit(_)
+                    | StreamCommand::Text { .. }
+            )
         )
     }
 }
@@ -211,6 +244,8 @@ pub struct VideoConfig {
     fps: u16,
     bitrate: u32,
     jpeg: bool,
+    short_gop: bool,
+    baseline: bool,
 }
 
 impl VideoOptions {
@@ -251,10 +286,16 @@ impl VideoOptions {
             fps,
             bitrate,
             jpeg,
+            short_gop: false,
+            baseline: false,
         })
     }
 }
 impl VideoConfig {
+    pub fn h264_baseline(mut self) -> Self {
+        self.baseline = self.codec == VideoCodec::H264 && !self.jpeg;
+        self
+    }
     pub fn jpeg(self) -> bool {
         self.jpeg
     }
@@ -318,6 +359,12 @@ impl VideoConfig {
             size,
             ..self
         };
+        // A phone producing more data than the route can carry will lose
+        // prediction chains. Bound the wait for the next independent frame
+        // only on an automatic cut. Leave explicit 4 Mbps streams alone.
+        if bitrate < self.bitrate && bitrate == MIN_AUTO_BITRATE && !self.jpeg {
+            next.short_gop = true;
+        }
         // Some HEVC encoders overshoot a low target at full resolution.
         // Prefer fewer fresh frames over resetting the stream repeatedly.
         // Only automatic downshifts may lower the requested FPS ceiling.
@@ -327,11 +374,27 @@ impl VideoConfig {
         next
     }
 
+    pub fn standard_keyframes(self) -> Self {
+        Self {
+            short_gop: false,
+            ..self
+        }
+    }
+
     fn arguments(self) -> String {
         // Make regular random access possible after a lost prediction chain.
         // The JPEG converter always decodes the full chain locally.
         let profile = if self.jpeg {
             "profile=1,"
+        } else if self.baseline {
+            "profile=1,i-frame-interval=1,"
+        } else if self.short_gop {
+            // With a 30 FPS HEVC cap, 0.4 s leaves room for roughly
+            // the same number of predictions as 0.2 s at 60 FPS.
+            match self.codec {
+                VideoCodec::H264 => "bitrate-mode=2,i-frame-interval:float=0.2,",
+                VideoCodec::H265 => "bitrate-mode=2,i-frame-interval:float=0.4,",
+            }
         } else if self.bitrate <= 8_000_000 {
             "i-frame-interval=1,"
         } else {
@@ -510,15 +573,7 @@ impl Session {
         let (video, socket, child) = Channels::Mirror(config).connect(adb, serial).await?;
         Ok(Self {
             video,
-            control: Control {
-                socket,
-                adb: adb.clone(),
-                serial: serial.to_owned(),
-                last_touch: None,
-                finger: None,
-                warmup: None,
-                last_probe: None,
-            },
+            control: Control::new(socket, adb.clone(), serial.to_owned()),
             child,
         })
     }
@@ -718,29 +773,21 @@ async fn wait_for_sample(at: Instant) {
     tokio::time::sleep_until(at.into()).await;
 }
 
-fn text_packet(text: &str) -> Result<Vec<u8>> {
-    ensure!(
-        !text.is_empty() && text.len() <= 300 && text.bytes().all(|b| (32..=126).contains(&b)),
-        "Direct input requires 1–300 printable ASCII characters."
-    );
-    let mut bytes = Vec::with_capacity(text.len() + 5);
-    bytes.push(1);
-    bytes.extend_from_slice(&(text.len() as u32).to_be_bytes());
-    bytes.extend_from_slice(text.as_bytes());
-    Ok(bytes)
-}
-
-fn key_packet(key: Key) -> [u8; 28] {
-    // A complete key down/up pair. The repeat count and modifier mask are zero.
-    let mut out = [0; 28];
-    out[15] = 1;
-    for offset in [2, 16] {
-        out[offset..offset + 4].copy_from_slice(&key.keycode().to_be_bytes());
-    }
-    out
-}
-
 impl Control {
+    fn new(socket: TcpStream, adb: Adb, serial: String) -> Self {
+        Self {
+            socket,
+            adb,
+            serial,
+            last_touch: None,
+            typing: Typing::default(),
+            clipboard_sequence: 0,
+            finger: None,
+            warmup: None,
+            last_probe: None,
+        }
+    }
+
     fn warmup(&mut self) {
         if self.finger.is_some()
             || self
@@ -798,14 +845,42 @@ impl Control {
     pub async fn input(&mut self, input: StreamInput) -> Result<()> {
         match input {
             StreamInput::Touch(event) => self.touch(event).await,
+            StreamInput::Command(StreamCommand::Tap {
+                x,
+                y,
+                width,
+                height,
+                interval_ms,
+                ..
+            }) => {
+                ensure!(self.finger.is_none(), "A gesture is already in progress.");
+                let hold = tap_hold_ms(interval_ms)?;
+                let down = Touch {
+                    action: TouchAction::Down,
+                    x,
+                    y,
+                    width,
+                    height,
+                    elapsed_ms: 0,
+                };
+                let up = Touch {
+                    action: TouchAction::Up,
+                    elapsed_ms: hold,
+                    ..down
+                };
+                // Keep the contact registered across the wait so a disconnected
+                // viewer can cancel it. Acknowledge the tap only after lift.
+                self.touch(down).await?;
+                wait_for_sample(Instant::now() + Duration::from_millis(hold.into())).await;
+                self.touch(up).await
+            }
             StreamInput::Command(StreamCommand::Prepare) => {
                 self.warmup();
                 Ok(())
             }
-            StreamInput::Command(StreamCommand::Key { key }) => self.write(&key_packet(key)).await,
-            StreamInput::Command(StreamCommand::Text { text }) => {
-                self.write(&text_packet(&text)?).await
-            }
+            StreamInput::Command(StreamCommand::Key { key }) => self.send_key(key).await,
+            StreamInput::Command(StreamCommand::Edit(edit)) => self.send_edit(edit).await,
+            StreamInput::Command(StreamCommand::Text { text }) => self.send_text(&text).await,
         }
     }
 
@@ -859,23 +934,30 @@ impl Control {
         self.last_touch = Some(Instant::now());
         Ok(())
     }
+
     pub async fn paste(&mut self, text: &str) -> Result<()> {
-        ensure!(
-            !text.is_empty() && text.len() <= 8192 && !text.contains('\0'),
-            "Paste between 1 and 8,192 bytes."
-        );
-        let mut packet = Vec::with_capacity(14 + text.len());
-        packet.push(9);
-        packet.extend_from_slice(&1u64.to_be_bytes());
-        packet.push(1);
+        const SET_CLIPBOARD: u8 = 9;
+        const ACK_CLIPBOARD: u8 = 1;
+        const HEADER_SIZE: usize = 1 + size_of::<u64>() + 1 + size_of::<u32>();
+        const ACK_SIZE: usize = 1 + size_of::<u64>();
+        validate_paste(text)?;
+        self.typing.boundary(None).await;
+        // Sequence numbers belong to the socket. A late ACK from a previous
+        // draft must never count as confirmation for the current request.
+        self.clipboard_sequence += 1;
+        let sequence = self.clipboard_sequence.to_be_bytes();
+        let mut packet = Vec::with_capacity(HEADER_SIZE + text.len());
+        packet.push(SET_CLIPBOARD);
+        packet.extend_from_slice(&sequence);
+        packet.push(1); // Paste after setting the clipboard.
         packet.extend_from_slice(&(text.len() as u32).to_be_bytes());
         packet.extend_from_slice(text.as_bytes());
         timeout(Duration::from_secs(4), async {
             self.socket.write_all(&packet).await?;
-            let mut ack = [0; 9];
+            let mut ack = [0; ACK_SIZE];
             self.socket.read_exact(&mut ack).await?;
             ensure!(
-                ack[0] == 1 && ack[1..] == 1u64.to_be_bytes(),
+                ack[0] == ACK_CLIPBOARD && ack[1..] == sequence,
                 "The phone did not confirm the clipboard change."
             );
             Ok::<(), anyhow::Error>(())
@@ -885,10 +967,34 @@ impl Control {
     }
 }
 
-/// The single-shot MCP path also works while the desktop is closed.
+pub(crate) fn validate_paste(text: &str) -> Result<()> {
+    ensure!(
+        !text.is_empty() && text.len() <= PASTE_BYTE_LIMIT && !text.contains('\0'),
+        "Paste between 1 and 8,192 bytes."
+    );
+    Ok(())
+}
+
+// Keep the control socket and its server alive for the entire draft.
+pub(crate) struct ClipboardSession(Session);
+
+impl ClipboardSession {
+    pub(crate) async fn open(adb: &Adb, serial: &str) -> Result<Self> {
+        Ok(Self(Session::open(adb, serial, None).await?))
+    }
+
+    pub(crate) async fn paste(&mut self, text: &str) -> Result<()> {
+        self.0.control.paste(text).await
+    }
+}
+
+/// Standalone paste also works while the desktop is closed.
 pub async fn paste(adb: &Adb, serial: &str, value: &str) -> Result<()> {
-    let mut session = Session::open(adb, serial, None).await?;
-    session.control.paste(value).await
+    validate_paste(value)?;
+    ClipboardSession::open(adb, serial)
+        .await?
+        .paste(value)
+        .await
 }
 
 #[cfg(test)]
@@ -1041,6 +1147,39 @@ mod tests {
     }
 
     #[test]
+    fn short_avc_keyframes_only_apply_during_automatic_floor_recovery() {
+        let options = VideoOptions::avc(0, 60);
+        let base = options.resolve(false).unwrap();
+        let floor = base.for_bandwidth(MIN_AUTO_BITRATE, false);
+        let fixed = VideoOptions { mbps: 4, ..options }.resolve(false).unwrap();
+        assert_ne!(floor, fixed);
+        assert_eq!(floor.standard_keyframes(), fixed);
+        assert_eq!(floor.fps(), base.fps());
+        assert_eq!(floor.size(), base.size());
+        assert!(
+            floor
+                .arguments()
+                .contains("bitrate-mode=2,i-frame-interval:float=0.2,")
+        );
+        assert!(!fixed.arguments().contains("bitrate-mode="));
+        for preset in [
+            base,
+            base.for_bandwidth(4_500_000, false),
+            VideoOptions::avc(720, 15).resolve(false).unwrap(),
+            options.resolve(true).unwrap(),
+            VideoOptions {
+                codec: VideoCodec::H265,
+                ..options
+            }
+            .resolve(false)
+            .unwrap()
+            .for_bandwidth(4_500_000, false),
+        ] {
+            assert_eq!(preset, preset.standard_keyframes());
+        }
+    }
+
+    #[test]
     fn weak_hevc_avoids_full_rate_bursts_without_changing_manual_settings() {
         let options = VideoOptions {
             codec: VideoCodec::H265,
@@ -1051,8 +1190,17 @@ mod tests {
         assert_eq!((weak.size, weak.fps), (0, 30));
         assert!(
             weak.arguments()
+                .contains("frame-rate=30,bitrate-mode=2,i-frame-interval:float=0.4,")
+        );
+        assert!(
+            weak.standard_keyframes()
+                .arguments()
                 .contains("frame-rate=30,i-frame-interval=1,")
         );
+        let manual = VideoOptions { mbps: 4, ..options }.resolve(false).unwrap();
+        assert_eq!(manual.fps(), 60);
+        assert_eq!(manual, manual.standard_keyframes());
+        assert!(!manual.arguments().contains("bitrate-mode="));
         assert_eq!(requested.for_bandwidth(4_500_000, false).fps, 60);
         assert_eq!(
             requested.for_bandwidth(requested.bitrate(), false),
@@ -1089,46 +1237,6 @@ mod tests {
         }
         for size in [1, 480, 1081, 8192, u16::MAX] {
             assert!(!valid_size(size));
-        }
-    }
-
-    #[test]
-    fn key_and_text_wire_format_and_scope() {
-        for (key, value) in [
-            (Key::Enter, 66),
-            (Key::Delete, 67),
-            (Key::ForwardDelete, 112),
-        ] {
-            let p = key_packet(key);
-            assert_eq!(&p[..6], &[0, 0, 0, 0, 0, value]);
-            assert_eq!(&p[14..20], &[0, 1, 0, 0, 0, value]);
-            assert_eq!(&p[6..14], &[0; 8]);
-            assert_eq!(&p[20..], &[0; 8]);
-        }
-        assert_eq!(text_packet("a !").unwrap(), [1, 0, 0, 0, 3, 97, 32, 33]);
-        assert!(text_packet(&"x".repeat(300)).is_ok());
-        for t in ["", "中文", "x\ny", "\0", &"x".repeat(301)] {
-            assert!(text_packet(t).is_err());
-        }
-        let parse = serde_json::from_str::<StreamInput>;
-        assert!(
-            parse(r#"{"op":"key","key":"delete"}"#)
-                .unwrap()
-                .requires_selection()
-        );
-        assert!(
-            parse(r#"{"op":"text","text":"A"}"#)
-                .unwrap()
-                .requires_selection()
-        );
-        assert!(!parse(r#"{"op":"prepare"}"#).unwrap().requires_selection());
-        for data in [
-            r#"{"op":"launch","package":"app.test"}"#,
-            r#"{"op":"key","key":"invalid"}"#,
-            r#"{"op":"text","text":"test","paste":true}"#,
-            r#"{"op":"key","key":"enter","action":"down","x":1,"y":1,"width":2,"height":2}"#,
-        ] {
-            assert!(parse(data).is_err());
         }
     }
 
@@ -1344,5 +1452,57 @@ mod tests {
         assert_eq!(&t.packet().unwrap()[22..24], &[0, 0]);
         t.y = 1600;
         assert!(t.packet().is_err());
+    }
+
+    #[tokio::test]
+    async fn interrupted_tap_can_be_cancelled_before_lift() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let socket = TcpStream::connect(listener.local_addr()?).await?;
+        let (mut peer, _) = listener.accept().await?;
+        let mut control = Control::new(socket, Adb::discover(), "offline-test".into());
+        control.last_touch = Some(Instant::now());
+        let input = r#"{"op":"tap","seq":7,"x":1,"y":2,"width":50,"height":100,"interval_ms":200}"#;
+        let invalid = serde_json::from_str(&input.replace(":200}", ":9}"))?;
+        assert!(control.input(invalid).await.is_err());
+        let mut packet = [0; 32];
+        tokio::select! {
+            biased;
+            read = peer.read_exact(&mut packet) => { read?; }
+            result = control.input(serde_json::from_str(input)?) => panic!("unexpected lift: {result:?}"),
+        }
+        assert_eq!(packet[..2], [2, 0]);
+        control.cancel_touch().await?;
+        timeout(Duration::from_secs(1), peer.read_exact(&mut packet)).await??;
+        assert_eq!(packet[..2], [2, 3]);
+        assert!(control.finger.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stream_tap_writes_one_validated_pair_without_adb_processes() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let socket = TcpStream::connect(listener.local_addr()?).await?;
+        let (mut peer, _) = listener.accept().await?;
+        let mut control = Control::new(socket, Adb::discover(), "offline-test".into());
+        control.last_touch = Some(Instant::now());
+        let input = r#"{"op":"tap","seq":42,"x":70,"y":150,"width":720,"height":1600}"#;
+        let tap: StreamInput = serde_json::from_str(input)?;
+        assert!(tap.requires_selection());
+        assert_eq!(tap.tap_sequence(), Some(42));
+        assert!(serde_json::from_str::<StreamInput>(&input.replace("720", "65536")).is_err());
+        let invalid = serde_json::from_str(&input.replace("720", "70"))?;
+        assert!(control.input(invalid).await.is_err());
+        let start = Instant::now();
+        control.input(tap).await?;
+        assert!(start.elapsed() >= Duration::from_millis(65));
+        let mut bytes = [0; 64];
+        timeout(Duration::from_secs(1), peer.read_exact(&mut bytes)).await??;
+        assert_eq!(bytes[..2], [2, 0]);
+        assert_eq!(bytes[32..34], [2, 1]);
+        assert_eq!(bytes[2..22], bytes[34..54]);
+        assert_eq!(bytes[22..24], [255, 255]);
+        assert_eq!(bytes[54..56], [0, 0]);
+        assert!(control.finger.is_none());
+        Ok(())
     }
 }

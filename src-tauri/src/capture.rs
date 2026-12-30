@@ -92,6 +92,12 @@ pub struct Controller {
 impl Controller {
     pub async fn input(&self, event: StreamInput) -> Result<()> {
         let mut state = self.input.lock().await;
+        let tap = event.tap_sequence().is_some();
+        if tap {
+            anyhow::ensure!(state.owner.is_none(), "A gesture is already in progress.");
+            // A disconnect can interrupt a timed tap between Down and Up.
+            state.owner = Some(self.id);
+        }
         if let StreamInput::Touch(t) = &event {
             match t.action {
                 TouchAction::Down if state.owner.is_none() => state.owner = Some(self.id),
@@ -99,7 +105,8 @@ impl Controller {
                 _ => {}
             }
         }
-        let release = matches!(&event, StreamInput::Touch(t)
+        let release = tap
+            || matches!(&event, StreamInput::Touch(t)
             if matches!(t.action, TouchAction::Up | TouchAction::Cancel));
         let result = state.channel.input(event).await;
         if (release || result.is_err()) && state.owner == Some(self.id) {
@@ -145,7 +152,39 @@ pub struct Frame {
     captured: Instant,
 }
 
+pub struct RtcSample {
+    pub config: Option<Bytes>,
+    pub timestamp: u64,
+    pub key: bool,
+    pub data: Arc<[u8]>,
+}
 impl Frame {
+    pub fn payload_size(&self) -> usize {
+        self.data.len().saturating_sub(12)
+    }
+    pub fn into_sample(self, previous: &[u8]) -> RtcSample {
+        let key = self.is_keyframe();
+        let config = self.format.map(|f| f.config.slice(12..));
+        let timestamp = u64::from_be_bytes(self.data[..8].try_into().unwrap()) & ((1 << 61) - 1);
+        let data = if key {
+            let prefix = config.as_deref().unwrap_or(previous);
+            prefix
+                .iter()
+                .chain(&self.data[12..])
+                .copied()
+                .collect::<Vec<u8>>()
+                .into()
+        } else {
+            Arc::from(&self.data[12..])
+        };
+        RtcSample {
+            config,
+            timestamp,
+            key,
+            data,
+        }
+    }
+
     // Only format transitions include a header. Video validated the extents
     // against 1..=8192 before they entered the broadcast channel.
     pub fn dimensions(&self) -> Option<(u16, u16)> {
@@ -194,6 +233,7 @@ struct Cursor {
     tcp: bool,
     synced: Option<Instant>,
     drained: Option<Instant>,
+    stalled: Option<Instant>,
     low_rate_hevc: bool,
     large_start: bool,
     current: Option<Arc<Format>>,
@@ -202,6 +242,24 @@ struct Cursor {
 }
 
 impl Cursor {
+    fn starting(&self, now: Instant) -> bool {
+        self.synced.is_some_and(|t| {
+            now.saturating_duration_since(t)
+                < Duration::from_millis(if self.large_start { 650 } else { 350 })
+        })
+    }
+
+    fn monitor_queue(&self, now: Instant) -> bool {
+        // A single keyframe can leave predictions waiting for a moment.
+        // If the last chain already expired, don't let repeated encoder
+        // resets hide a persistent capacity deficit.
+        self.waiting.is_none()
+            && (!self.starting(now)
+                || self
+                    .stalled
+                    .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(2)))
+    }
+
     // Keep a single deadline even if the phone is producing deltas at 60 FPS.
     // A late viewer often gets a natural keyframe during this grace period.
     fn refresh_deadline(&self) -> Option<Instant> {
@@ -240,10 +298,7 @@ impl Cursor {
         // A lone frame can be the final update before a static screen.
         // The first few predictions behind a large keyframe can catch
         // up. Discarding them immediately causes an endless IDR cycle.
-        let starting = self.synced.is_some_and(|t| {
-            now.duration_since(t) < Duration::from_millis(if self.large_start { 650 } else { 350 })
-        });
-        let max_age = if !self.tcp || starting {
+        let max_age = if !self.tcp || self.starting(now) {
             MAX_AGE
         } else if self
             .drained
@@ -256,6 +311,9 @@ impl Cursor {
             TCP_MAX_AGE
         };
         let stale = newer && now.duration_since(frame.captured) > max_age;
+        if self.tcp && stale && !changed && self.waiting.is_none() {
+            self.stalled = Some(now);
+        }
         if stale || (!key && (changed || self.waiting.is_some())) {
             if self.current.is_some() {
                 self.skipped += 1;
@@ -337,6 +395,14 @@ impl Feed {
         self.cursor.skipped
     }
 
+    // At least two predictions and 40 ms of unread video at the requested
+    // FPS. JPEG viewers already discard all but the latest independent frame.
+    pub fn backlogged(&self, at: Instant) -> bool {
+        !self.config.jpeg()
+            && self.cursor.monitor_queue(at)
+            && self.frames.len() >= usize::from(self.config.fps()).div_ceil(25).max(2)
+    }
+
     // Count unread frames once, as this viewer switches publishers. The
     // previous controller may stay alive to finish an ongoing gesture.
     pub fn discarded_on_switch(&self) -> u64 {
@@ -351,6 +417,9 @@ impl Feed {
         self.cursor.drained = Some(at);
     }
 
+    pub fn set_tcp(&mut self, enabled: bool) {
+        self.cursor.tcp = enabled;
+    }
     pub fn resync(&mut self) {
         if !self.config.jpeg() {
             self.cursor.waiting.get_or_insert_with(Instant::now);
@@ -583,46 +652,42 @@ impl Pool {
 async fn publish(
     mut video: Video,
     tx: broadcast::Sender<Frame>,
-    mut converter: Option<Converter>,
+    converter: Option<Converter>,
     cadence: Arc<std::sync::Mutex<Cadence>>,
 ) -> Result<()> {
-    let mut session = None;
-    let mut format: Option<Arc<Format>> = None;
-    loop {
-        let packet = video.next_packet().await?;
-        let data = if let Some(c) = converter.take() {
-            let (next, image) = c.packet(packet).await?;
-            converter = Some(next);
-            let Some(bytes) = image else {
-                continue;
-            };
-            bytes.into()
-        } else if packet[0] & 0x80 != 0 {
-            session = Some(Bytes::from(packet));
-            format = None;
-            continue;
-        } else if packet[0] & 0x40 != 0 {
-            format = Some(Arc::new(Format {
-                session: session.clone().context("missing scrcpy session")?,
-                config: packet.into(),
-            }));
-            continue;
-        } else {
-            if format.is_none() {
-                continue;
-            }
-            packet.into()
-        };
+    let publish_frame = move |data, format| {
         let captured = Instant::now();
         if let Ok(mut cadence) = cadence.lock() {
             cadence.record(captured);
         }
         tx.send(Frame {
             data,
-            format: format.clone(),
+            format,
             captured,
         })
-        .map_err(|_| anyhow::anyhow!("all previews closed"))?;
+        .map(|_| ())
+        .map_err(|_| anyhow::anyhow!("all previews closed"))
+    };
+    if let Some(converter) = converter {
+        return converter
+            .stream(video, |jpeg| publish_frame(jpeg.into(), None))
+            .await;
+    }
+    let mut session = None;
+    let mut format: Option<Arc<Format>> = None;
+    loop {
+        let packet = video.next_packet().await?;
+        if packet[0] & 0x80 != 0 {
+            session = Some(Bytes::from(packet));
+            format = None;
+        } else if packet[0] & 0x40 != 0 {
+            format = Some(Arc::new(Format {
+                session: session.clone().context("missing scrcpy session")?,
+                config: packet.into(),
+            }));
+        } else if format.is_some() {
+            publish_frame(packet.into(), format.clone())?;
+        }
     }
 }
 
@@ -862,11 +927,22 @@ mod tests {
         assert_eq!(tcp.skipped, 3);
         // Keep the same deadline even while new dependent frames arrive.
         assert_eq!(tcp.waiting, Some(now));
+        assert!(!tcp.monitor_queue(now));
         assert!(tcp.accept(frame(Some(&f), 0x20, now), true, now).is_some());
         assert!(tcp.waiting.is_none());
+        assert!(tcp.monitor_queue(now));
+        let later = now + Duration::from_secs(3);
+        tcp.accept(frame(Some(&f), 0x20, later), true, later)
+            .unwrap();
+        assert!(!tcp.monitor_queue(later));
+        assert!(tcp.monitor_queue(later + Duration::from_millis(350)));
         assert!(
-            tcp.accept(frame(Some(&f), 0, now), false, now + Duration::from_secs(1))
-                .is_some()
+            tcp.accept(
+                frame(Some(&f), 0, later),
+                false,
+                later + Duration::from_secs(1)
+            )
+            .is_some()
         );
     }
 

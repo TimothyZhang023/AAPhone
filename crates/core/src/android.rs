@@ -1,6 +1,5 @@
 use crate::{
     adb::{Adb, valid_package},
-    mirror,
     store::{clean, sensitive},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -9,8 +8,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
+pub(crate) mod edit;
+pub use edit::Edit;
 mod info;
 pub use info::{Info, Overview};
+mod text;
+pub use text::TextEntry;
+pub(crate) use text::printable_ascii;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Node {
@@ -85,12 +89,27 @@ impl Key {
     }
 }
 
+// The gap is start-to-start, including the jitter already drawn by the scheduler.
+// Even the fastest run reserves at least one fifth of its gap for the lift.
+pub(crate) fn tap_hold_ms(interval_ms: Option<u32>) -> Result<u32> {
+    let gap = interval_ms.unwrap_or(200);
+    ensure!((10..=7_200_000).contains(&gap), "Invalid tap interval.");
+    Ok(fastrand::u32((gap / 2).min(65)..=(gap * 4 / 5).min(105)))
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Tap {
         x: u32,
         y: u32,
+    },
+    FrameTap {
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+        interval_ms: Option<u32>,
     },
     Swipe {
         x1: u32,
@@ -102,6 +121,7 @@ pub enum Action {
     Key {
         key: Key,
     },
+    Edit(Edit),
     Text {
         text: String,
         #[serde(default)]
@@ -210,22 +230,6 @@ pub fn png_size(png: &[u8]) -> Result<(u32, u32)> {
     Ok((width, height))
 }
 
-fn direct_input(text: &str) -> Result<String> {
-    ensure!(
-        !text.is_empty() && text.len() <= 1024,
-        "Direct input must be between 1 and 1,024 bytes."
-    );
-    ensure!(
-        text.bytes().all(|b| (32..=126).contains(&b)) && !text.contains("%s"),
-        "Use paste mode for non-ASCII characters, line breaks or %s. Pasting replaces the phone clipboard."
-    );
-    // adb joins shell arguments. Quote the full argument for Android sh, including single quotes.
-    Ok(format!(
-        "'{}'",
-        text.replace('\'', "'\\''").replace(' ', "%s")
-    ))
-}
-
 #[derive(Debug, PartialEq)]
 enum DisplayState {
     Bright,
@@ -258,16 +262,17 @@ fn primary_display(output: &str) -> DisplayState {
     DisplayState::Unknown
 }
 
+const POWER_PROBE: &str = "dumpsys display | grep -E '^[[:space:]]*(mDisplayId=|mPowerRequest=policy=|mScreenState=)' || true";
+
 impl Adb {
     async fn display_state(&self, serial: &str) -> Result<DisplayState> {
-        const PROBE: &str = "dumpsys display | grep -E '^[[:space:]]*(mDisplayId=|mPowerRequest=policy=|mScreenState=)' || true";
-        if let Ok(output) = crate::transport::probe(self.port, serial, PROBE).await {
+        if let Ok(output) = crate::transport::probe(self.port, serial, POWER_PROBE).await {
             let state = primary_display(&output);
             if !matches!(state, DisplayState::Unknown) {
                 return Ok(state);
             }
         }
-        Ok(primary_display(&self.shell(serial, &[PROBE]).await?))
+        Ok(primary_display(&self.shell(serial, &[POWER_PROBE]).await?))
     }
 
     // Passive only. A mouse entering the preview must never wake a sleeping device.
@@ -282,7 +287,12 @@ impl Adb {
     /// Some phones consume the first touch after the idle timeout. Only brighten
     /// an already-on main display, and never replay the user's gesture.
     pub(crate) async fn prepare_touch(&self, serial: &str) -> Result<()> {
-        match self.display_state(serial).await? {
+        self.prepare_display(serial, self.display_state(serial).await?)
+            .await
+    }
+
+    async fn prepare_display(&self, serial: &str, state: DisplayState) -> Result<()> {
+        match state {
             DisplayState::Off => bail!("Wake the phone and check the screen before continuing."),
             DisplayState::Dim => {
                 self.shell(
@@ -374,11 +384,27 @@ impl Adb {
     pub async fn act(&self, serial: &str, action: Action) -> Result<Value> {
         use Action::*;
         let result = match action {
+            FrameTap {
+                x,
+                y,
+                width,
+                height,
+                interval_ms,
+            } => {
+                let hold = tap_hold_ms(interval_ms)?;
+                ensure!(
+                    x < width && y < height && width <= 16384 && height <= 16384,
+                    "Invalid screenshot coordinates."
+                );
+                let (display, state) = self.touch_display(serial).await?;
+                let (x, y) = display.map_frame(x, y, width, height)?;
+                self.prepare_display(serial, state).await?;
+                self.send_tap(serial, x, y, hold).await?
+            }
             Tap { x, y } => {
                 self.bounds(serial).await?.check(x, y)?;
                 self.prepare_touch(serial).await?;
-                self.shell(serial, &["input", "tap", &x.to_string(), &y.to_string()])
-                    .await?
+                self.send_tap(serial, x, y, tap_hold_ms(None)?).await?
             }
             Swipe {
                 x1,
@@ -413,25 +439,23 @@ impl Adb {
                 self.shell(serial, &["input", "keyevent", &key.keycode().to_string()])
                     .await?
             }
-            Text { text, paste: true } => {
-                mirror::paste(self, serial, &text).await?;
-                return Ok(
-                    json!({"serial":serial,"dispatched":true,"clipboard_replaced":true,"verify_input":true}),
-                );
+            Edit(edit) => {
+                // Snapshots have no persistent scrcpy controller. Only send
+                // numeric keycodes from the same allowlist as the live path.
+                let keys: Vec<_> = edit.keys()?.map(|k| k.to_string()).collect();
+                let command = if keys.len() == 1 {
+                    "keyevent"
+                } else {
+                    "keycombination"
+                };
+                let mut args = vec!["input", command];
+                args.extend(keys.iter().map(String::as_str));
+                self.shell(serial, &args).await?
             }
-            Text { text, paste: false } => {
-                let input = direct_input(&text)?;
-                let result = self
-                    .shell(serial, &["input", "text", &input])
-                    .await
-                    .map_err(|_| anyhow::anyhow!("Direct input failed. Check the text field."))?;
-                ensure!(
-                    !result.contains("Exception") && !result.contains("Error"),
-                    "Android rejected the input. Check the text field."
-                );
-                return Ok(
-                    json!({"serial":serial,"dispatched":true,"clipboard_replaced":false,"verify_input":true}),
-                );
+            Text { text, paste } => {
+                return TextEntry::new(&text, paste, false)?
+                    .send(self, serial)
+                    .await;
             }
             Launch { package } => {
                 ensure!(valid_package(&package), "Invalid app package name.");
@@ -552,6 +576,23 @@ impl Adb {
 mod tests {
     use super::*;
     #[test]
+    fn tap_holds_fit_the_sampled_interval() {
+        for (gap, range) in [
+            (None, 65..=105),
+            (Some(10), 5..=8),
+            (Some(70), 35..=56),
+            (Some(100), 50..=80),
+            (Some(7_200_000), 65..=105),
+        ] {
+            for _ in 0..100 {
+                assert!(range.contains(&tap_hold_ms(gap).unwrap()));
+            }
+        }
+        assert!(tap_hold_ms(Some(9)).is_err());
+        assert!(tap_hold_ms(Some(7_200_001)).is_err());
+    }
+
+    #[test]
     fn distinguish_dimmed_phone_from_mirror_and_sleep() {
         let dim =
             "mDisplayId=0\n mPowerRequest=policy=DIM, useProximitySensor=false\n mScreenState=ON\n";
@@ -588,15 +629,5 @@ mod tests {
         assert!(!nodes[0].text.contains("秘密"));
         assert_eq!(nodes[1].center, [22, 25]);
         assert_eq!(nodes[1].text, "开启 & 发送");
-    }
-    #[test]
-    fn direct_input_quoting() {
-        assert_eq!(
-            direct_input("it's $HOME; &x").unwrap(),
-            r#"'it'\''s%s$HOME;%s&x'"#
-        );
-        for bad in ["hello\nworld", "a%sb", "你好", ""] {
-            assert!(direct_input(bad).is_err());
-        }
     }
 }

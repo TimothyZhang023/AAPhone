@@ -99,6 +99,9 @@ pub struct TypeText {
     pub text: String,
     /// Set true for Unicode, newlines or literal %s. Overwrites the device clipboard. False uses ASCII key input.
     pub paste: Option<bool>,
+    /// Enter longer drafts in stages. The local tool chooses chunk boundaries. Paste leaves the last part on the clipboard.
+    #[serde(default)]
+    pub paced: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]

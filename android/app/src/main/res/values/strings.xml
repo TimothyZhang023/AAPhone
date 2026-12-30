@@ -81,4 +81,6 @@
     <string name="guide_test_ack">Last background test received by computer · %1$s</string>
     <string name="choose_language">Choose language</string>
     <string name="language_button">Language · 中文</string>
+    <string name="coverage_test">Coverage self-test</string>
+    <string name="coverage_back">Back</string>
 </resources>

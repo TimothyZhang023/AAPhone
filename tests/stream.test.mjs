@@ -1,5 +1,6 @@
 import test from 'node:test'
 import { openStream } from '../remote/stream.mjs'
+import { AdaptiveFramePacer } from '../remote/worker-decoder.mjs'
 import { hevcFixture } from './hevc-fixture.mjs'
 import {
   presentedFrames,
@@ -11,14 +12,152 @@ import {
 } from '../remote/display.mjs'
 import assert from 'node:assert/strict'
 import {
+  AnimationFramePacer,
   configuration,
   DecodeQueue,
+  FramePacer,
+  NativeLiveClock,
   initialization,
   fragment,
   playVideo,
   videoChunk,
   videoTimestamp,
 } from '../remote/mse.mjs'
+
+test('adaptive Worker display pacing preserves burst order but bounds stale frames and idle latency', () => {
+  let now = 0,
+    next = 0
+  const callbacks = new Map(),
+    drawn = [],
+    released = []
+  const pacer = new AdaptiveFramePacer(
+    (frame) => drawn.push([frame.timestamp, now]),
+    (frame) => released.push(frame.timestamp),
+    {
+      now: () => now,
+      request: (cb) => {
+        const id = next++
+        callbacks.set(id, cb)
+        return id
+      },
+      cancel: (id) => callbacks.delete(id),
+    },
+  )
+  const push = (pts, at) => {
+    now = at
+    pacer.push({ timestamp: pts })
+  }
+  const tick = (at) => {
+    now = at
+    const current = [...callbacks.values()]
+    callbacks.clear()
+    current.forEach((cb) => cb(now))
+  }
+  push(0, 0)
+  tick(0)
+  // A brief burst has two useful frames; paint on separate vsyncs.
+  push(16667, 15)
+  push(33334, 16)
+  tick(17)
+  tick(34)
+  assert.deepEqual(drawn, [
+    [0, 0],
+    [16667, 17],
+    [33334, 34],
+  ])
+  // A queue of three drops the oldest decoded picture, never a dependency.
+  push(50001, 47)
+  push(66668, 48)
+  push(83335, 49)
+  assert(released.includes(50001))
+  tick(51)
+  tick(68)
+  tick(85)
+  assert.equal(drawn.at(-1)[0], 83335)
+  // No stale-clock delay after an idle gap.
+  push(999999, 1000)
+  tick(1001)
+  assert.deepEqual(drawn.at(-1), [999999, 1001])
+  push(1016666, 1015)
+  pacer.reset()
+  assert(released.includes(1016666))
+  assert.equal(callbacks.size, 0)
+})
+
+test('early decoded pictures share one deadline and regular and idle frames paint immediately', (t) => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const advance = (ms) => {
+    now += ms
+    t.mock.timers.tick(ms)
+  }
+  const drawn = [],
+    released = []
+  const pacer = new FramePacer((frame) => drawn.push([frame.timestamp, now]), 16)
+  const push = (pts, newest = pts) =>
+    pacer.push({ timestamp: pts, close: () => released.push(pts) }, newest)
+  assert.equal(push(0, 16667), false)
+  advance(17)
+  assert.equal(push(16667, 33334), false)
+  advance(1)
+  assert.equal(push(33334), false)
+  advance(5)
+  assert.equal(push(50001), true)
+  advance(9)
+  assert.deepEqual(drawn, [
+    [0, 0],
+    [16667, 17],
+  ])
+  advance(1)
+  assert.deepEqual(drawn.at(-1), [50001, 33])
+  advance(500)
+  assert.equal(push(533333), false)
+  assert.deepEqual(drawn.at(-1), [533333, 533])
+  assert.equal(push(550000, 660000), true)
+  push(660000)
+  pacer.reset()
+  advance(17)
+  assert.equal(drawn.length, 4)
+  assert.deepEqual(released, [0, 16667, 33334, 50001, 533333, 550000, 660000])
+  push(0)
+  assert.deepEqual(drawn.at(-1), [0, 550])
+})
+
+test('mobile frame pacing paints only the newest decoded picture on each display tick', () => {
+  let next = 0
+  const scheduled = new Map()
+  const drawn = []
+  const released = []
+  const pacer = new AnimationFramePacer(
+    (frame) => drawn.push(frame.timestamp),
+    (cb) => {
+      const id = next++
+      scheduled.set(id, cb)
+      return id
+    },
+    (id) => scheduled.delete(id),
+  )
+  const push = (timestamp, newest = timestamp) =>
+    pacer.push({ timestamp, close: () => released.push(timestamp) }, newest)
+  const tick = () => {
+    const callbacks = [...scheduled.values()]
+    scheduled.clear()
+    callbacks.forEach((cb) => cb())
+  }
+  assert.equal(push(0), false)
+  assert.equal(push(16667), true)
+  assert.equal(scheduled.size, 1)
+  tick()
+  assert.deepEqual(drawn, [16667])
+  assert.deepEqual(released, [0, 16667])
+  assert.equal(push(20000, 130001), true)
+  assert.equal(push(150000), false)
+  pacer.reset()
+  tick()
+  assert.deepEqual(drawn, [16667])
+  assert.deepEqual(released, [0, 16667, 20000, 150000])
+})
 
 test('decoder startup grace ends on catch-up and respects time, byte and frame bounds', (t) => {
   let now = 0
@@ -49,6 +188,27 @@ test('decoder startup grace ends on catch-up and respects time, byte and frame b
   now += 1100
   queue.output(18)
   assert.equal(queue.full(8, 4096), true)
+})
+
+test('a single compressed burst may drain without restarting a healthy decoder', (t) => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const queue = new DecodeQueue(60, 5, 8)
+  queue.output(0)
+  for (let depth = 0; depth < 8; depth++) assert.equal(queue.full(depth, 48000), false)
+  assert.equal(queue.full(8, 1), true)
+  now += 16
+  assert.equal(queue.full(5, 1), true)
+  queue.output(2)
+  assert.equal(queue.full(2, 1000), false)
+  assert.equal(queue.full(5, 1), true)
+  assert.equal(queue.full(0, 1024 * 1024), false)
+  assert.equal(queue.full(5, 1), true)
+  assert.equal(queue.full(0, 1000), false)
+  assert.equal(queue.full(5, 1), false)
+  queue.reset()
+  queue.output(0)
+  assert.equal(queue.full(5, 1), true)
 })
 
 test('video timing drops only the flag bits and transfers the original delta buffer', () => {
@@ -268,6 +428,22 @@ test('automatic targets start at 4 Mbps or higher while explicit targets stay fi
   assert.equal(streamSummary('h265', 1072, 2400, 0, 60, 8), 'H.265 · 1072 × 2400 · target 8 Mbps')
 })
 
+test('iOS native clock absorbs short bursts and throttles hard seeks', () => {
+  const clock = new NativeLiveClock(60, true)
+  const video = { currentTime: 0, playbackRate: 1, seeking: false }
+  clock.advance(video, 0.22, 0)
+  assert.equal(video.currentTime, 0)
+  assert.equal(video.playbackRate, 1.1)
+  clock.advance(video, 0.5, 100)
+  assert.equal(video.currentTime, 0.4)
+  clock.advance(video, 1, 300)
+  assert.equal(video.currentTime, 0.4)
+  clock.advance(video, 1, 1200)
+  assert.equal(video.currentTime, 0.9)
+  clock.advance(video, 0.95, 1300)
+  assert.equal(video.playbackRate, 1)
+})
+
 test('stalled MediaSource discards unappended predictions and resumes on a contiguous keyframe', () => {
   const original = globalThis.window
   let openSource
@@ -321,10 +497,27 @@ test('stalled MediaSource discards unappended predictions and resumes on a conti
     const { moof, mdat } = children(appended[2])
     assert.equal(children(children(moof).traf).tfdt.readBigUInt64BE(4), 16667n)
     assert.equal(mdat[4], 0x65)
+    // The next updateend can commit several complete fragments. Preserve
+    // all of their sample boundaries, order and contiguous decode times.
+    for (let i = 1; i <= 5; i++) player.push(delta, false, 1_000_000 + i * 16667)
+    buffer.complete()
+    const parts = Buffer.from(appended[3])
+    let offset = 0
+    for (let i = 0; i < 4; i++) {
+      const boxEnd = offset + parts.readUInt32BE(offset)
+      const end = boxEnd + parts.readUInt32BE(boxEnd)
+      const sample = children(parts.subarray(offset, end))
+      assert.equal(children(children(sample.moof).traf).tfdt.readBigUInt64BE(4), BigInt((i + 2) * 16667))
+      assert.equal(sample.mdat[4], 0x41)
+      offset = end
+    }
+    assert.equal(offset, parts.length)
+    buffer.complete()
+    assert.equal(appended.length, 5)
     video.buffered = { length: 1, end: () => 0.6 }
     buffer.complete()
     assert(Math.abs(video.currentTime - 0.555) < 0.001)
-    assert.equal(appended.length, 3)
+    assert.equal(appended.length, 5)
   } finally {
     player?.close()
     if (original === undefined) delete globalThis.window
@@ -345,6 +538,12 @@ test('JPEG decoding drops queued frames on close and only paints the latest wait
   }
   const options = { jpeg: true, fps: 60, size: 0 }
   class Socket {
+    static OPEN = 1
+    readyState = Socket.OPEN
+    acks = []
+    send(data) {
+      this.acks.push(data)
+    }
     constructor() {
       sockets.push(this)
     }
@@ -358,6 +557,14 @@ test('JPEG decoding drops queued frames on close and only paints the latest wait
   t.mock.property(globalThis, 'WebSocket', Socket)
   globalThis.location = { host: 'remote.invalid' }
   // Give each synthetic packet a distinct length so the selected frame is observable.
+  let paint
+  globalThis.requestAnimationFrame = (f) => {
+    paint = f
+    return 0
+  }
+  globalThis.cancelAnimationFrame = () => {
+    paint = undefined
+  }
   globalThis.createImageBitmap = (blob) =>
     new Promise((resolve) => {
       const id = blob.size
@@ -366,6 +573,8 @@ test('JPEG decoding drops queued frames on close and only paints the latest wait
   t.after(() => {
     delete globalThis.location
     delete globalThis.createImageBitmap
+    delete globalThis.requestAnimationFrame
+    delete globalThis.cancelAnimationFrame
   })
 
   const old = openStream(options, callbacks)
@@ -387,9 +596,24 @@ test('JPEG decoding drops queued frames on close and only paints the latest wait
   assert.equal(pending.length, 2)
   pending[1]()
   await Promise.resolve()
+  sockets[1].receive(33)
+  assert.equal(pending.length, 2)
+  assert.deepEqual(sockets[1].acks, [])
+  paint()
+  assert.deepEqual(sockets[1].acks, ['paint:1'])
   pending[2]()
   await Promise.resolve()
   assert.equal(pending.length, 3)
-  assert.deepEqual(drawn, [30, 32])
-  assert.deepEqual(released, [20, 30, 32])
+  assert.deepEqual(drawn, [30, 33])
+  assert.deepEqual(released, [20, 30, 33])
+  paint()
+  assert.deepEqual(sockets[1].acks, ['paint:1', 'paint:4'])
+  sockets[1].receive(34)
+  pending[3]()
+  await Promise.resolve()
+  sockets[1].receive(35)
+  active.close()
+  assert.equal(paint, undefined)
+  assert.equal(pending.length, 4)
+  assert.deepEqual(sockets[1].acks, ['paint:1', 'paint:4'])
 })

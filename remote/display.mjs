@@ -303,12 +303,12 @@ export function linkStats(path, protocol, delay, info) {
   reset()
   return {
     reset,
-    route(name) {
-      if (name === route) return
+    route(name, transport = 'TCP') {
+      if (name === route && protocol.textContent === transport) return
       last = undefined
       route = name
       path.textContent = name === 'JPEG' ? name : t(name)
-      protocol.textContent = 'TCP'
+      protocol.textContent = transport
       info.hidden = false
       render(performance.now())
     },

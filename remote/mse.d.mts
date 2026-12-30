@@ -1,5 +1,10 @@
+export class FramePacer {
+  constructor(draw: (frame: VideoFrame) => void, maxWait: number, mergeStartup?: boolean)
+  reset(): void
+  push(frame: VideoFrame, newest: number): boolean
+}
 export class DecodeQueue {
-  constructor(fps: number, steady: number)
+  constructor(fps: number, steady: number, burst?: number)
   reset(bytes?: number): void
   output(depth: number): void
   full(depth: number, size: number): boolean

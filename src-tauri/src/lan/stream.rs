@@ -1,10 +1,11 @@
 use super::{
     Service,
     access::Grant,
-    flow::{AutoRate, Window},
+    flow::{AutoRate, TcpDelivery, UdpDelivery, Window},
+    rtc,
 };
 use crate::capture::{Controller, Feed, Frame};
-use aaphone_core::mirror::{StreamInput, Touch, TouchAction, VideoConfig};
+use aaphone_core::mirror::{StreamCommand, StreamInput, Touch, TouchAction, VideoConfig};
 use anyhow::Result;
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt, future::BoxFuture};
@@ -87,6 +88,16 @@ impl Active {
     }
 
     async fn input(&mut self, mut event: StreamInput) -> Result<()> {
+        if let StreamInput::Command(StreamCommand::Tap { width, height, .. }) = &event {
+            anyhow::ensure!(
+                self.contact.is_none()
+                    && self
+                        .viewport
+                        .current
+                        .is_none_or(|size| size == (*width, *height)),
+                "Tap no longer matches the visible frame."
+            );
+        }
         let StreamInput::Touch(t) = &mut event else {
             return self.controller.input(event).await;
         };
@@ -110,7 +121,12 @@ impl Active {
     }
 }
 
-enum Feedback {
+pub(super) enum Feedback {
+    Tap(u32, bool),
+    Path(&'static str),
+    Received(u64, Instant),
+    Report { rtt: Option<Duration>, loss: f32 },
+    ReceiverLoss(u32),
     Delivered(u64, Instant),
     Pong(u32, Instant),
     Resync,
@@ -200,30 +216,57 @@ fn next_input(
 struct Switch<'a> {
     rate: u32,
     opening: BoxFuture<'a, Result<Subscription>>,
+    fallback: Option<BoxFuture<'a, Result<Subscription>>>,
     ready: Option<Subscription>,
     deadline: Instant,
 }
 
 impl<'a> Switch<'a> {
     fn new(app: &'a Service, config: VideoConfig) -> Self {
+        let open = |cfg| -> BoxFuture<'a, Result<Subscription>> {
+            Box::pin(app.pool.viewer(&app.host.adb, &app.serial, cfg))
+        };
+        let standard = config.standard_keyframes();
         Self {
             rate: config.bitrate(),
-            opening: Box::pin(app.pool.viewer(&app.host.adb, &app.serial, config)),
+            opening: open(config),
+            fallback: (standard != config).then(|| open(standard)),
             ready: None,
             deadline: Instant::now() + Duration::from_secs(5),
         }
     }
 
-    async fn next(&mut self, full: bool) -> Result<Candidate> {
+    async fn first(&mut self, full: bool, deadline: Instant) -> Result<Frame> {
         if self.ready.is_none() {
-            self.ready = Some(timeout_at(self.deadline, &mut self.opening).await??);
+            self.ready = Some(timeout_at(deadline, &mut self.opening).await??);
         }
         if full {
             // Feedback or a delivery timeout re-enters select with new credit.
             return std::future::pending().await;
         }
         let (feed, _) = self.ready.as_mut().unwrap();
-        let first = timeout_at(self.deadline, feed.next_frame()).await??;
+        timeout_at(deadline, feed.next_frame()).await?
+    }
+
+    async fn next(&mut self, full: bool) -> Result<Candidate> {
+        // Hardware can reject CBR or a fractional GOP after announcing
+        // the codec. Cover the first keyframe as well as the handshake.
+        // Both attempts share the original deadline and target bitrate.
+        let first = if self.fallback.is_some() {
+            match self
+                .first(full, self.deadline - Duration::from_secs(2))
+                .await
+            {
+                Ok(first) => first,
+                Err(_) => {
+                    self.ready = None;
+                    self.opening = self.fallback.take().unwrap();
+                    self.first(full, self.deadline).await?
+                }
+            }
+        } else {
+            self.first(full, self.deadline).await?
+        };
         let (feed, controller) = self.ready.take().unwrap();
         Ok((feed, controller, first))
     }
@@ -235,12 +278,37 @@ pub(super) async fn session(
     grant: Grant,
     config: VideoConfig,
     adaptation: Adaptation,
+    paint_ack: bool,
+    endpoint: Option<rtc::Endpoint>,
 ) {
+    let link = if let Some(peer) = endpoint {
+        let result = tokio::select! {
+            _ = app.shutdown.cancelled() => return,
+            _ = grant.ended() => return,
+            result = timeout(Duration::from_secs(8), rtc::Link::open(&mut socket, peer, &app.rtc_tcp)) => result,
+        };
+        match result {
+            Ok(Ok(link)) if app.target().await.is_ok() => Some(link),
+            _ => {
+                let _ = socket.send(Message::Text("rtc-timeout".into())).await;
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    let config = if link.as_ref().is_some_and(rtc::Link::requires_baseline) {
+        config.h264_baseline()
+    } else {
+        config
+    };
+    let rtc = link.is_some();
     let session = app.pool.viewer(&app.host.adb, &app.serial, config).await;
     let Ok((mut video, control)) = session else {
         let _ = socket.send(Message::Text("unavailable".into())).await;
         return;
     };
+    video.set_tcp(!rtc);
     let (mut output, mut input) = socket.split();
     let control = Mutex::new(Active {
         controller: control,
@@ -248,7 +316,17 @@ pub(super) async fn session(
         contact: None,
     });
     let (notify, mut feedback) = mpsc::channel(16);
+    let (media, packets) = mpsc::channel(1);
+    let relay = async {
+        if let Some(link) = link {
+            let _ = link.run(packets, notify.clone()).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
     let frames = async {
+        let mut tcp = None::<TcpDelivery>;
+        let mut udp = None::<UdpDelivery>;
         let mut probe = Probe::default();
         let mut ticks = interval(Duration::from_secs(1));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -267,8 +345,14 @@ pub(super) async fn session(
             let sending_rate = switching
                 .as_ref()
                 .map_or(bitrate.current(), |next| next.rate.min(bitrate.current()));
-            let reducing = sending_rate < bitrate.current();
-            let full = window.full(sending_rate);
+            // Keep the picture moving during a moderate bitrate cut. The
+            // smaller window still bounds queued bytes. Stop feeding an
+            // oversized stream immediately on a major capacity drop.
+            let paused = sending_rate * 2 < bitrate.current();
+            let blocked = tcp
+                .as_ref()
+                .and_then(|delivery| delivery.blocked_until(sending_rate, Instant::now()));
+            let full = blocked.is_some() || (!rtc && window.full(sending_rate));
             let frame = tokio::select! {
                 biased;
                 event = feedback.recv() => {
@@ -277,6 +361,14 @@ pub(super) async fn session(
                     let since = video.active_since(Instant::now());
                     let active = switching.is_none() && bitrate.active(since);
                     let target = match event {
+                        Some(Feedback::Tap(seq, ok)) => {
+                            let status = serde_json::json!({"tap":seq,"ok":ok});
+                            let send = output.send(Message::Text(status.to_string().into()));
+                            if !matches!(timeout(Duration::from_secs(5), send).await, Ok(Ok(()))) {
+                                break;
+                            }
+                            continue;
+                        }
                         Some(Feedback::Pong(id, at)) => {
                             if let Some(elapsed) = probe.finish(id, at) {
                                 let rtt = elapsed.as_secs_f64() * 1000.0;
@@ -288,6 +380,25 @@ pub(super) async fn session(
                             }
                             continue;
                         }
+                        Some(Feedback::Path(path)) => {
+                            tcp = (path == "tcp").then(TcpDelivery::default);
+                            udp = (path == "udp" && adaptation != Adaptation::Fixed).then(UdpDelivery::default);
+                            video.set_tcp(tcp.is_some());
+                            let status = serde_json::json!({"transport":path});
+                            if !matches!(timeout(Duration::from_secs(5), output.send(Message::Text(status.to_string().into()))).await, Ok(Ok(()))) { break; }
+                            None
+                        }
+                        Some(Feedback::Received(total, at)) => tcp.as_mut().and_then(|d| d.received(total,at,bitrate.current(),since.filter(|_|active))).and_then(|kbps| bitrate.rtc_limit(kbps,at)),
+                        Some(Feedback::Report { rtt, loss }) => {
+                            let now = Instant::now();
+                            if let Some(udp) = &mut udp { udp.report(loss,rtt,now); }
+                            active.then(||bitrate.rtc_report(rtt,loss,now)).flatten()
+                        }
+                        Some(Feedback::ReceiverLoss(kbps)) => {
+                            let now = Instant::now();
+                            if let Some(udp) = &mut udp { udp.loss_hint(kbps,now); }
+                            active.then(||bitrate.rtc_limit(kbps,now)).flatten()
+                        }
                         Some(Feedback::Resync) => { video.resync(); None },
                         Some(Feedback::Delivered(sequence, at)) => {
                             let current = bitrate.current();
@@ -295,7 +406,7 @@ pub(super) async fn session(
                                 if switching.is_none() && window.drained_burst(&sample, current) {
                                     video.drained_burst(at);
                                 }
-                                active.then(|| bitrate.observe(sample, at)).flatten()
+                                active.then(|| bitrate.observe_delivery(sample, at, video.backlogged(at))).flatten()
                             })
                         }
                         None => break,
@@ -322,7 +433,8 @@ pub(super) async fn session(
                 }, if switching.is_some() => {
                     let rate = switching.take().unwrap().rate;
                     let mut active = control.lock().await;
-                    if let Ok((replacement, controller, first)) = result {
+                    if let Ok((mut replacement, controller, first)) = result {
+                        replacement.set_tcp(!rtc || tcp.is_some());
                         skipped += video.discarded_on_switch();
                         let previous = std::mem::replace(&mut video, replacement);
                         active.switch(previous, controller, first.dimensions());
@@ -335,7 +447,7 @@ pub(super) async fn session(
                         continue;
                     }
                 }
-                next = video.next_frame(), if !full && !reducing => match next {
+                next = video.next_frame(), if !full && !paused => match next {
                     Ok(frame) => {
                         if let Some(size) = frame.dimensions() {
                             control.lock().await.viewport.update(size, false);
@@ -344,6 +456,7 @@ pub(super) async fn session(
                     },
                     Err(_) => break,
                 },
+                _ = async { tokio::time::sleep_until(blocked.unwrap()).await }, if blocked.is_some() => continue,
                 _ = sleep(Duration::from_secs(8)), if full => break,
             };
             let now = Instant::now();
@@ -366,18 +479,36 @@ pub(super) async fn session(
                     last_report = Some(now);
                     reported = stats;
                 }
+                if rtc {
+                    if let Some(delivery) = tcp.as_mut() {
+                        delivery.push(frame.payload_size());
+                    }
+                    let pace = udp
+                        .as_ref()
+                        .and_then(|delivery| delivery.pacing(bitrate.current(), now));
+                    media
+                        .send((frame, bitrate.current(), pace))
+                        .await
+                        .map_err(|_| axum::Error::new(anyhow::anyhow!("media closed")))?;
+                    return Ok::<(), axum::Error>(());
+                }
                 let key = !config.jpeg() && frame.is_keyframe();
                 let mut bytes = 0;
                 for packet in frame.packets() {
                     bytes += packet.len();
                     output.feed(Message::Binary(packet)).await?;
                 }
-                // A native WebSocket Pong acknowledges all prior bytes. No
-                // JavaScript timers, pixel readback or clock sync required.
+                // Direct video and older JPEG clients use cumulative native
+                // Pongs. A JPEG client can instead acknowledge each paint,
+                // keeping slow compositors from downloading discarded images.
                 let sequence = window.push(bytes, now, key);
-                output
-                    .send(Message::Ping(sequence.to_be_bytes().to_vec().into()))
-                    .await?;
+                if paint_ack {
+                    output.flush().await?;
+                } else {
+                    output
+                        .send(Message::Ping(sequence.to_be_bytes().to_vec().into()))
+                        .await?;
+                }
                 Ok::<(), axum::Error>(())
             };
             if !matches!(timeout(Duration::from_secs(5), send).await, Ok(Ok(()))) {
@@ -401,10 +532,32 @@ pub(super) async fn session(
                             notify.try_send(Feedback::Pong(u32::from_be_bytes(id), Instant::now()));
                     }
                 }
-                Message::Pong(bytes) if bytes.len() == 8 => {
+                Message::Text(data) if rtc && data.len() <= 16 && data.starts_with("rtc-loss:") => {
+                    if let Ok(kbps) = data[9..].parse() {
+                        let _ = notify.try_send(Feedback::ReceiverLoss(kbps));
+                    }
+                }
+                Message::Text(data) if rtc && data.len() <= 27 && data.starts_with("rtc-rx:") => {
+                    if let Ok(total) = data[7..].parse() {
+                        let _ = notify.try_send(Feedback::Received(total, Instant::now()));
+                    }
+                }
+                Message::Pong(bytes) if !rtc && !paint_ack && bytes.len() == 8 => {
                     if let Ok(id) = bytes.as_ref().try_into() {
                         let _ = notify
                             .try_send(Feedback::Delivered(u64::from_be_bytes(id), Instant::now()));
+                    }
+                }
+                Message::Text(data) if paint_ack && data.starts_with("paint:") => {
+                    let Ok(id) = data[6..].parse::<u64>() else {
+                        break;
+                    };
+                    if notify
+                        .send(Feedback::Delivered(id, Instant::now()))
+                        .await
+                        .is_err()
+                    {
+                        break;
                     }
                 }
                 Message::Text(data) if data.len() <= 2048 => {
@@ -446,7 +599,17 @@ pub(super) async fn session(
                         return;
                     }
                 }
-                if control.lock().await.input(event).await.is_err() {
+                let tap = event.tap_sequence();
+                let result = control.lock().await.input(event).await;
+                if let Some(seq) = tap {
+                    if notify
+                        .send(Feedback::Tap(seq, result.is_ok()))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                } else if result.is_err() {
                     return;
                 }
             }
@@ -465,6 +628,7 @@ pub(super) async fn session(
         _=app.shutdown.cancelled()=>{},
         _=grant.ended()=>{},
         _=watch_target=>{},
+        _=relay=>{},
         _=frames=>{},
         _=gestures=>{},
         _=incoming=>{},
@@ -474,6 +638,29 @@ pub(super) async fn session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn standard_encoder_retry_survives_feedback_without_restarting_the_deadline() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut switch = Switch {
+            rate: 4_000_000,
+            opening: Box::pin(async { anyhow::bail!("unsupported encoder settings") }),
+            fallback: Some(Box::pin(async {
+                rx.await?;
+                anyhow::bail!("standard encoder unavailable")
+            })),
+            ready: None,
+            deadline,
+        };
+        // An ACK wins the select while the fallback is still opening.
+        assert!(futures_util::poll!(Box::pin(switch.next(true))).is_pending());
+        assert!(switch.fallback.is_none());
+        tx.send(()).unwrap();
+        let error = switch.next(false).await.err().unwrap();
+        assert_eq!(error.to_string(), "standard encoder unavailable");
+        assert_eq!(switch.deadline, deadline);
+    }
 
     #[test]
     fn queued_moves_keep_boundaries_reversals_and_release_samples() {

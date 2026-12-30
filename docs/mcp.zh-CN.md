@@ -61,7 +61,7 @@ node ./scripts/check-codex.mjs --discovery-only
 | `android_tap`        | `x, y`                              | 点击原图坐标，原点在左上角                                                      |
 | `android_swipe`      | `x1, y1, x2, y2, duration_ms?`      | 50–5000 毫秒，默认 320。长按用相同起止点和合适时长                              |
 | `android_key`        | `key`                               | `wake` 唤醒，`delete` 退格，`forward_delete` 删除光标后字符                     |
-| `android_type`       | `text, paste?`                      | 默认输入可打印 ASCII。中文、换行或字面量 `%s` 用 `paste=true`，会替换手机剪贴板 |
+| `android_type`       | `text, paste?, paced?`              | 默认输入可打印 ASCII。中文、换行或字面量 `%s` 用 `paste=true`，会替换手机剪贴板 |
 | `android_rotation`   | `mode?, force?`                     | 省略两项查询方向。修改后读取 `actual` 核对                                      |
 | `android_apps`       | `include_system?, filter?, offset?` | 默认列用户应用，每页最多 150 项，按 `next_offset` 翻页                          |
 | `android_launch`     | `package`                           | 打开指定应用                                                                    |
@@ -73,7 +73,15 @@ node ./scripts/check-codex.mjs --discovery-only
 | `android_rotation.mode` | `auto`、`lock`、`portrait`、`landscape`、`reverse_portrait`、`reverse_landscape`               |
 | `android_panel.panel`   | `settings`、`notifications`、`collapse`、`companion`、`access_settings`、`background_settings` |
 
+`android_tap` 和 `android_tap_node` 每次随机按住 65–105 毫秒。需要指定按压时长时，可用起止点相同的 `android_swipe`。
+
 方向设置断线后仍生效。`force=true` 覆盖应用方向，`false` 解除覆盖，省略保留当前值。`auto` 同时解除方向锁和覆盖。设备不支持时 `forced` 可能为空。
+
+**文字输入**支持可选的分段模式（`paced`，默认 `false`）。应用禁止自动操作时，在对话中提供草稿，由用户手动输入。遇到账号风险提示或身份验证时停止，交给用户处理。这些是给智能体的操作指引，工具本身不会判断应用类别或读取平台规则。
+
+应用允许自动操作时，执行 Dot 委派的任务只需调用一次 `android_type`，传入完整草稿并指定 `paced=true`。本机工具保留短文本，长文本按可见字符边界分段。每次粘贴都会覆盖手机剪贴板，最后只留末段。分段过程中无法确认焦点窗口一致时会停止，同一窗口内切换输入框可能无法识别。`parts_dispatched` 只统计已下发的段数，实际内容以应用内显示为准。
+
+输入前确认焦点，输入后核对内容。工具不会自动提交。中断时检查已输入的内容，不要整篇重试。旧版插件若不支持 `paced`，先说明限制，未经同意不要改为一次性粘贴。
 
 ## 通知查询与等待
 

@@ -1,5 +1,5 @@
 //! Share the physical panel across viewers, independently of video encoders.
-use super::{Channels, Key, key_packet};
+use super::{Channels, Key, keyboard::key_packet};
 use crate::Host;
 use anyhow::{Result, ensure};
 use std::{

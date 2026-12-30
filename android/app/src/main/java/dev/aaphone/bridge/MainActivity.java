@@ -73,6 +73,8 @@ public final class MainActivity extends PanelActivity {
         getString(R.string.background_settings),
         false,
         view -> startActivity(new Intent(this, BackgroundActivity.class)));
+    button(controls, getString(R.string.coverage_test), false,
+        view -> startActivity(new Intent(this, CoverageTestActivity.class)));
     background = label(content, "", 14, GREEN, true, 14);
     label(content, getString(R.string.privacy), 13, MUTED, false, 18);
     label(content, getString(R.string.retention), 13, MUTED, false, 8);

@@ -67,3 +67,35 @@ test('a failed input is reported once, never replayed, and does not block the qu
   assert.equal(state.messages.length, 1)
   assert.match(state.messages[0], /Connection lost/)
 })
+
+test('slow screenshot typing combines only adjacent unsent characters in this session', async (t) => {
+  const { client, state } = browser()
+  const first = Promise.withResolvers()
+  const sent = []
+  t.mock.method(globalThis, 'fetch', (_, options) => {
+    sent.push(JSON.parse(options.body))
+    return sent.length === 1 ? first.promise : new Response()
+  })
+  const type = (text, paste = false) => client.action({ op: 'text', text, paste })
+  const a = type('a')
+  await Promise.resolve()
+  const stale = type('old')
+  state.revision++
+  type('new')
+  type('%')
+  type('s')
+  type('t')
+  client.action({ op: 'key', key: 'left' })
+  type('more')
+  type('draft', true)
+  type('x'.repeat(1024))
+  type('y')
+  first.resolve(new Response())
+  await client.idle()
+  assert.deepEqual(await Promise.all([a, stale]), [true, false])
+  assert.deepEqual(
+    sent.map((e) => e.text ?? e.key),
+    ['a', 'new%', 'st', 'left', 'more', 'draft', 'x'.repeat(1024), 'y'],
+  )
+  assert.equal(sent[5].paste, true)
+})

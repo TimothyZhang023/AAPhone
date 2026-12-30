@@ -21,6 +21,7 @@ async function fixture(
   {
     language = 'zh-CN',
     live = false,
+    acknowledgeTaps = true,
     hevc = false,
     avc = false,
     audio,
@@ -169,13 +170,14 @@ async function fixture(
     const params = new URL(ws.url()).searchParams
     requests.streams.push(Object.fromEntries(params))
     ws.onMessage((raw) => {
-      if (raw === 'keepalive') return
+      if (raw === 'keepalive' || /^paint:\d+$/.test(raw)) return
       if (raw === 'sync') {
         requests.sync++
         return
       }
       const event = JSON.parse(raw)
       if (event.op !== 'prepare') events.push(event)
+      if (event.op === 'tap' && acknowledgeTaps) ws.send(JSON.stringify({ tap: event.seq, ok: true }))
     })
     if (avc) {
       videoSocket = ws
@@ -208,7 +210,6 @@ async function fixture(
     await expect(page.locator('#remote')).toBeVisible()
     if (select) {
       await page.click('#more')
-      await expect(page.locator('#stream-mode')).toHaveValue('direct')
       await page.selectOption('#stream-mode', live ? 'jpeg' : 'still')
       await page.click('#tools [data-close]')
     }
@@ -221,6 +222,7 @@ async function fixture(
     video,
     sendFormat,
     sendVideo: (data) => videoSocket.send(data),
+    tapReply: (seq, ok) => active.send(JSON.stringify({ tap: seq, ok })),
     login,
     revoke: () => {
       loggedIn = false
@@ -552,10 +554,10 @@ test('direct mode never selects a conversion or screenshot after a failure or re
   await page.click('#tools [data-close]')
   await expect(page.locator('#display')).toBeVisible()
   await expect(page.locator('#fps')).toHaveText(/^[0-9]+ FPS$/)
-  expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '30', jpeg: '1' })
+  expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '30', jpeg: '1', ack: 'paint' })
   await page.reload()
-  await expect(page.locator('#recovery')).toBeVisible()
-  expect(requests.streams.at(-1).jpeg).toBeUndefined()
+  await expect(page.locator('#display')).toBeVisible()
+  expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '30', jpeg: '1', ack: 'paint' })
   expect(requests.screenshots).toBe(0)
 })
 
@@ -618,7 +620,7 @@ test('resolution and bitrate stay together in settings and sync with the full-sc
   await expect(bitrate).toBeDisabled()
   await resolution.selectOption('1080')
   await expect(page.locator('#stream-details')).toHaveText('JPEG · 486 × 1080')
-  expect(requests.streams.at(-1)).toEqual({ size: '1080', fps: '60', jpeg: '1' })
+  expect(requests.streams.at(-1)).toEqual({ size: '1080', fps: '60', jpeg: '1', ack: 'paint' })
   await page.selectOption('#stream-mode', 'still')
   await expect(resolution).toBeDisabled()
   await expect(page.locator('#quality')).toBeDisabled()
@@ -760,12 +762,16 @@ test('temporary downscaling requires explicit consent and cannot override fixed 
     .toEqual({ size: '1600', fps: '60', codec: 'h265', adaptive: '1' })
   await page.selectOption('#stream-mode', 'jpeg')
   await expect(option).toBeHidden()
-  await expect.poll(() => requests.streams.at(-1)).toEqual({ size: '1600', fps: '60', jpeg: '1' })
+  await expect
+    .poll(() => requests.streams.at(-1))
+    .toEqual({ size: '1600', fps: '60', jpeg: '1', ack: 'paint' })
   await page.reload()
-  await expect(page.locator('#recovery')).toBeVisible()
-  await page.click('#open-settings')
-  await expect(option).not.toBeChecked()
+  await expect(page.locator('#display')).toBeVisible()
+  await page.click('#more')
+  await expect(option).toBeChecked()
+  await expect(option).toBeHidden()
   expect(requests.streams.at(-1).adaptive).toBeUndefined()
+  expect(requests.streams.at(-1).size).toBe('1600')
 })
 
 test('a one-frame decode delay keeps full cadence and only coalesces bursts', async ({ page }) => {
@@ -816,7 +822,96 @@ test('a one-frame decode delay keeps full cadence and only coalesces bursts', as
     window.frameAt(55000, 67)
     window.frameAt(66668, 68)
   })
-  expect(await page.evaluate(() => window.paints)).toEqual([0, 16667, 33334, 50001, 66668])
+  await expect.poll(() => page.evaluate(() => window.paints)).toEqual([0, 16667, 33334, 50001, 66668])
+})
+
+test('iOS without Worker defaults to native and can switch to WebCodecs', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.Worker = undefined
+    Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' })
+    Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 5 })
+    window.VideoDecoder = class {
+      constructor({ output }) {
+        this.output = output
+        this.decodeQueueSize = 0
+      }
+      configure(config) {
+        this.config = config
+      }
+      decode(chunk) {
+        const canvas = document.createElement('canvas')
+        canvas.width = this.config.codedWidth
+        canvas.height = this.config.codedHeight
+        this.output(new VideoFrame(canvas, { timestamp: chunk.timestamp }))
+      }
+      close() {
+        this.state = 'closed'
+      }
+    }
+  })
+  const { login, requests, sendVideo } = await fixture(page, { avc: true })
+  const packets = await avcFixture(page)
+  test.skip(!packets, 'The test runner has no H.264 encoder or MSE')
+  await login(false)
+  await expect.poll(() => requests.streams.length).toBe(1)
+  for (const packet of packets) {
+    sendVideo(Buffer.from(packet))
+    await new Promise((resolve) => setTimeout(resolve, 26))
+  }
+  const native = page.locator('#native-video')
+  await expect(native).toBeVisible()
+  const originalSource = await native.getAttribute('src')
+  expect(originalSource).toBeTruthy()
+  // Encoder refresh repeats the same dimensions and parameter sets.
+  // Do not tear down the native video or reset its visible surface.
+  for (const packet of packets) {
+    sendVideo(Buffer.from(packet))
+    await new Promise((resolve) => setTimeout(resolve, 26))
+  }
+  await expect(native).toHaveAttribute('src', originalSource)
+  await expect(native).toBeVisible()
+  await page.click('#more')
+  await page.selectOption('#playback-backend', 'webcodecs')
+  await expect.poll(() => requests.streams.length).toBe(2)
+  for (const packet of packets) sendVideo(Buffer.from(packet))
+  await expect(page.locator('#state')).toHaveAttribute('title', /WebCodecs/)
+  await expect(page.locator('#native-video')).toBeHidden()
+})
+
+test('iOS worker presents transferred frames and retains the final picture during idle', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' })
+    Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 5 })
+  })
+  await page.context().route(origin + '/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    const asset = assets.get(path)
+    if (asset) return route.fulfill({ path: fileURLToPath(new URL('../' + asset, import.meta.url)) })
+    return route.fallback()
+  })
+  const { login, requests, sendVideo } = await fixture(page, { avc: true })
+  const packets = await avcFixture(page)
+  test.skip(!packets, 'The test runner has no H.264 encoder or MSE')
+  await login(false)
+  await expect.poll(() => requests.streams.length).toBe(1)
+  for (const packet of packets) {
+    sendVideo(Buffer.from(packet))
+    await new Promise((resolve) => setTimeout(resolve, 35))
+  }
+  await expect(page.locator('#state')).toHaveAttribute('title', /WebCodecs \(Worker\)/)
+  await expect(page.locator('#native-video')).toBeHidden()
+  const canvas = page.locator('#display')
+  await expect(canvas).toBeVisible()
+  const sample = () =>
+    canvas.evaluate((c) => Array.from(c.getContext('2d').getImageData(64, 128, 1, 1).data))
+  await expect.poll(async () => (await sample())[1]).toBeGreaterThan(100)
+  await page.waitForTimeout(200)
+  const before = await sample()
+  await page.waitForTimeout(450)
+  expect(await sample()).toEqual(before)
+  expect(requests.streams).toHaveLength(1)
 })
 
 test('a WebCodecs failure switches to MSE on the same socket without a new session', async ({
@@ -1009,7 +1104,7 @@ test('unavailable HEVC offers explicit H.264 recovery and never selects JPEG', a
   await page.click('#more')
   await page.selectOption('#stream-mode', 'jpeg')
   await expect(page.locator('#display')).toBeVisible()
-  expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '60', jpeg: '1' })
+  expect(requests.streams.at(-1)).toEqual({ size: '0', fps: '60', jpeg: '1', ack: 'paint' })
   await expect(page.locator('#bitrate')).toBeDisabled()
   await page.selectOption('#stream-mode', 'h265')
   await expect(page.locator('#use-avc')).toBeVisible()
@@ -1051,7 +1146,7 @@ test('mobile remote handles unavailable WebCodecs/WSS, full window, rotation and
   await expect.poll(async () => (await display.boundingBox()).height).toBeCloseTo(568, 0)
   await display.click()
   await expect.poll(() => actions.length).toBe(1)
-  expect(actions[0].op).toBe('tap')
+  expect(actions[0]).toMatchObject({ op: 'frame_tap', width: 480, height: 1080 })
   expect(Math.abs(actions[0].x - 240)).toBeLessThan(3)
   expect(Math.abs(actions[0].y - 540)).toBeLessThan(3)
   await page.click('#leave')
@@ -1452,6 +1547,62 @@ test('live drag flushes the last movement, cancels on rotation, supports horizon
   await expect.poll(() => events.map((e) => e.action)).toEqual(['down', 'cancel'])
 })
 
+test('wheel scales CSS pixels, lines and pages, combines bursts and yields to clicks', async ({
+  page,
+}) => {
+  const { login, events } = await fixture(page, { live: true })
+  await login()
+  const canvas = page.locator('#display')
+  await canvas.waitFor()
+  const wheel = (inputs) =>
+    canvas.evaluate((el, inputs) => {
+      const rect = el.getBoundingClientRect()
+      for (const data of inputs) {
+        el.dispatchEvent(
+          new WheelEvent('wheel', {
+            clientX: rect.left + rect.width * 0.32,
+            clientY: rect.top + rect.height * 0.5,
+            cancelable: true,
+            ...data,
+          }),
+        )
+      }
+      return { height: rect.height, width: rect.width }
+    }, inputs)
+  const finish = async () => {
+    await expect.poll(() => events.at(-1)?.action).toBe('up')
+    const samples = events.splice(0)
+    expect(samples.filter((e) => e.action === 'down')).toHaveLength(1)
+    const last = samples.at(-1)
+    expect(samples.at(-2)).toMatchObject({ action: 'move', x: last.x, y: last.y })
+    expect(last.elapsed_ms - samples.at(-2).elapsed_ms).toBeGreaterThan(40)
+    return [samples[0], last]
+  }
+  const rect = await wheel([
+    { deltaY: 100, ctrlKey: true },
+    ...Array.from({ length: 40 }, () => ({ deltaY: 0.5 })),
+    { deltaY: 60 },
+    { deltaY: -15 },
+  ])
+  const [from, to] = await finish()
+  expect(from.x / from.width).toBeCloseTo(0.32, 2)
+  expect(from.x).toBe(to.x)
+  expect(from.y - to.y).toBe(Math.round((65 * from.height) / rect.height))
+  await wheel([{ deltaMode: 1, deltaY: -3, shiftKey: true }])
+  const [left, right] = await finish()
+  expect(right.x - left.x).toBe(Math.round((48 * left.width) / rect.width))
+  expect(right.y).toBe(left.y)
+  await wheel([{ deltaMode: 2, deltaY: 1 }])
+  const [bottom, top] = await finish()
+  expect(bottom.y - top.y).toBe(Math.round(bottom.height * 0.75))
+  await canvas.hover()
+  await wheel([{ deltaY: 80 }])
+  await page.mouse.click((await canvas.boundingBox()).x + 30, (await canvas.boundingBox()).y + 40)
+  await expect
+    .poll(() => events.filter((e) => e.action !== 'move').map((e) => e.action))
+    .toEqual(['down', 'cancel', 'down', 'up'])
+})
+
 test('desktop typing stays ordered, honors IME confirmation and isolates menus, logout and login', async ({
   page,
 }) => {
@@ -1477,6 +1628,23 @@ test('desktop typing stays ordered, honors IME confirmation and isolates menus, 
     'tab',
   ])
   await page.keyboard.press('Control+a')
+  await page.keyboard.press('Control+Shift+ArrowLeft')
+  await page.keyboard.press('Control+Backspace')
+  await expect
+    .poll(() => events.slice(14))
+    .toEqual([
+      { op: 'edit', key: 'a', ctrl: true },
+      { op: 'edit', key: 'left', ctrl: true, shift: true },
+      { op: 'edit', key: 'backspace', ctrl: true },
+    ])
+  await page.keyboard.press('F3')
+  await expect(page.locator('#text')).toBeFocused()
+  await page.keyboard.type('uncommitted')
+  await page.keyboard.press('Control+Backspace')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.phone-keyboard')).toBeFocused()
+  expect(events.length).toBe(17)
+  expect(actions).toHaveLength(0)
   // An IME can issue several provisional inputs before delivering a single commit.
   await page.locator('.phone-keyboard').evaluate((field) => {
     field.dispatchEvent(new CompositionEvent('compositionstart'))
@@ -1489,7 +1657,7 @@ test('desktop typing stays ordered, honors IME confirmation and isolates menus, 
   })
   await expect(page.locator('#text')).toHaveValue('输入测试')
   await expect(page.locator('#write')).toContainText('替换手机剪贴板')
-  expect(events.length).toBe(14)
+  expect(events.length).toBe(17)
   expect(actions).toHaveLength(0)
   await page.keyboard.press('Control+Enter')
   await expect.poll(() => actions).toEqual([{ op: 'text', text: '输入测试', paste: true }])
@@ -1498,7 +1666,7 @@ test('desktop typing stays ordered, honors IME confirmation and isolates menus, 
   await page.click('#logout')
   await page.fill('#password', 'not-phone-input')
   await page.keyboard.press('Backspace')
-  expect(events.length).toBe(14)
+  expect(events.length).toBe(17)
 })
 
 // Chromium supports native touch drags via CDP. Other engines still exercise
@@ -1606,11 +1774,16 @@ test('screenshot mode keeps taps, keyboard input, long presses and swipes ordere
   await page.waitForTimeout(510)
   await page.mouse.up()
   await page.mouse.wheel(-125, 0)
-  await expect.poll(() => actions.length).toBe(6)
-  expect(actions.map((a) => a.op)).toEqual(['tap', 'text', 'text', 'key', 'swipe', 'swipe'])
-  expect(actions[4].x1).toBe(actions[4].x2)
-  expect(actions[4].duration_ms).toBeGreaterThanOrEqual(450)
-  expect(actions[5].x2).toBeGreaterThan(actions[5].x1)
+  await expect.poll(() => actions.filter((a) => a.op === 'swipe').length).toBe(2)
+  expect(actions[0]).toMatchObject({ op: 'frame_tap', width: 480, height: 1080 })
+  const typing = actions.slice(1, -3)
+  expect(typing.every((a) => a.op === 'text' && !a.paste)).toBe(true)
+  expect(typing.map((a) => a.text).join('')).toBe('Hi')
+  const [backspace, hold, swipe] = actions.slice(-3)
+  expect(backspace).toEqual({ op: 'key', key: 'delete' })
+  expect(hold.x1).toBe(hold.x2)
+  expect(hold.duration_ms).toBeGreaterThanOrEqual(450)
+  expect(swipe.x2).toBeGreaterThan(swipe.x1)
 })
 
 test('touch preserves the timed flick tail across browser batches and flushes before lift', async ({
@@ -2490,4 +2663,304 @@ test('a language change on mobile preserves unsent text and leaves the phone unt
   await expect(page.locator('#language')).toHaveValue('en')
   expect(requests.streams).toHaveLength(count)
   expect(actions).toEqual([])
+})
+
+test('snapshot timed region taps use the displayed extent without extra overview requests', async ({
+  page,
+}) => {
+  const { login, requests, actions } = await fixture(page, { language: 'en' })
+  await login()
+  await expect(page.locator('#display')).toBeVisible()
+  await page.click('#timed-tap')
+  await page.selectOption('#timed-tap-mode', 'center')
+  await page.fill('#timed-tap-count', '10')
+  await page.fill('#timed-tap-interval', '10')
+  await page.fill('#timed-tap-jitter', '0')
+  const before = requests.overviews
+  await page.click('#timed-tap-toggle')
+  await expect(page.locator('#timed-tap-panel')).toContainText('Completed: 10 / 10')
+  expect(requests.overviews).toBe(before)
+  expect(actions).toEqual(
+    Array(10).fill({ op: 'frame_tap', x: 240, y: 540, width: 480, height: 1080, interval_ms: 10 }),
+  )
+})
+
+test('timed region taps default to the full display, validate parameters and draw confirmed hits', async ({
+  page,
+}) => {
+  const { login, events, actions, requests } = await fixture(page, { live: true, language: 'en' })
+  await login()
+  await expect(page.locator('#display')).toBeVisible()
+  await page.click('#timed-tap')
+  await expect(page.locator('#timed-tap-mode')).toHaveValue('random')
+  await expect(page.locator('#timed-tap-interval')).toHaveValue('100')
+  await expect(page.locator('#timed-tap-count')).toHaveValue('9999')
+  await expect(page.locator('#timed-tap-jitter')).toHaveValue('30')
+  await expect(page.locator('#timed-tap-panel')).toContainText('Full screen selected')
+  const toggle = page.locator('#timed-tap-toggle')
+  await expect(toggle).toBeEnabled()
+  for (const [field, invalid, valid] of [
+    ['interval', '9', '10'],
+    ['count', '10000', '12'],
+    ['jitter', '101', '30'],
+  ]) {
+    await page.fill('#timed-tap-' + field, invalid)
+    await toggle.click()
+    await expect(toggle).toHaveText('Start')
+    await page.fill('#timed-tap-' + field, valid)
+  }
+  expect(events.filter((a) => a.op === 'tap')).toEqual([])
+  const probes = requests.overviews
+  await toggle.click()
+  await expect(page.locator('#timed-tap-panel')).toContainText('Completed: 12 / 12')
+  const taps = events.filter((a) => a.op === 'tap')
+  expect(taps).toHaveLength(12)
+  expect(taps.every((tap) => tap.interval_ms >= 10 && tap.interval_ms <= 13)).toBeTruthy()
+  expect(actions).toEqual([])
+  expect(requests.overviews - probes).toBeLessThan(2)
+  await expect(page.locator('#timed-tap-speed')).toContainText('taps/s')
+  expect(taps.every((t, i) => t.seq === i + 1 && t.x < t.width && t.y < t.height)).toBeTruthy()
+  expect(new Set(taps.map((a) => a.x + ',' + a.y)).size).toBeGreaterThan(9)
+  for (const selector of ['#timed-tap-heatmap', '.timed-tap-outline canvas']) {
+    const map = page.locator(selector)
+    await expect(map).toBeVisible()
+    expect(
+      await map.evaluate((c) =>
+        c
+          .getContext('2d')
+          .getImageData(0, 0, c.width, c.height)
+          .data.some((n) => n > 0),
+      ),
+    ).toBe(true)
+  }
+  await page.click('#timed-tap-full')
+  await expect(page.locator('.timed-tap-summary')).toContainText('0 / 100')
+})
+
+test('timed region taps wait exactly five configured intervals without jitter after release', async ({
+  page,
+}) => {
+  const { login, events } = await fixture(page, { live: true, language: 'en' })
+  await login()
+  await page.click('#timed-tap')
+  await page.fill('#timed-tap-interval', '10')
+  await page.fill('#timed-tap-jitter', '100')
+  await page.fill('#timed-tap-count', '1')
+  await page.locator('#display').hover()
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') })
+  await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'))
+  await page.keyboard.press('Control+d')
+  await page.mouse.down()
+  const panel = page.locator('#timed-tap-panel')
+  await expect(panel).toContainText('Resumes after 50 ms idle')
+  await page.clock.runFor(100)
+  await page.mouse.up()
+  await page.clock.runFor(49)
+  await expect(panel).toContainText('Keep paused')
+  expect(events.some((e) => e.op === 'tap')).toBe(false)
+  await page.clock.runFor(1)
+  await expect(panel).toContainText('Completed: 1 / 1')
+})
+
+test('timed region taps resume the same run only after the last manual input is idle', async ({
+  page,
+}) => {
+  const { login, events } = await fixture(page, { live: true, language: 'en' })
+  const taps = () => events.filter((e) => e.op === 'tap').length
+  await login()
+  const canvas = page.locator('#display')
+  await expect(canvas).toBeVisible()
+  await page.click('#timed-tap')
+  await page.fill('#timed-tap-interval', '350')
+  await page.fill('#timed-tap-jitter', '0')
+  await page.fill('#timed-tap-count', '3')
+  await canvas.hover()
+  await page.keyboard.press('Control+d')
+  await expect.poll(taps).toBe(1)
+  await page.mouse.down()
+  await expect(page.locator('#timed-tap-toggle')).toHaveText('Keep paused')
+  await expect(page.locator('#timed-tap-panel')).toContainText('Resumes after 1750 ms idle')
+  await page.waitForTimeout(2200)
+  expect(taps()).toBe(1)
+  await page.mouse.up()
+  await page.waitForTimeout(1200)
+  await page.keyboard.press('ArrowDown')
+  await page.waitForTimeout(1150)
+  expect(taps()).toBe(1)
+  await page.mouse.wheel(0, 80)
+  await page.waitForTimeout(1300)
+  expect(taps()).toBe(1)
+  await expect(page.locator('#timed-tap-panel')).toContainText('Completed: 3 / 3')
+  expect(taps()).toBe(3)
+  await expect(page.locator('.timed-tap-summary')).not.toContainText('0 / 100')
+})
+
+test('timed region taps never resume after the last pending tap or an uncertain write', async ({
+  page,
+}) => {
+  const { login, events, tapReply } = await fixture(page, {
+    live: true,
+    language: 'en',
+    acknowledgeTaps: false,
+  })
+  await login()
+  const canvas = page.locator('#display')
+  await expect(canvas).toBeVisible()
+  await page.click('#timed-tap')
+  await page.fill('#timed-tap-interval', '20')
+  await page.fill('#timed-tap-count', '1')
+  const taps = () => events.filter((e) => e.op === 'tap').length
+  for (const ok of [true, false]) {
+    await page.click('#timed-tap-toggle')
+    await expect.poll(taps).toBe(ok ? 1 : 2)
+    await canvas.click()
+    await expect(page.locator('#timed-tap-toggle')).toHaveText('Keep paused')
+    tapReply(ok ? 1 : 2, ok)
+    await expect(page.locator('#timed-tap-panel')).toContainText(
+      ok ? 'Completed: 1 / 1' : 'Tap not confirmed',
+    )
+    await page.waitForTimeout(2100)
+    expect(taps()).toBe(ok ? 1 : 2)
+  }
+})
+
+test('timed region taps wait for matching stream writes and never replay failures', async ({ page }) => {
+  const { login, events, actions, tapReply } = await fixture(page, {
+    live: true,
+    language: 'en',
+    acknowledgeTaps: false,
+  })
+  await login()
+  await expect(page.locator('#display')).toBeVisible()
+  await page.click('#timed-tap')
+  await page.fill('#timed-tap-interval', '10')
+  await page.fill('#timed-tap-count', '3')
+  await page.click('#timed-tap-toggle')
+  await expect.poll(() => events.length).toBe(1)
+  tapReply(99, true)
+  await page.waitForTimeout(100)
+  expect(events).toHaveLength(1)
+  await expect(page.locator('.timed-tap-summary')).toContainText('0 / 100')
+  tapReply(1, true)
+  await expect.poll(() => events.length).toBe(2)
+  tapReply(2, false)
+  await expect(page.locator('#timed-tap-panel')).toContainText('Tap not confirmed')
+  expect(events).toHaveLength(2)
+  expect(actions).toEqual([])
+})
+
+test('timed region taps select without forwarding, pause with shortcut, resume and stop on resize', async ({
+  page,
+}) => {
+  const { login, events, video } = await fixture(page, { live: true })
+  await login()
+  const canvas = page.locator('#display')
+  await expect(canvas).toBeVisible()
+  await page.click('#timed-tap')
+  await page.fill('#timed-tap-interval', '1000')
+  await page.fill('#timed-tap-jitter', '0')
+  await page.selectOption('#timed-tap-mode', 'center')
+  await page.fill('#timed-tap-count', '3')
+  await page.click('#timed-tap-pick')
+  const rect = await canvas.boundingBox()
+  await page.mouse.move(rect.x + rect.width * 0.2, rect.y + rect.height * 0.2)
+  await page.mouse.down()
+  await page.mouse.move(rect.x + rect.width * 0.4, rect.y + rect.height * 0.4, { steps: 4 })
+  await page.mouse.up()
+  await expect(page.locator('#timed-tap-toggle')).toBeEnabled()
+  expect(events.filter((a) => a.op === 'tap')).toEqual([])
+  await page.keyboard.press('Meta+d')
+  await expect.poll(() => events.filter((a) => a.op === 'tap').length).toBe(1)
+  await page.keyboard.press('Meta+d')
+  await page.waitForTimeout(1300)
+  expect(events.filter((a) => a.op === 'tap')).toHaveLength(1)
+  const tap = events.find((a) => a.op === 'tap')
+  expect(tap.x / tap.width).toBeCloseTo(0.3, 1)
+  expect(tap.y / tap.height).toBeCloseTo(0.3, 1)
+  await page.keyboard.press('Control+d')
+  await expect.poll(() => events.filter((a) => a.op === 'tap').length).toBe(2)
+  await video(720, 324)
+  await expect(page.locator('#timed-tap-toggle')).toBeDisabled()
+  await page.waitForTimeout(1300)
+  expect(events.filter((a) => a.op === 'tap')).toHaveLength(2)
+})
+
+test('mobile timed region taps remember settings and selected area but never auto-start on reload', async ({
+  browser,
+}) => {
+  const page = await browser.newPage({
+    isMobile: true,
+    hasTouch: true,
+    viewport: { width: 320, height: 568 },
+  })
+  try {
+    const { login, events } = await fixture(page, { live: true, language: 'en' })
+    await login()
+    const canvas = page.locator('#display')
+    await expect(canvas).toBeVisible()
+    await page.tap('#more')
+    await page.tap('#timed-tap-tools')
+    await expect(page.locator('#timed-tap-panel')).toBeVisible()
+    await page.fill('#timed-tap-interval', '1400')
+    await page.fill('#timed-tap-jitter', '7')
+    await page.fill('#timed-tap-count', '3')
+    await page.selectOption('#timed-tap-mode', 'center')
+    await page.tap('#timed-tap-pick')
+    await expect(page.locator('#timed-tap-panel')).toBeHidden()
+    const b = await canvas.boundingBox()
+    await dragPointer(page, [
+      [b.x + b.width * 0.25, b.y + b.height * 0.15],
+      [b.x + b.width * 0.5, b.y + b.height * 0.35],
+    ])
+    await expect(page.locator('#timed-tap-toggle')).toBeEnabled()
+    expect(events).toEqual([])
+    expect(events.filter((a) => a.op === 'tap')).toEqual([])
+    await page.tap('#timed-tap-toggle')
+    await expect.poll(() => events.filter((a) => a.op === 'tap').length).toBe(1)
+    await page.tap('#timed-tap-toggle')
+    await page.reload()
+    await expect(canvas).toBeVisible()
+    await page.waitForTimeout(1600)
+    expect(events.filter((a) => a.op === 'tap')).toHaveLength(1)
+    await page.tap('#more')
+    await page.tap('#timed-tap-tools')
+    await expect(page.locator('#timed-tap-interval')).toHaveValue('1400')
+    await expect(page.locator('#timed-tap-jitter')).toHaveValue('7')
+    await expect(page.locator('#timed-tap-count')).toHaveValue('3')
+    await expect(page.locator('#timed-tap-mode')).toHaveValue('center')
+    await expect(page.locator('#timed-tap-panel')).toContainText('Saved region restored')
+    await expect(page.locator('#timed-tap-toggle')).toBeEnabled()
+    const panel = await page.locator('#timed-tap-panel').boundingBox()
+    expect(panel.x).toBeGreaterThanOrEqual(0)
+    expect(panel.x + panel.width).toBeLessThanOrEqual(320)
+    await page.tap('#timed-tap-close')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.tap('#timed-tap')
+    await expect(page.locator('#timed-tap-panel')).toBeVisible()
+  } finally {
+    await page.close()
+  }
+})
+
+test('web video preferences restore playback engine, codec, resolution, bitrate and FPS on reload', async ({
+  page,
+}) => {
+  const { login, requests } = await unavailableDirectStream(page)
+  await login(false)
+  await expect(page.locator('#recovery')).toBeVisible()
+  await page.click('#open-settings')
+  await page.selectOption('#stream-mode', 'h265')
+  await page.selectOption('#playback-backend', 'worker')
+  await page.selectOption('#resolution', '1080')
+  await page.selectOption('#fps-limit', '30')
+  await page.selectOption('#bitrate', '8')
+  await page.reload()
+  await expect(page.locator('#recovery')).toBeVisible()
+  await page.click('#open-settings')
+  await expect(page.locator('#stream-mode')).toHaveValue('h265')
+  await expect(page.locator('#playback-backend')).toHaveValue('worker')
+  await expect(page.locator('#resolution')).toHaveValue('1080')
+  await expect(page.locator('#fps-limit')).toHaveValue('30')
+  await expect(page.locator('#bitrate')).toHaveValue('8')
+  expect(requests.streams.at(-1)).toEqual({ size: '1080', fps: '30', codec: 'h265', mbps: '8' })
 })

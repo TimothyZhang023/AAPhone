@@ -16,7 +16,8 @@ import {
 } from './display.mjs'
 import { openStream } from './stream.mjs'
 import { bindLayout } from './layout.mjs'
-import { bindPhoneInput } from './input.mjs'
+import { bindPhoneInput, textCommands } from './input.mjs'
+import { bindTimedTap } from './timed-tap.mjs'
 import { bindDeviceStatus } from './device.mjs'
 import { bindSound } from './audio.mjs'
 
@@ -25,11 +26,15 @@ bindTheme('dark')
 const $ = (id) => document.getElementById(id)
 const canvas = $('display')
 const native = $('native-video')
+const appleMobile =
+  /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
 const link = linkStats($('delivery'), $('protocol'), $('rtt'), $('link-details'))
 const rate = frameRate($('fps'), $('bandwidth'), link.render)
 const details = $('stream-details')
 const network = $('network-info')
 let effectiveMbps = 0
+let activeEngine = 'WebCodecs'
 const quality = $('quality')
 const resolution = $('resolution')
 resolutionMenu(quality)
@@ -126,6 +131,9 @@ let nextTint = 0,
   tintTimer
 function tint() {
   if (!ambient || !focus || canvas.hidden || resizing || nextTint === Infinity) return
+  // Sampling a native video into another canvas can force expensive
+  // compositor work on WebKit. Use the static backdrop in this mode.
+  if (appleMobile && !['still', 'jpeg'].includes($('stream-mode').value)) return
   const wait = nextTint - performance.now()
   if (wait > 0) {
     // Sample the final frame too when the phone stops sending changes.
@@ -169,13 +177,15 @@ function describeLive(w, h, player) {
     Number(fpsLimit.value),
     Number(bitrate.value) || effectiveMbps,
   )
-  $('state').title = details.textContent + ' · ' + (player ? t('Native player') : 'WebCodecs')
+  $('state').title =
+    details.textContent + ' · ' + t(player && activeEngine !== 'WebRTC' ? 'Native player' : activeEngine)
 }
 function present(w, h, mode, player = false, frames = 1) {
   rate.tick(frames, player ? native : undefined)
   resizing = false
   if (native.hidden === player) {
     native.hidden = !player
+    if (player && appleMobile) clearTint()
     if (mode === 'live') describeLive(w, h, player)
   }
   if (!w || !h || w > 8192 || h > 8192) throw Error(t('Invalid frame size'))
@@ -187,6 +197,7 @@ function present(w, h, mode, player = false, frames = 1) {
       !adaptiveSize.disabled &&
       w > h === canvas.width > canvas.height
     if (!adapt) input.cancel()
+    if (canvas.width !== w || canvas.height !== h) timedTap.reset()
     canvas.width = w
     canvas.height = h
     $('dimensions').textContent = w + ' × ' + h
@@ -221,6 +232,7 @@ function pendingLabels() {
   details.textContent = $('hint').textContent = messageText(pendingMessage)
 }
 function reset(message) {
+  timedTap.reset()
   monitor(false)
   clearTimeout(resizeTimer)
   input.reset()
@@ -257,8 +269,7 @@ function signedOut(message = '') {
   tools.close()
   composer.close()
   $('text').value = ''
-  mode.value = 'direct'
-  adaptiveSize.checked = false
+  // Display preferences remain local to this browser; sign-out clears session state only.
   describeMode()
 
   updateDevice(null)
@@ -310,13 +321,47 @@ function unavailable(reason) {
 }
 
 const mode = $('stream-mode')
+const playbackBackend = $('playback-backend')
 const fpsLimit = $('fps-limit')
 const bitrate = $('bitrate')
 const adaptiveSize = $('adaptive-size')
 const codec = () => (mode.value === 'h265' ? 'h265' : 'h264')
-// Start every visit in direct mode, even if the browser restored form fields.
-mode.value = 'direct'
-adaptiveSize.checked = false
+// Persist explicit display choices only, never credentials, text or live input.
+const videoPreferenceKey = 'aaphone.videoSettings.v1'
+let videoPreferences = {}
+try {
+  const value = JSON.parse(localStorage.getItem(videoPreferenceKey) || '{}')
+  if (value && typeof value === 'object' && !Array.isArray(value)) videoPreferences = value
+} catch {
+  /* Private browsing may disable storage. */
+}
+function restoreSelect(select, value, fallback) {
+  select.value = [...select.options].some((option) => option.value === value) ? value : fallback
+}
+restoreSelect(mode, videoPreferences.mode, 'direct')
+restoreSelect(playbackBackend, videoPreferences.engine, 'auto')
+restoreSelect(quality, videoPreferences.resolution, '0')
+restoreSelect(fpsLimit, videoPreferences.fps, '60')
+adaptiveSize.checked = videoPreferences.adaptive === true
+bitrateMenu(bitrate, sizeLimit(), Number(fpsLimit.value), 0)
+restoreSelect(bitrate, videoPreferences.bitrate, '0')
+function saveVideoPreferences() {
+  try {
+    localStorage.setItem(
+      videoPreferenceKey,
+      JSON.stringify({
+        mode: mode.value,
+        engine: playbackBackend.value,
+        resolution: quality.value,
+        fps: fpsLimit.value,
+        bitrate: bitrate.value,
+        adaptive: adaptiveSize.checked,
+      }),
+    )
+  } catch {
+    /* The active settings still work. */
+  }
+}
 function showTarget(mbps) {
   effectiveMbps = mbps
   const auto = mbps || targetMbps(sizeLimit(), Number(fpsLimit.value))
@@ -327,6 +372,9 @@ function describeMode() {
   resolution.disabled = quality.disabled = fpsLimit.disabled = mode.value === 'still'
   bitrate.disabled = mode.value === 'jpeg' || mode.value === 'still'
   bitrate.hidden = bitrate.disabled
+  playbackBackend.disabled = bitrate.disabled
+  playbackBackend.hidden = bitrate.disabled
+  document.querySelector('label[for="playback-backend"]').hidden = bitrate.disabled
   adaptiveSize.disabled = bitrate.disabled || Number(bitrate.value) > 0 || sizeLimit() === 720
   $('adaptive-option').hidden = adaptiveSize.disabled
   document.querySelector('label[for="bitrate"]').hidden = bitrate.disabled
@@ -445,9 +493,14 @@ function live(jpeg) {
         fps: Number(fpsLimit.value),
         adaptive: adaptiveSize.checked && !adaptiveSize.disabled,
         mbps: Number(bitrate.value),
+        backend: playbackBackend.value,
+        appleMobile,
       },
       {
         native,
+        engine: (name) => {
+          activeEngine = name
+        },
         link,
         rate,
         draw,
@@ -471,17 +524,31 @@ const input = bindPhoneInput(canvas, {
   fallback: action,
   compose: openComposer,
 })
+const timedTap = bindTimedTap(canvas, $('timed-tap'), {
+  ready: () => !paused && !resizing && !canvas.hidden && !remote.hidden && !tools.open && !composer.open,
+  revision: () => generation,
+  notify: toast,
+  live: () => mode.value !== 'still',
+  inputActive: () => input.active,
+  sendTap: (event, current) =>
+    event.op === 'frame_tap' ? action(event, current) : (stream?.tap(event) ?? false),
+})
+$('timed-tap-tools').onclick = () => {
+  tools.close()
+  $('timed-tap').click()
+}
 function applyStreamSettings() {
   if (quality.value === 'window' && visibleEdge) windowLimit = windowPreset(visibleEdge, windowLimit)
   else windowLimit = undefined
   describeMode()
+  saveVideoPreferences()
   if (!paused) void start()
 }
 resolution.onchange = () => {
   quality.value = resolution.value
   applyStreamSettings()
 }
-for (const select of [mode, quality, bitrate, fpsLimit, adaptiveSize])
+for (const select of [mode, playbackBackend, quality, bitrate, fpsLimit, adaptiveSize])
   select.onchange = applyStreamSettings
 $('use-avc').onclick = () => {
   mode.value = 'direct'
@@ -606,9 +673,9 @@ for (const button of document.querySelectorAll('[data-shortcut]')) {
   button.onclick = () => target.click()
 }
 $('text').onkeydown = (e) => {
-  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault()
-    $('write').click()
+    if (!e.repeat) $('write').click()
   }
 }
 $('text').oninput = () => {
@@ -626,7 +693,12 @@ $('write').onclick = async () => {
   const text = $('text').value
   if (!text) return
   $('write').disabled = true
-  if (await action({ op: 'text', text, paste: needsPaste(text) })) {
+  const paste = needsPaste(text)
+  const direct = !paste && stream?.open
+  if (direct) {
+    for (const event of textCommands(text)) stream.send(event)
+  }
+  if (direct || (await action({ op: 'text', text, paste }))) {
     $('text').value = ''
     composer.close()
   }

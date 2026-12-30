@@ -61,7 +61,7 @@ The table omits the shared `serial` parameter. A trailing `?` marks optional arg
 | `android_tap`        | `x, y`                              | Tap at original image coordinates from the top left.                                                                              |
 | `android_swipe`      | `x1, y1, x2, y2, duration_ms?`      | Use 50–5000 ms, default 320. For a long press, use identical endpoints and a longer duration.                                     |
 | `android_key`        | `key`                               | Use `wake` to wake, `delete` for Backspace or `forward_delete` for forward deletion.                                              |
-| `android_type`       | `text, paste?`                      | Direct mode accepts printable ASCII. Chinese, newlines and literal `%s` require `paste=true`, which replaces the phone clipboard. |
+| `android_type`       | `text, paste?, paced?`              | Direct mode accepts printable ASCII. Chinese, newlines and literal `%s` require `paste=true`, which replaces the phone clipboard. |
 | `android_rotation`   | `mode?, force?`                     | Omit both to inspect. Read `actual` after changing orientation.                                                                   |
 | `android_apps`       | `include_system?, filter?, offset?` | List user apps by default. Page with `next_offset`, up to 150 entries at a time.                                                  |
 | `android_launch`     | `package`                           | Open the app.                                                                                                                     |
@@ -73,7 +73,15 @@ The table omits the shared `serial` parameter. A trailing `?` marks optional arg
 | `android_rotation.mode` | `auto`, `lock`, `portrait`, `landscape`, `reverse_portrait`, `reverse_landscape`               |
 | `android_panel.panel`   | `settings`, `notifications`, `collapse`, `companion`, `access_settings`, `background_settings` |
 
+`android_tap` and `android_tap_node` choose a fresh 65–105 ms hold for each tap. To specify a duration, use `android_swipe` with identical endpoints.
+
 Rotation persists after disconnect. `force=true` overrides the app's preference, `false` clears the override and omission keeps its current state. `auto` clears both the lock and override. Unsupported devices may return a null `forced` value.
+
+**Text entry** supports optional pacing (`paced`, default `false`). If the app disallows automated control, keep the draft in the conversation for the user to enter manually. Stop for manual review on an account warning or identity check. These are instructions for the agent. The tool does not classify apps or read their policies.
+
+For permitted Dot tasks, pass the full draft in one `android_type` call with `paced=true`. The local tool keeps short drafts intact and splits longer ones at grapheme boundaries. Each paste replaces the phone clipboard, leaving only the last part. Staged input stops if it cannot verify the same focused window. It cannot detect every field change within one window. `parts_dispatched` counts chunks sent and does not confirm what the app accepted.
+
+Check focus before typing and verify the field afterward. Typing does not submit the form. If interrupted, inspect the partial text and never retry the whole draft. If an older plugin lacks `paced`, report that limitation before proceeding. Do not switch to a single paste without approval.
 
 ## Notification queries and waits
 

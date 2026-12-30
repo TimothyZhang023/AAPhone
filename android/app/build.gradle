@@ -18,8 +18,8 @@ android {
         applicationId = "dev.aaphone.bridge"
         minSdk = 26
         targetSdk = 36
-        versionCode = 29
-        versionName = "0.4.1"
+        versionCode = 32
+        versionName = "0.4.4"
     }
 
     // Release builds stay unsigned until the isolated signing step.

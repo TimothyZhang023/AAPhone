@@ -56,7 +56,15 @@ Resource sampling derives CPU busy time from `/proc/stat` deltas and memory usag
 
 **Playback** on desktop pulls from `mirror_frame` with one outstanding read per stream. Web receives compressed frames from `/api/stream`. H.264 and H.265 prefer WebCodecs and can fall back to fragmented MP4 playback on the same connection. Desktop requests hardware acceleration first, then lets the system choose. Computer-side transcoding is limited to explicitly selected web JPEG mode.
 
+**Frame timing** uses the source timestamp to space early WebCodecs output. A single pending picture can be replaced without extending its deadline. Normal frames and the first remote frame after idle draw immediately. The browser allows a brief burst after an empty decoder queue. Fragmented MP4 playback can append up to four small queued fragments together.
+
+**JPEG compatibility mode** decodes every H.264 dependency but skips redundant JPEG compression when frames queue up. With `jpeg=1&ack=paint`, the browser keeps the latest waiting image and acknowledges the drawn sequence on the next animation frame. Each viewer can have at most two unacknowledged images. Older JPEG clients and direct video still use native WebSocket Pongs.
+
 **Input** maps the visible image rectangle to decoded dimensions, excluding controls and safe areas. Queues preserve direction changes, release position and final velocity. Rotation, loss of focus, cancellation or a manual quality change ends an active gesture. An automatic resolution decrease in the same orientation retains the original coordinate space until release. Old sessions never replay input.
+
+**Keyboard** handling is scoped to the focused preview. Adjacent unsent ASCII keystrokes share a request, up to 300 bytes for desktop live input or 1,024 bytes for snapshots. Touches and editing commands preserve their place in the queue. Auto-repeat waits for outstanding writes. The core validates editing combinations and sends modifiers, the key and their releases in a single write to the live controller. Snapshots use the same key allowlist with Android's input command. The single-key MCP interface is unchanged.
+
+Some Android input methods commit letters asynchronously. The live controller sends letters immediately, allowing a short wait before the next separator or editing key after a burst. The wait takes elapsed typing time into account and is bounded. F3 opens an empty local draft, so the user can edit before sending anything. Switching devices invalidates outstanding input.
 
 **Audio** captures Android playback without using the microphone. A single lock covers desktop and web. Capture starts after the client is ready to play. Codec priority is Opus, AAC, then PCM. A separate audio channel survives video changes and releases on pause, disconnect or backgrounding.
 
@@ -69,10 +77,13 @@ Resource sampling derives CPU busy time from `/proc/stat` deltas and memory usag
 | 60 FPS       | 24 Mbps | 18 Mbps | 13.5 Mbps | 9 Mbps  | 4.5 Mbps |
 | 30 or 15 FPS | 16 Mbps | 12 Mbps | 9 Mbps    | 6 Mbps  | 4 Mbps   |
 
-- Sustained updates and a growing queue lower the target. At 4 Mbps, AAPhone skips queued whole frames and requests a keyframe as needed. Bytes already handed to TCP still arrive in order.
+- Two similarly delayed acknowledgements separated in time can establish the baseline for a mobile link. One late packet or several acknowledgements arriving together cannot expand the window.
+- During motion, delayed delivery or a sustained queue of unsent frames behind a full window can lower the target. A single keyframe gets time to drain. For moderate cuts the old stream keeps sending within the smaller window while the replacement starts.
+- At 4 Mbps, AAPhone skips queued whole frames and requests a keyframe as needed. Bytes already handed to TCP still arrive in order.
+- At the automatic floor, the encoder requests a constant bitrate and keyframes every 0.2 seconds for H.264 or 0.4 seconds for H.265. If the phone rejects these options, it retries the standard configuration at the same rate. Manual streams retain their original settings.
 - Temporary downscaling requires automatic direct web streaming and explicit `adaptive` consent. At low bitrates, native or at least 1600 px H.265 streams temporarily cap at 30 FPS while honoring lower user limits.
-- Recovery uses cumulative delivery and consecutive feedback. Still screens hold the current setting. Active gestures defer increases. If a new encoder fails to start, the existing stream stays active.
-- WSS Ping/Pong measures round-trip time independently. Frame acknowledgement means the browser received the bytes. Measure input to visible response separately.
+- Recovery uses cumulative delivery and consecutive feedback. After a queue grows, increases start small unless two fast keyframes confirm spare capacity. At the floor, three fast keyframes on a stable link can shorten the first step if no earlier increase failed. Still screens hold the current setting. Active gestures defer increases. If a new encoder fails to start, the existing stream stays active.
+- WSS Ping/Pong measures round-trip time independently. For direct video, a frame acknowledgement means the browser received the bytes. Measure input to visible response separately.
 
 ## Notification delivery
 

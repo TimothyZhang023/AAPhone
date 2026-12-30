@@ -33,6 +33,7 @@ const FILES: &[(&str, &str, &str)] = &[
     asset!("i18n.mjs", JS),
     asset!("messages.mjs", JS),
     asset!("input.mjs", JS),
+    asset!("timed-tap.mjs", JS),
     asset!("layout.mjs", JS),
     asset!("login.mjs", JS),
     asset!("mse.mjs", JS),
@@ -40,6 +41,9 @@ const FILES: &[(&str, &str, &str)] = &[
     asset!("remote.mjs", JS),
     asset!("resources.mjs", JS),
     asset!("stream.mjs", JS),
+    asset!("rtc.mjs", JS),
+    asset!("worker-decoder.mjs", JS),
+    asset!("decoder-worker.mjs", JS),
 ];
 
 pub(super) fn router() -> Router<Arc<Service>> {

@@ -317,12 +317,15 @@ export class Devices {
     text.placeholder = t('Text to type on your phone')
     text.setAttribute('aria-label', t('Type text'))
     const paste = check(t('Paste using the phone clipboard'))
+    let pasteRequested = false
     const warning = note(
       t('Select an input field on your phone first. This types your text without sending it.'),
     )
     function sync() {
       const needs = /[^ -~]|%s/.test(text.value) || text.value.length > 1024
-      if (needs) paste.control.checked = true
+      // A temporary IME composition may require the clipboard. When the
+      // user edits it back to plain text, keep only their explicit choice.
+      paste.control.checked = needs || pasteRequested
       paste.control.disabled = needs
       warning.textContent = paste.control.checked
         ? t(
@@ -332,14 +335,52 @@ export class Devices {
     }
     sync()
     text.oninput = sync
-    paste.control.onchange = sync
-    body.append(text, paste.holder, warning)
+    paste.control.onchange = () => {
+      pasteRequested = paste.control.checked
+      sync()
+    }
+    const shortcuts = el('details')
+    shortcuts.append(
+      el('summary', '', t('Keyboard shortcuts in the preview')),
+      note(t('Use Alt + ↑ / ↓ to scroll or Alt + Page Up / Down for larger steps.')),
+      note(
+        t(
+          'Press F3 to edit new text here if the phone keyboard takes over a shortcut. Press Ctrl / ⌘ + Enter to type.',
+        ),
+      ),
+      note(
+        t(
+          'If letters stay in the phone’s candidate bar, press F2 in the preview. It sends Shift to switch languages on supported phone keyboards.',
+        ),
+      ),
+      note(
+        t(
+          'If spaces or punctuation appear out of order, you can paste the whole draft using the phone clipboard. This replaces its contents.',
+        ),
+      ),
+      note(
+        t(
+          'Click the preview first. Shift + arrows selects text. Ctrl + Left or Right moves by word. Home and End move within a line. Alt + Home opens the phone home screen.',
+        ),
+      ),
+      note(
+        t('Ctrl + A selects all. Ctrl + Z undoes and Ctrl + Y redoes. On Mac, use ⌘ in place of Ctrl.'),
+      ),
+      note(
+        t(
+          'In the preview, Ctrl + C and Ctrl + X use the phone clipboard. Ctrl + V pastes from this computer. Ctrl + Shift + V pastes from the phone.',
+        ),
+      ),
+    )
+    body.append(text, paste.holder, warning, shortcuts)
     const submit = button(
       t('Type on phone'),
       async () => {
         if (!text.value) throw new Error(t('Enter some text'))
         if (text.value.length > text.maxLength) throw new Error(t('Use 2,048 characters or fewer'))
-        await this.operate({ op: 'text', text: text.value, paste: paste.control.checked }, serial)
+        if (this.target() !== serial)
+          throw new Error(t('The selected phone changed. Reopen this dialog.'))
+        await this.preview.writeText(serial, text.value, paste.control.checked)
         if (active()) close()
         toast(t('Text input requested. Check your phone.'))
       },
@@ -347,9 +388,9 @@ export class Devices {
       'Keyboard',
     )
     text.onkeydown = (e) => {
-      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault()
-        submit.click()
+        if (!e.repeat) submit.click()
       }
     }
     foot.append(button(t('Cancel'), close), submit)

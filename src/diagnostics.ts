@@ -31,6 +31,7 @@ const messages = new Map(
     'Installation did not finish': '安装未完成',
     'Check the USB connection to the selected phone.': '请检查所选手机的 USB 连接',
     'The selected phone changed.': '目标手机已切换',
+    'Unsupported editing shortcut.': '不支持此编辑快捷键',
     'Select a phone first.': '请指定目标手机',
     'Invalid file name.': '文件名无效',
     'The file name contains unsupported characters.': '文件名含有不支持的字符',

@@ -1,5 +1,58 @@
 // English source strings are the fallback. Only app-owned labels are translated.
 export const chinese = {
+  'Saved region restored. Check the screen, then start.':
+    '\u5df2\u6062\u590d\u4e0a\u6b21\u533a\u57df\uff0c\u786e\u8ba4\u76ee\u6807\u754c\u9762\u540e\u518d\u5f00\u59cb\u3002',
+  'Timed region taps': '\u5b9a\u65f6\u533a\u57df\u70b9\u51fb',
+  'Cmd+D / Ctrl+D starts or pauses; Esc stops. Stay on the intended screen.':
+    '\u2318D / Ctrl+D \u5f00\u59cb\u6216\u6682\u505c\uff0cEsc \u505c\u6b62\u3002\u8bf7\u4fdd\u6301\u5728\u76ee\u6807\u754c\u9762\u3002',
+  'Interval (ms)': '\u70b9\u51fb\u95f4\u9694\uff08ms\uff09',
+  'Tap count': '\u70b9\u51fb\u6b21\u6570',
+  'Region test pattern': '\u533a\u57df\u6d4b\u8bd5\u65b9\u5f0f',
+  Center: '\u4e2d\u5fc3\u70b9',
+  'Nine-point coverage': '\u4e5d\u70b9\u8986\u76d6',
+  'Select region': '\u6846\u9009\u533a\u57df',
+  'Select a screen region': '\u8bf7\u6846\u9009\u624b\u673a\u5c4f\u5e55\u533a\u57df',
+  'Paused: {0} / {1}': '\u5df2\u6682\u505c\uff1a{0} / {1}',
+  'Screen changed; select region again':
+    '\u5c4f\u5e55\u6216\u8fde\u63a5\u5df2\u53d8\u5316\uff0c\u8bf7\u91cd\u65b0\u6846\u9009',
+  'Tap not confirmed; stopped': '\u70b9\u51fb\u672a\u786e\u8ba4\uff0c\u5df2\u505c\u6b62',
+  'Completed: {0} / {1}': '\u5df2\u5b8c\u6210\uff1a{0} / {1}',
+  'Running: {0} / {1}': '\u8fd0\u884c\u4e2d\uff1a{0} / {1}',
+  'Use 10–3600000 ms, 1–9999 taps and 0–100% variation':
+    '间隔应为 10–3600000 毫秒，次数为 1–9999 次，时间浮动为 0–100%',
+  'Full screen selected': '已选中全域',
+  'Full area': '全域',
+  'Timing variation (±%)': '时间浮动（±%）',
+  'Random sampling': '随机采样',
+  'Average dispatch: {0} ms · {1} taps/s': '平均发送间隔 {0} 毫秒 · 每秒 {1} 次',
+  'Snapshots use slower ADB taps. Switch to live video for faster taps.':
+    '截图模式通过 ADB 点击，速度较慢。切换到实时投屏可加快点击。',
+  'Coverage: {0} / 100 cells': '覆盖热力图 · {0} / 100 格',
+  'Darker cells have more taps. Red marks the latest tap.': '颜色越深，点击越多。红点是最新落点。',
+  'Region selected': '\u533a\u57df\u5df2\u9009\u4e2d',
+  'Connect to the phone first': '\u8bf7\u5148\u8fde\u63a5\u624b\u673a',
+  'Drag a rectangle on the phone screen':
+    '\u5728\u624b\u673a\u753b\u9762\u4e0a\u62d6\u52a8\u6846\u9009\u77e9\u5f62\u533a\u57df',
+  Stopped: '\u5df2\u505c\u6b62',
+  Start: '\u5f00\u59cb',
+  Pause: '暂停',
+  'Keep paused': '保持暂停',
+  'Manual input · {0} / {1} · Resumes after {2} ms idle':
+    '手动操作中 · {0} / {1} · 空闲 {2} ms 后自动继续',
+  Stop: '\u505c\u6b62',
+  Resume: '\u7ee7\u7eed',
+  'WebRTC video track stopped': 'WebRTC \u89c6\u9891\u8f68\u5df2\u505c\u6b62',
+  'Browser cannot play WebRTC video': '\u6d4f\u89c8\u5668\u65e0\u6cd5\u64ad\u653e WebRTC \u89c6\u9891',
+  'WebRTC connection interrupted': 'WebRTC \u8fde\u63a5\u4e2d\u65ad',
+  'WebRTC codec unavailable': 'WebRTC \u7f16\u89e3\u7801\u5668\u4e0d\u53ef\u7528',
+  'Browser cannot start WebRTC': '\u6d4f\u89c8\u5668\u65e0\u6cd5\u542f\u52a8 WebRTC',
+  'WebRTC negotiation failed': 'WebRTC \u534f\u5546\u5931\u8d25',
+  'WebRTC negotiation timed out': 'WebRTC \u534f\u5546\u8d85\u65f6',
+  'WebRTC connection unavailable': 'WebRTC \u8fde\u63a5\u4e0d\u53ef\u7528',
+  WebRTC: 'WebRTC',
+
+  'Playback engine': '\u64ad\u653e\u5f15\u64ce',
+  'Automatic (recommended)': '\u81ea\u52a8\uff08\u63a8\u8350\uff09',
   'Device and shortcuts': '设备与快捷操作',
   'Theme · Auto follows your system': '外观 · 自适应跟随系统',
   Theme: '外观',
@@ -98,11 +151,18 @@ export const chinese = {
   'Open AAPhone': '打开 AAPhone',
   'Reconnect stream': '重新连接投屏',
   'Type on your phone': '输入到手机',
+  'F2 switches languages on supported phone keyboards. F3 opens the text editor.':
+    '手机输入法支持时，F2 切换中英文。F3 打开文字编辑框。',
   'Select a text field on your phone to type with your keyboard.':
     '点选手机输入框后可直接用电脑键盘打字。',
   'Non-ASCII, multiline or long text replaces the phone clipboard.':
     '中文、多行或长文本会替换手机剪贴板。',
-  'Press Ctrl / ⌘ + Enter to type.': '按 Ctrl / ⌘ + Enter 确认写入。',
+  'Press F3 to edit new text here if the phone keyboard takes over a shortcut. Press Ctrl / ⌘ + Enter to type.':
+    '如果手机输入法拦截快捷键，可在投屏画面按 F3，先在这里编辑新文字，再按 Ctrl / ⌘ + Enter 写入。',
+  'If letters stay in the phone’s candidate bar, press F2 in the preview. It sends Shift to switch languages on supported phone keyboards.':
+    '如果字母停在手机输入法的候选栏，点击投屏画面后按 F2。它会向手机发送一次 Shift，支持该操作的输入法会切换中英文。',
+  'In the preview, Ctrl + C and Ctrl + X use the phone clipboard. Ctrl + V pastes from this computer. Ctrl + Shift + V pastes from the phone.':
+    '在投屏画面上，Ctrl + C / X 复制或剪切到手机剪贴板，Ctrl + V 从电脑粘贴，Ctrl + Shift + V 从手机粘贴。',
   Backspace: '退格',
   Enter: '回车',
   Type: '输入',
@@ -175,6 +235,8 @@ export const chinese = {
     '无法确认方向，请检查手机连接和系统支持。',
   'Check again': '重新读取',
   'Phone keyboard input': '手机键盘输入',
+  'Use Alt + ↑ / ↓ to scroll or Alt + Page Up / Down for larger steps.':
+    '按 Alt + ↑ / ↓ 上下滚动，按 Alt + Page Up / Down 大幅滚动。',
   'Hide stream controls': '收起投屏工具栏',
   'Exit focus mode': '退出专注模式',
   'Hide password': '隐藏密码',

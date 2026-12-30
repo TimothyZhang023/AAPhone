@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import assert from 'node:assert/strict'
+import manifest from '../plugins/aaphone/plugin.json' with { type: 'json' }
 
 // --dots also refreshes the user's private plugin catalog. No turn or cloud task is submitted.
 const cwd = fileURLToPath(new URL('../', import.meta.url))
@@ -67,7 +68,7 @@ host.stdin.on('error', fail)
 host.on('exit', (code) => fail(new Error('Codex exited ' + code)))
 try {
   await call('initialize', {
-    clientInfo: { name: 'aaphone_check', version: '0.4.1' },
+    clientInfo: { name: 'aaphone_check', version: manifest.version },
     capabilities: { experimentalApi: true },
   })
   send({ method: 'initialized' })
@@ -134,6 +135,9 @@ try {
   )
   assert(tools.includes('android_devices'))
   assert(tools.includes('android_rotation'))
+  const type = server.tools.android_type
+  const input = type?.inputSchema ?? type?.input_schema
+  assert.equal(input?.properties?.paced?.type, 'boolean', 'Reload the local plugin for paced text entry')
   assert(tools.includes('notifications_wait'))
   if (!discoveryOnly) {
     const run = async (tool, args = {}) => {

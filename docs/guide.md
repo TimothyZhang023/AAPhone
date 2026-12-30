@@ -39,6 +39,33 @@ For an already paired phone, start at step 3. Select **Remember this address and
 | Change the theme         | Choose **Light**, **Dark** or **Auto**. Desktop defaults to light and web to dark. Each remembers its own theme.                                                                                              |
 | Run in the background    | Configure the tray in **App settings → General**. Hiding pauses the local preview while notifications and existing shares continue. Use `--tray` to start in the tray or `--minimized` for the taskbar.       |
 
+Point at the area you want to scroll. Wheel and trackpad distances scale with the preview, and consecutive movements are combined. The phone app can adjust the final distance or snap to a page.
+
+### Keyboard shortcuts
+
+Click the mirrored picture to give it keyboard focus. These shortcuts work in the desktop app and the web preview. On Mac, you can also use ⌘ in place of Ctrl. The phone app and its text field decide which commands they support.
+
+| Keys                                                             | In the preview                                                                                                                           |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Alt + ↑ / ↓, Alt + Page Up / Down                                | Scroll near the center by about 8% or 75% of the screen height. Hold to repeat.                                                          |
+| Arrows, Backspace, Delete                                        | Move or delete one character. Hold to repeat.                                                                                            |
+| Shift + arrows, Ctrl + Left / Right, Ctrl + Shift + Left / Right | Select text, move by word, or select by word.                                                                                            |
+| Home / End, Ctrl + Home / End, Page Up / Down                    | Move to a line boundary, a document boundary, or another page. Hold Shift to extend the selection.                                       |
+| Ctrl + Backspace / Delete                                        | Delete the preceding or following word.                                                                                                  |
+| Ctrl + A, Ctrl + Z, Ctrl + Y or Ctrl + Shift + Z                 | Select all, undo, or redo.                                                                                                               |
+| F2                                                               | Send a single Shift press to the phone. If letters stay in the candidate bar, use this to switch languages on supported phone keyboards. |
+| F3                                                               | Open **Type text** for a new local draft. Use Ctrl / ⌘ + Enter to type it on the phone or Esc to discard it.                             |
+| Ctrl + C / X, Ctrl + Shift + V                                   | Copy or cut on the phone, or paste from the phone clipboard.                                                                             |
+| Ctrl + V                                                         | Type text from this computer. Review non-ASCII, multiline or long text before replacing the phone clipboard.                             |
+| Tab / Shift + Tab, Enter / Shift + Enter                         | Move focus or pass the key combination to the phone app.                                                                                 |
+| Esc, Alt + Home                                                  | Go back or open the phone home screen. Esc leaves focus mode or fullscreen first.                                                        |
+
+Some phone keyboards use Shift to switch languages even during selection, or turn Ctrl + Backspace into a single deletion. Use **F3** to edit a new draft locally in that case. The draft starts empty and never reads the phone field. Typing a draft does not press Enter on the phone.
+
+Some input methods can reorder spaces or punctuation during a rapid burst. On desktop, **F3** lets you review the phrase and select **Paste using the phone clipboard** to insert it as one block. This replaces the contents of the phone clipboard. If you edit a draft back to plain ASCII, the checkbox returns to your own choice for that draft.
+
+The two clipboards stay separate. While selecting IME candidates or editing in **Type text**, the keys operate locally. In snapshot mode some Android versions lack support for key combinations. Use direct streaming for the most responsive typing.
+
 ## Phone display and rotation
 
 | Phone screen on connect | Result                                                                                                                             |
@@ -69,6 +96,8 @@ For an already paired phone, start at step 3. Select **Remember this address and
 A share stays with the phone selected when sharing began. Anyone signed in can see the screen, including visible notifications, and control that phone. **Sign out** ends the current session. Disconnect all browsers, change the password or turn off sharing on the computer to revoke every session. An enabled share resumes on desktop restart.
 
 ### Mobile browser
+
+For direct H.264/H.265, **Playback engine** lets you compare the native video player and WebCodecs. Automatic prefers Worker WebCodecs on iPhone/iPad when supported, with main-thread WebCodecs and native fallback. Desktop behavior remains unchanged. The worker keeps encoded dependencies intact and transfers at most two decoded frames ahead. Adaptive display pacing absorbs brief arrival jitter with a bounded 0–33 ms hold; after an idle gap it paints immediately. Native and main-thread WebCodecs remain available for comparison. WebRTC (Auto), WebRTC (UDP), and WebRTC (TCP) are also explicit choices; automatic default playback is unchanged. WebRTC negotiates over the authenticated WebSocket, uses the native video renderer, and accepts only the signaling peer. UDP uses the share port +1 through +4; passive ICE-TCP shares the HTTPS port. A plain HTTP reverse proxy cannot forward raw ICE-TCP, and no public STUN/TURN service is configured.
 
 - Tap **⋯** for Back, Home, Recents, typing, screenshots and pause. The tabs below are **Video & audio**, **Controls** and **Status**.
 - Use **Full screen** for the largest picture. When space is tight, the controls collapse into a movable **⋯** handle. Tap it to reveal the exit control. Browsers without native fullscreen use an expanded page view.
@@ -155,3 +184,17 @@ Sync only the apps you need. Redaction can miss sensitive content. Screenshots, 
 | Windows | `%LOCALAPPDATA%\AAPhone`                                   |
 | Linux   | `$XDG_DATA_HOME/AAPhone`, usually `~/.local/share/AAPhone` |
 | macOS   | `~/Library/Application Support/AAPhone`                    |
+
+### Timed region taps
+
+Open **Timed region taps** on the phone toolbar or under **Settings and controls** on a narrow screen. With no saved selection, **Random sampling** covers the entire phone display. Drag to select a rectangle, or choose **Full area** to reset it. **Center** and **Nine-point coverage** are also available.
+
+The defaults are **100 ms**, **9999 taps** and **±30%** variation. Each wait is drawn independently (normally 70–130 ms), with a 10 ms minimum after variation. Set variation to 0 for a fixed wait. The desktop and web clients accept intervals of 10–3600000 ms, 1–9999 taps and 0–100% variation. The interval is measured from one dispatch start to the next. Live video sends each tap over the existing control connection. The next tap waits for the previous write to finish, without queuing missed taps. Snapshots send the point and frame dimensions together. The computer checks the current screen size and power state in one request on supported phones. Neither mode requests battery information per tap. Snapshot taps still take longer because they use Android input commands. The panel reports the recent average dispatch interval and rate. A successful write does not guarantee that Android or the app processed every tap.
+
+Automatic taps normally hold for a random 65–105 ms. For timed taps, the lower and upper limits shrink to at most 50% and 80% of the next sampled interval. With interval variation off, 100 ms gives a 50–80 ms hold and 10 ms gives 5–8 ms. The hold is part of the interval. Device and transport delays can still slow delivery. Manual live gestures keep their own timing. The Android self-test represents a press by enlarging the marker on its private canvas.
+
+The 10×10 heatmap shows confirmed tap commands within the selection. Darker cells have more taps. The red marker shows the latest tap. The map stays visible when paused or stopped and clears on a new run or selection. It cannot verify how an app responded.
+
+Each client remembers valid settings and the normalized selection locally. A saved rectangle requires a matching display aspect ratio. Check the target before starting. Opening the panel or reloading never starts a run. With the panel open, Cmd+D on macOS or Ctrl+D on Windows starts or pauses, and Esc stops. Manual input in the desktop or web client temporarily suspends tapping. After you release the last key or pointer, tapping resumes after five idle intervals, preserving the remaining count and heatmap. The delay uses the configured interval without random variation. For example, a 10 ms interval gives a 50 ms delay. Further input restarts the delay. Choose **Keep paused** or press Cmd+D / Ctrl+D while waiting to cancel automatic resumption. An explicit pause or stop never resumes by itself. Closing the panel, hiding the page, losing the connection or changing the stream or screen dimensions stops the run. Use only for authorized touch testing.
+
+Android **Coverage self-test** uses the same defaults and heatmap on its own canvas only. It saves its own selection and parameters and sends no input to other apps.

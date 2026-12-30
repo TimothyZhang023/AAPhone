@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { writeFile } from 'node:fs/promises'
+import manifest from '../../../plugin.json' with { type: 'json' }
 
 const program = process.platform === 'win32' ? 'aaphone-mcp.exe' : 'aaphone-mcp'
 export const binary = fileURLToPath(new URL('../../../bin/' + program, import.meta.url))
@@ -65,7 +66,7 @@ export class LocalClient {
     const result = await this.request('initialize', {
       protocolVersion: '2025-11-25',
       capabilities: {},
-      clientInfo: { name: 'aaphone-local', version: '0.4.1' },
+      clientInfo: { name: 'aaphone-local', version: manifest.version },
     })
     this.send({ method: 'notifications/initialized' })
     return result

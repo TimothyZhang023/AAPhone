@@ -187,11 +187,12 @@ impl Store {
         &self,
         name: &str,
     ) -> Result<T> {
+        // Live input checks the current selection for every gesture. Reuse
+        // the compiled statement, never cache the selected device itself.
         let raw = self
             .lock()?
-            .query_row("SELECT value FROM config WHERE key=?1", [name], |row| {
-                row.get::<_, String>(0)
-            })
+            .prepare_cached("SELECT value FROM config WHERE key=?1")?
+            .query_row([name], |row| row.get::<_, String>(0))
             .optional()?;
         Ok(match raw {
             Some(value) => serde_json::from_str(&value)?,

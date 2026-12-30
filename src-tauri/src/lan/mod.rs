@@ -8,6 +8,7 @@ use crate::capture::Pool;
 mod flow;
 mod http;
 mod identity;
+mod rtc;
 mod stream;
 use self::{access::Access, identity::Profile};
 use aaphone_core::Host;
@@ -97,6 +98,7 @@ struct Service {
     serial: String,
     model: String,
     access: Access,
+    rtc_tcp: rtc::TcpHub,
     shutdown: CancellationToken,
     video: Arc<Semaphore>,
     displays: Semaphore,
@@ -215,6 +217,7 @@ impl Inner {
             serial: profile.target.clone(),
             model: profile.model.clone(),
             access,
+            rtc_tcp: rtc::TcpHub::default(),
             shutdown: CancellationToken::new(),
             video: Arc::new(Semaphore::new(2)),
             displays: Semaphore::new(2),
@@ -508,7 +511,11 @@ mod tests {
         let mut script = tokio::process::Command::new("node");
         script
             .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .arg("../tests/remote-live.mjs")
+            .arg(if std::env::var_os("AAPHONE_RTC_ONLY").is_some() {
+                "../tests/remote-rtc-live.mjs"
+            } else {
+                "../tests/remote-live.mjs"
+            })
             .stdin(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(windows)]

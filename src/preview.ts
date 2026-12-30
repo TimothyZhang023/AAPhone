@@ -14,8 +14,9 @@ import {
   streamSummary,
   type Rotation,
 } from '../remote/display.mjs'
-import { bindPhoneInput } from '../remote/input.mjs'
-import { call, action, type Device } from './api'
+import { bindPhoneInput, PendingText, textCommands, type StreamEvent } from '../remote/input.mjs'
+import { bindTimedTap } from '../remote/timed-tap.mjs'
+import { call, action, type Action, type Device } from './api'
 import {
   $,
   bind,
@@ -68,7 +69,9 @@ export class Preview {
   private timer?: number
   private reconnectTimer?: number
   private input: ReturnType<typeof bindPhoneInput>
+  private timedTap: ReturnType<typeof bindTimedTap>
   private touches = Promise.resolve()
+  private queuedText = new PendingText()
   private lastSize = [9, 20]
   private visibleEdge = 0
   private windowLimit?: number
@@ -130,9 +133,34 @@ export class Preview {
     this.input = bindPhoneInput(canvas, {
       ready: () => this.ready && !!this.serial && !$<HTMLDialogElement>('dialog').open,
       live: () => this.mode === 'live',
-      send: (event) => this.enqueue((serial, id) => call('touch', { serial, id, event })),
-      fallback: (data) => this.enqueue((serial) => action(serial, data)),
+      send: (event) => this.enqueue(event, (serial, id) => call('touch', { serial, id, event })),
+      fallback: (data) => this.enqueue(data, (serial) => action(serial, data)),
       compose,
+    })
+    this.timedTap = bindTimedTap(canvas, $('timed-tap'), {
+      ready: () =>
+        this.ready && !!this.serial && !this.minimized && !$<HTMLDialogElement>('dialog').open,
+      revision: () => this.id,
+      inputActive: () => this.input.active,
+      notify: toast,
+      live: () => this.mode === 'live',
+      sendTap: (event, current) => {
+        const serial = this.serial,
+          id = this.id
+        this.queuedText.clear()
+        const write = this.touches.then(async () => {
+          if (!serial || serial !== this.serial || id !== this.id || !current()) return false
+          if (event.op === 'frame_tap' && this.mode === 'still') await action(serial, event)
+          else if (event.op === 'tap' && this.mode === 'live') await call('touch', { serial, id, event })
+          else return false
+          return true
+        })
+        this.touches = write.then(
+          () => {},
+          () => {},
+        )
+        return write
+      },
     })
   }
 
@@ -243,12 +271,36 @@ export class Preview {
     void refresh()
   }
 
-  private enqueue(task: (serial: string, id: number) => Promise<void>) {
+  // A confirmed draft must follow earlier keystrokes. Keep its dialog open
+  // on error and never replay any part on a replacement preview.
+  writeText(serial: string, text: string, paste: boolean) {
+    const id = this.id
+    const direct = !paste && this.mode === 'live'
+    this.queuedText.clear()
+    const write = this.touches.then(async () => {
+      const check = () => {
+        if (this.serial !== serial || this.id !== id)
+          throw new Error(t('The selected phone changed. Reopen this dialog.'))
+      }
+      check()
+      if (!direct) return action(serial, { op: 'text', text, paste })
+      for (const event of textCommands(text)) {
+        check()
+        await call('touch', { serial, id, event })
+      }
+    })
+    this.touches = write.catch(() => {})
+    return write
+  }
+
+  private enqueue(event: StreamEvent | Action, task: (serial: string, id: number) => Promise<void>) {
     const serial = this.serial,
       id = this.id
     if (!serial) return
+    if (this.queuedText.append(event, id)) return this.touches
     this.touches = this.touches
       .then(async () => {
+        this.queuedText.clear(event)
         if (id === this.id && serial === this.serial) await task(serial, id)
       })
       .catch((err) => {
@@ -257,6 +309,7 @@ export class Preview {
           this.warn(err)
         }
       })
+    return this.touches
   }
 
   private get ready() {
@@ -320,10 +373,12 @@ export class Preview {
   }
 
   private stop() {
+    this.timedTap.reset()
     this.effective = undefined
     window.clearTimeout(this.resizeTimer)
     this.rate.reset()
     this.input.reset()
+    this.queuedText.clear()
     const id = this.id++
     if (this.timer) window.clearTimeout(this.timer)
     if (this.reconnectTimer) window.clearTimeout(this.reconnectTimer)
@@ -421,6 +476,7 @@ export class Preview {
     this.panels(width / height)
     if (width === canvas.width && height === canvas.height) return
     // Never replay an old pointer position onto a rotated or resized display.
+    this.timedTap.reset()
     this.input.cancel()
     this.lastSize = [width, height]
     canvas.width = width

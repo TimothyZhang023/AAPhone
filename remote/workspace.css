@@ -826,3 +826,110 @@ button.device:hover,
     padding-inline: 6px;
   }
 }
+
+.timed-tap-panel {
+  position: fixed;
+  right: 16px;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  width: min(360px, calc(100vw - 32px));
+  z-index: 45;
+  padding: 14px;
+  border: 1px solid var(--line, #888);
+  border-radius: 12px;
+  background: var(--surface, Canvas);
+  color: var(--text, CanvasText);
+  box-shadow: 0 8px 32px #0005;
+}
+.timed-tap-panel[hidden],
+.timed-tap-outline[hidden] {
+  display: none;
+}
+.timed-tap-panel small {
+  display: block;
+  margin: 6px 0 10px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.timed-tap-panel label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 6px 0;
+}
+.timed-tap-panel input,
+.timed-tap-panel select {
+  width: 53%;
+  flex: none;
+  min-height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  padding: 3px 6px;
+  font-size: 13px;
+}
+.timed-tap-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0;
+  font-size: 13px;
+}
+.timed-tap-summary small {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+#timed-tap-heatmap {
+  width: 80px;
+  height: 80px;
+  border-radius: 5px;
+  background-color: #edf6f4;
+  background-image:
+    linear-gradient(#c9dfda 1px, transparent 1px), linear-gradient(90deg, #c9dfda 1px, transparent 1px);
+  background-size: 10% 10%;
+  box-shadow: 0 0 0 1px #c9dfda;
+}
+.timed-tap-outline canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.timed-tap-buttons {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
+  margin-top: 10px;
+}
+.timed-tap-buttons .btn {
+  grid-column: span 2;
+  padding: 0 4px;
+}
+.timed-tap-buttons .btn:nth-child(-n + 2) {
+  grid-column: span 3;
+}
+.timed-tap-panel p {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+.timed-tap-outline {
+  position: fixed;
+  pointer-events: none;
+  z-index: 44;
+  border: 2px solid #23cce8;
+  background: #23cce81c;
+  box-sizing: border-box;
+}
+canvas.timed-tap-selecting {
+  cursor: crosshair !important;
+  touch-action: none;
+}
+@media (max-width: 600px), (max-height: 540px) {
+  .timed-tap-panel.running > small,
+  .timed-tap-panel.running .timed-tap-controls,
+  .timed-tap-panel.running #timed-tap-full,
+  .timed-tap-panel.running #timed-tap-pick {
+    display: none;
+  }
+}

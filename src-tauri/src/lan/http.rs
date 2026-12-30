@@ -1,4 +1,4 @@
-use super::{Service, access::Grant, audio, stream};
+use super::{Service, access::Grant, audio, rtc, stream};
 use aaphone_core::{
     android::{Action, Key},
     mirror::{AudioCodec, VideoCodec, VideoConfig, VideoOptions},
@@ -60,13 +60,17 @@ pub(super) async fn run(listener: TcpListener, tls: TlsAcceptor, app: App) {
         };
         let _ = socket.set_nodelay(true);
         let tls = tls.clone();
+        let rtc_tcp = app.rtc_tcp.clone();
         let closed = app.shutdown.clone();
         let router = router.clone().layer(Extension(peer));
         tokio::spawn(async move {
             let _permit = permit;
             let connection = async {
-                let Ok(Ok(socket)) = timeout(Duration::from_secs(6), tls.accept(socket)).await
-                else {
+                let handshake = async {
+                    let socket = rtc_tcp.https(socket).await?;
+                    tls.accept(socket).await.ok()
+                };
+                let Ok(Some(socket)) = timeout(Duration::from_secs(6), handshake).await else {
                     return;
                 };
                 let mut builder = http1::Builder::new();
@@ -123,7 +127,7 @@ fn approved(peer: Peer, method: &Method, path: &str, h: &HeaderMap) -> Option<St
         return None;
     }
     Some(format!(
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:; connect-src 'self' wss://{host}; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:; connect-src 'self' wss://{host}; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     ))
 }
 
@@ -251,8 +255,10 @@ fn supported(action: &Action) -> bool {
     matches!(
         action,
         Action::Tap { .. }
+            | Action::FrameTap { .. }
             | Action::Swipe { .. }
             | Action::Key { .. }
+            | Action::Edit(_)
             | Action::Text { .. }
             | Action::Notifications
             | Action::Collapse
@@ -310,13 +316,23 @@ struct StreamOptions {
     size: u16,
     fps: Option<u16>,
     jpeg: Option<String>,
+    ack: Option<String>,
     codec: VideoCodec,
     mbps: u16,
     adaptive: Option<String>,
+    rtc: Option<String>,
+    transport: Option<rtc::Transport>,
 }
 impl StreamOptions {
     fn resolve(self) -> Result<VideoConfig, Code> {
         if !matches!(self.jpeg.as_deref(), None | Some("1"))
+            || !matches!(self.rtc.as_deref(), None | Some("1"))
+            || self.rtc.is_some() && self.jpeg.is_some()
+            || self.transport.is_some() && self.rtc.is_none()
+            || self
+                .ack
+                .as_deref()
+                .is_some_and(|ack| ack != "paint" || self.jpeg.is_none())
             || !matches!(self.adaptive.as_deref(), None | Some("1"))
             || (self.adaptive.is_some() && (self.jpeg.is_some() || self.mbps != 0))
         {
@@ -404,6 +420,7 @@ async fn sound(
 async fn websocket(
     State(app): State<App>,
     Extension(grant): Extension<Grant>,
+    Extension(peer): Extension<Peer>,
     Query(options): Query<StreamOptions>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Code> {
@@ -414,6 +431,14 @@ async fn websocket(
     } else {
         stream::Adaptation::Bitrate
     };
+    let endpoint = options.rtc.as_ref().map(|_| rtc::Endpoint {
+        local: peer.local,
+        peer: peer.ip,
+        port: peer.port,
+        codec: options.codec,
+        transport: options.transport,
+    });
+    let paint_ack = options.ack.is_some();
     let config = options.resolve()?;
     // Two browsers may be watching while one replaces its socket to select
     // another quality. Let the closing connection release its slot first.
@@ -426,11 +451,11 @@ async fn websocket(
     .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     app.target().await.map_err(|_| Code::CONFLICT)?;
     Ok(upgrade
-        .max_message_size(2048)
-        .max_frame_size(2048)
+        .max_message_size(if endpoint.is_some() { 16384 } else { 2048 })
+        .max_frame_size(if endpoint.is_some() { 16384 } else { 2048 })
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            stream::session(socket, app, grant, config, adaptation).await;
+            stream::session(socket, app, grant, config, adaptation, paint_ack, endpoint).await;
         }))
 }
 
@@ -472,13 +497,23 @@ mod tests {
         assert!(parse("codec=h265&size=1920&fps=30&mbps=8").is_ok());
         assert_ne!(parse("codec=h265"), parse("codec=h264"));
         assert!(parse("size=1080&jpeg=1").unwrap().jpeg());
+        assert_eq!(parse("jpeg=1&ack=paint"), parse("jpeg=1"));
         assert_eq!(parse("codec=h265&adaptive=1"), parse("codec=h265"));
+        assert_eq!(parse("rtc=1"), parse(""));
+        assert_eq!(parse("rtc=1&transport=tcp"), parse(""));
+        assert_eq!(parse("rtc=1&transport=udp&codec=h265"), parse("codec=h265"));
         for bad in [
-            "rtc=1",
+            "rtc=0",
+            "rtc=1&jpeg=1",
+            "rtc=1&transport=other",
+            "rtc=1&transport=tcp&transport=udp",
             "transport=tcp",
             "adaptive=0",
             "adaptive=1&mbps=8",
             "jpeg=1&adaptive=1",
+            "ack=paint",
+            "jpeg=1&ack=other",
+            "jpeg=1&ack=paint&ack=paint",
             "codec=h263",
             "codec=h265%20foo",
             "codec=h265&jpeg=1",
@@ -546,6 +581,13 @@ mod tests {
     #[test]
     fn only_expose_phone_remote_actions() {
         assert!(supported(&Action::Tap { x: 1, y: 2 }));
+        assert!(supported(&Action::FrameTap {
+            interval_ms: None,
+            x: 1,
+            y: 2,
+            width: 100,
+            height: 200
+        }));
         assert!(!supported(&Action::Stop {
             package: "example.test".into()
         }));

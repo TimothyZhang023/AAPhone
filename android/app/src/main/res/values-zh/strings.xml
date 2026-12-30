@@ -81,4 +81,6 @@
     <string name="guide_test_ack">上次后台测试已送达电脑 · %1$s</string>
     <string name="choose_language">选择语言</string>
     <string name="language_button">语言 · English</string>
+    <string name="coverage_test">随机覆盖自测</string>
+    <string name="coverage_back">返回</string>
 </resources>

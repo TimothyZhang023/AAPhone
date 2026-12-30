@@ -1,7 +1,7 @@
 use crate::requests::*;
 use aaphone_core::{
     Host,
-    android::{Action, png_size},
+    android::{Action, TextEntry, png_size},
     store::{Query, now},
 };
 use anyhow::{Result, ensure};
@@ -25,12 +25,15 @@ use tokio::{
 
 const RECENT: &str = "aaphone://notifications/recent";
 const INTERVAL: Duration = Duration::from_millis(350);
+// Leave headroom for returning a result before the host's request deadline.
+const MAX_TOOL_DURATION: Duration = Duration::from_secs(50);
 
 #[derive(Clone)]
 pub struct PhoneServer {
     host: Host,
     tool_router: ToolRouter<Self>,
     subscription: Arc<Mutex<Option<JoinHandle<()>>>>,
+    typing: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn response(result: Result<Value>) -> CallToolResult {
@@ -61,6 +64,7 @@ impl PhoneServer {
             host,
             tool_router: Self::tool_router(),
             subscription: Arc::default(),
+            typing: Arc::default(),
         }
     }
     async fn action(&self, serial: Option<&str>, action: Action) -> CallToolResult {
@@ -74,13 +78,20 @@ impl PhoneServer {
     }
 
     async fn wait_page(&self, input: Wait, context: &RequestContext<RoleServer>) -> Result<Value> {
-        let timeout = input.timeout_ms.unwrap_or(25000);
-        ensure!(timeout <= 50000, "timeout_ms must not exceed 50000.");
+        let timeout = input
+            .timeout_ms
+            .map(Duration::from_millis)
+            .unwrap_or(Duration::from_secs(25));
+        ensure!(
+            timeout <= MAX_TOOL_DURATION,
+            "timeout_ms must not exceed {}.",
+            MAX_TOOL_DURATION.as_millis()
+        );
         let mut query: Query = input.into();
         if query.after_id.is_none() {
             query.after_id = Some(self.host.db.cursor()?);
         }
-        let deadline = Instant::now() + Duration::from_millis(timeout);
+        let deadline = Instant::now() + timeout;
         loop {
             let page = self.host.db.query(&query)?;
             if !page.items.is_empty() || Instant::now() >= deadline {
@@ -192,7 +203,7 @@ impl PhoneServer {
     }
 
     #[tool(
-        description = "Tap one pixel coordinate on the specified Android screen. Use full-size screenshot or android_ui coordinates."
+        description = "Tap one pixel coordinate with a random 65–105 ms hold. Use full-size screenshot or android_ui coordinates."
     )]
     async fn android_tap(&self, Parameters(p): Parameters<Tap>) -> CallToolResult {
         self.action(p.serial.as_deref(), Action::Tap { x: p.x, y: p.y })
@@ -200,7 +211,7 @@ impl PhoneServer {
     }
 
     #[tool(
-        description = "Re-read the phone UI and tap exactly one enabled node matching an exact visible label, description or resource ID. Refuses ambiguous matches."
+        description = "Re-read the phone UI and tap one enabled node with a random 65–105 ms hold. Match an exact visible label, description or resource ID. Refuses ambiguous matches."
     )]
     async fn android_tap_node(&self, Parameters(p): Parameters<TapNode>) -> CallToolResult {
         response(
@@ -256,17 +267,30 @@ impl PhoneServer {
     }
 
     #[tool(
-        description = "Enter text in the currently focused field without submitting it. Set paste=true for Chinese/Unicode. Paste overwrites the device clipboard. The active keyboard can transform direct ASCII input. Verify the field after entry."
+        description = "Enter text in a focused field without submitting. If the app disallows automation, return a draft to the user instead. For Dot tasks use paced=true with the full draft. Unicode, newlines and literal %s require paste=true, replacing the phone clipboard. Verify the field after entry or interruption."
     )]
-    async fn android_type(&self, Parameters(p): Parameters<TypeText>) -> CallToolResult {
-        self.action(
-            p.serial.as_deref(),
-            Action::Text {
-                text: p.text,
-                paste: p.paste.unwrap_or(false),
-            },
-        )
-        .await
+    async fn android_type(
+        &self,
+        Parameters(p): Parameters<TypeText>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        let enter = async {
+            let entry = TextEntry::new(&p.text, p.paste.unwrap_or(false), p.paced)?;
+            // Never queue a second draft to run against a later focus.
+            let _guard = self.typing.try_lock().map_err(|_| {
+                anyhow::anyhow!(
+                    "Text entry is already in progress. Check the field when it finishes."
+                )
+            })?;
+            let serial = self.host.target(p.serial.as_deref()).await?;
+            entry.send(&self.host.adb, &serial).await
+        };
+        response(tokio::select! {
+            biased;
+            _ = context.ct.cancelled() => Err(anyhow::anyhow!("Text entry cancelled. Check the field before continuing.")),
+            _ = sleep(MAX_TOOL_DURATION) => Err(anyhow::anyhow!("Text entry timed out. Check the field before continuing.")),
+            result = enter => result,
+        })
     }
 
     #[tool(

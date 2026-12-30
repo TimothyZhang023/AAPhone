@@ -1,7 +1,9 @@
 import { localizedError, t } from './i18n.mjs'
+import { PendingText } from './input.mjs'
 // Browser-only protocol. Authentication and UI recovery are supplied by the page.
 export function createClient({ revision, visible, expired, notify }) {
   let pending = Promise.resolve()
+  const text = new PendingText()
 
   async function api(path, body) {
     const id = revision()
@@ -49,8 +51,11 @@ export function createClient({ revision, visible, expired, notify }) {
   // Send once, in order. A failed input can have reached Android; never replay it.
   function action(data, isCurrent) {
     const id = revision()
+    if (isCurrent) text.clear()
+    else if (text.append(data, id)) return pending
     const active = isCurrent ?? (() => id === revision())
     pending = pending.then(async () => {
+      text.clear(data)
       if (!active() || !visible()) return false
       try {
         await api('input', data)

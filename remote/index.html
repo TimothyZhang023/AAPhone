@@ -515,6 +515,15 @@ SOFTWARE.
               <svg aria-hidden="true" class="desktop-icon"><use href="#i-settings" /></svg
               ><svg aria-hidden="true" class="mobile-icon"><use href="#i-menu" /></svg>
             </button>
+            <button
+              data-i18n
+              id="timed-tap"
+              class="icon-btn"
+              title="Timed region taps"
+              aria-label="Timed region taps"
+            >
+              <span aria-hidden="true">◎</span>
+            </button>
             <button data-i18n id="pause" class="icon-btn" title="Pause stream" aria-label="Pause stream">
               <svg aria-hidden="true"><use href="#i-pause" /></svg>
             </button>
@@ -639,6 +648,7 @@ SOFTWARE.
         </button>
       </div>
       <div class="grid touch-tools">
+        <button data-i18n id="timed-tap-tools">Timed region taps</button>
         <button data-i18n id="capture">
           <svg aria-hidden="true"><use href="#i-capture" /></svg>Screenshot
         </button>
@@ -666,6 +676,16 @@ SOFTWARE.
               <option data-i18n value="h265">H.265 direct</option>
               <option data-i18n value="jpeg">JPEG (compat.)</option>
               <option data-i18n value="still">Snapshots</option>
+            </select>
+            <label data-i18n for="playback-backend">Playback engine</label>
+            <select id="playback-backend" autocomplete="off">
+              <option data-i18n value="auto" selected>Automatic (recommended)</option>
+              <option data-i18n value="native">Native player</option>
+              <option value="worker">WebCodecs (Worker)</option>
+              <option value="webcodecs">WebCodecs</option>
+              <option value="rtc">WebRTC (Auto)</option>
+              <option value="rtc-udp">WebRTC (UDP)</option>
+              <option value="rtc-tcp">WebRTC (TCP)</option>
             </select>
             <label data-i18n for="resolution">Resolution</label>
             <select id="resolution" autocomplete="off"></select>
@@ -768,9 +788,20 @@ SOFTWARE.
         </button>
       </div>
       <p data-i18n id="input-hint">
-        <span data-i18n>Select a text field on your phone to type with your keyboard.</span>Non-ASCII,
-        multiline or long text replaces the phone clipboard.<span data-i18n
-          >Press Ctrl / ⌘ + Enter to type.</span
+        <span data-i18n>Select a text field on your phone to type with your keyboard.</span> Non-ASCII,
+        multiline or long text replaces the phone clipboard.
+        <span data-i18n>Use Alt + ↑ / ↓ to scroll or Alt + Page Up / Down for larger steps.</span>
+        <span data-i18n
+          >Press F3 to edit new text here if the phone keyboard takes over a shortcut. Press Ctrl / ⌘ +
+          Enter to type.</span
+        >
+        <span data-i18n
+          >In the preview, Ctrl + C and Ctrl + X use the phone clipboard. Ctrl + V pastes from this
+          computer. Ctrl + Shift + V pastes from the phone.</span
+        >
+        <span data-i18n
+          >If letters stay in the phone’s candidate bar, press F2 in the preview. It sends Shift to
+          switch languages on supported phone keyboards.</span
         >
       </p>
       <textarea

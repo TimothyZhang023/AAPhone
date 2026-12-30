@@ -14,12 +14,111 @@ export function videoChunk(config, bytes, key, timestamp) {
   return { type: key ? 'key' : 'delta', timestamp, data, transfer: [data.buffer] }
 }
 
+// Pace decoded pictures only. Never skip an encoded dependency just because
+// the network or the decoder released several frames in the same task.
+export class FramePacer {
+  constructor(draw, maxWait, mergeStartup = false) {
+    this.draw = draw
+    this.maxWait = maxWait
+    this.mergeStartup = mergeStartup
+  }
+
+  reset() {
+    clearTimeout(this.timer)
+    this.pending?.close()
+    this.pending = this.timer = this.lastPts = undefined
+  }
+
+  // True means one picture was coalesced. Replacements share the original
+  // deadline so even an uninterrupted burst cannot postpone a paint.
+  push(frame, newest) {
+    if (newest - frame.timestamp > 100000) {
+      frame.close()
+      return true
+    }
+    if (this.pending) {
+      this.pending.close()
+      this.pending = frame
+      return true
+    }
+    const first = this.lastPts === undefined
+    const interval = first ? 0 : (frame.timestamp - this.lastPts) / 1000
+    const wait = first ? 0 : this.lastDraw + Math.min(16, interval) - performance.now()
+    if (wait > 1 || (first && this.mergeStartup)) {
+      this.pending = frame
+      this.timer = setTimeout(
+        () => {
+          const latest = this.pending
+          this.pending = this.timer = undefined
+          this.paint(latest)
+        },
+        Math.min(this.maxWait, wait),
+      )
+    } else this.paint(frame)
+    return false
+  }
+
+  paint(frame) {
+    this.lastDraw = performance.now()
+    this.lastPts = frame.timestamp
+    try {
+      this.draw(frame)
+    } finally {
+      frame.close()
+    }
+  }
+}
+
+// Display-synchronous, latest-frame-only presentation for mobile browsers.
+// Encoded dependencies are decoded normally; only decoded pictures are coalesced.
+export class AnimationFramePacer {
+  constructor(
+    draw,
+    request = (callback) => requestAnimationFrame(callback),
+    cancel = (id) => cancelAnimationFrame(id),
+  ) {
+    this.draw = draw
+    this.request = request
+    this.cancel = cancel
+  }
+
+  reset() {
+    if (this.callback !== undefined) this.cancel(this.callback)
+    this.pending?.close()
+    this.pending = this.callback = undefined
+  }
+
+  push(frame, newest) {
+    if (newest - frame.timestamp > 100000) {
+      frame.close()
+      return true
+    }
+    const replaced = !!this.pending
+    this.pending?.close()
+    this.pending = frame
+    if (this.callback === undefined) {
+      this.callback = this.request(() => {
+        const latest = this.pending
+        this.pending = this.callback = undefined
+        if (!latest) return
+        try {
+          this.draw(latest)
+        } finally {
+          latest.close()
+        }
+      })
+    }
+    return replaced
+  }
+}
+
 // A cold hardware decoder may still be opening its GPU device while
 // packets arrive. Keep the short steady-state limit once output catches up.
 // Extra room is bounded by source rate, wall time and compressed bytes.
 export class DecodeQueue {
-  constructor(fps, steady) {
+  constructor(fps, steady, burst = steady) {
     this.steady = steady
+    this.burst = burst
     this.initial = Math.max(steady, fps)
     this.reset()
   }
@@ -28,6 +127,7 @@ export class DecodeQueue {
     this.until = performance.now() + 1000
     this.bytes = bytes
     this.first = true
+    this.burstUntil = 0
   }
 
   output(depth) {
@@ -47,8 +147,21 @@ export class DecodeQueue {
     if (this.until) {
       this.bytes += size
       if (this.bytes > 6 * 1024 * 1024 || performance.now() >= this.until) this.until = 0
+      else return depth >= this.initial
     }
-    return depth >= (this.until ? this.initial : this.steady)
+    // TCP may deliver several complete frames in a single display tick.
+    // Allow a small burst only if we just saw an empty decoder. A draining
+    // or continuously busy decoder cannot extend this grace period.
+    if (this.burst > this.steady) {
+      if (depth === 0) {
+        this.burstUntil = performance.now() + 16
+        this.bytes = 0
+      }
+      this.bytes += size
+      if (depth >= this.steady && this.bytes <= 1024 * 1024 && performance.now() < this.burstUntil)
+        return depth >= this.burst
+    }
+    return depth >= this.steady
   }
 }
 
@@ -311,7 +424,29 @@ export function fragment(bytes, key, sequence, dts, duration, type = 'avc1') {
 
 export const mediaSource = () => window.MediaSource || window.ManagedMediaSource
 
-export function playVideo(video, config, width, height, fps, present, fail) {
+// Avoid frequent native decoder flushes on iOS. Small bursts are absorbed
+// by a bounded buffer and corrected with playback-rate changes first.
+export class NativeLiveClock {
+  constructor(fps, appleMobile = false) {
+    this.lead = Math.max(appleMobile ? 0.1 : 0.045, 1 / fps)
+    this.hardLimit = Math.max(appleMobile ? 0.4 : 0.15, this.lead * 3)
+    this.cooldown = appleMobile ? 1000 : 0
+    this.lastSeek = -Infinity
+  }
+
+  advance(video, end, now = performance.now()) {
+    if (video.seeking) return
+    const delay = end - video.currentTime
+    if (delay > this.hardLimit && now - this.lastSeek >= this.cooldown) {
+      this.lastSeek = now
+      video.currentTime = end - this.lead
+    }
+    const rate = delay > this.lead * 2 ? 1.1 : 1
+    if (video.playbackRate !== rate) video.playbackRate = rate
+  }
+}
+
+export function playVideo(video, config, width, height, fps, present, fail, appleMobile = false) {
   const Source = mediaSource()
   const name = config.type === 'hvc1' ? 'H.265' : 'H.264'
   const mime = 'video/mp4; codecs="' + config.codec + '"'
@@ -320,7 +455,9 @@ export function playVideo(video, config, width, height, fps, present, fail) {
   const source = new Source()
   let init = initialization(config, width, height)
   const queue = []
-  const maxPending = Math.max(3, Math.ceil(fps * 0.12))
+  const maxPending = Math.max(3, Math.ceil(fps * (appleMobile ? 0.25 : 0.12)))
+  const pendingLimit = appleMobile ? 300000 : 150000
+  const clock = new NativeLiveClock(fps, appleMobile)
   let appended = 0
   let pendingBytes = 0
   let buffer,
@@ -346,10 +483,24 @@ export function playVideo(video, config, width, height, fps, present, fail) {
         buffer.appendBuffer(init)
         init = undefined
       } else if (queue.length) {
-        const sample = queue.shift()
-        buffer.appendBuffer(sample.data)
-        pendingBytes -= sample.data.byteLength
-        appended = sample.end
+        // One updateend per append. If a network burst queued several
+        // small fragments while the native player was busy, submit them
+        // together. Keep single frames and large keyframes copy-free.
+        let count = 1
+        let bytes = queue[0].data.byteLength
+        while (
+          count < Math.min(appleMobile ? 8 : 4, queue.length) &&
+          bytes + queue[count].data.byteLength <= 256 * 1024
+        ) {
+          bytes += queue[count++].data.byteLength
+        }
+        const data =
+          count === 1 ? queue[0].data : concat(...queue.slice(0, count).map((sample) => sample.data))
+        buffer.appendBuffer(data)
+        pendingBytes -= bytes
+        appended = queue[count - 1].end
+        if (count === 1) queue.shift()
+        else queue.splice(0, count)
       }
     } catch {
       error()
@@ -360,12 +511,7 @@ export function playVideo(video, config, width, height, fps, present, fail) {
     const ranges = video.buffered
     if (ranges.length && !video.seeking) {
       const end = ranges.end(ranges.length - 1)
-      const delay = end - video.currentTime
-      // Skip stale output after a slow network burst. Keep only a short lead.
-      const lead = Math.max(0.045, 1 / fps)
-      if (delay > Math.max(0.15, lead * 3)) video.currentTime = end - lead
-      const rate = delay > lead * 2 ? 1.1 : 1
-      if (video.playbackRate !== rate) video.playbackRate = rate
+      clock.advance(video, end)
     }
     append()
   }
@@ -404,7 +550,11 @@ export function playVideo(video, config, width, height, fps, present, fail) {
       if (closed) return
       // Discard only samples that have not entered SourceBuffer. Resume at
       // a sync sample without leaving a timestamp hole or losing the init.
-      if (queue.length >= maxPending || pendingBytes > 2 * 1024 * 1024 || dts - appended > 150000) {
+      if (
+        queue.length >= maxPending ||
+        pendingBytes > 2 * 1024 * 1024 ||
+        dts - appended > pendingLimit
+      ) {
         queue.length = 0
         pendingBytes = 0
         dts = appended
