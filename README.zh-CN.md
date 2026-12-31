@@ -1,4 +1,4 @@
-# AAPhone · 安卓投屏、远程控制与 MCP 工具
+# AAPhone · 给 ChatGPT Dots 搭一台自己的云手机
 
 [English](README.md) · **简体中文**
 
@@ -8,27 +8,40 @@
 [![Android 8.0+](docs/assets/android.svg)](docs/guide.zh-CN.md#通知同步)
 [![MCP · stdio](docs/assets/mcp.svg)](docs/mcp.zh-CN.md)
 
-把安卓手机投屏到 **Windows、macOS 或 Linux**，用电脑键盘打字、鼠标滑动，还能检索手机通知。AAPhone 通过 USB 或无线 ADB 连接手机。你也可以在局域网浏览器中控制手机，或通过本地 MCP 服务让 Codex 和 ChatGPT Dots 操作已授权的设备。
+**让 Personal Agent 托管你的安卓真机。** 把手机连到你授权的 Windows 电脑，就能在 ChatGPT 里把任务交给 Dots。Dot 通过 AAPhone 打开应用、查看界面、分步操作，核对结果后再告诉你。应用仍在你自己的手机上运行。
 
-**[下载](https://github.com/TimothyZhang023/AAPhone/releases)** · [快速上手](#第一次投屏) · [使用指南](docs/guide.zh-CN.md) · [MCP 工具](docs/mcp.zh-CN.md) · [构建](docs/development.zh-CN.md) · [参与贡献](CONTRIBUTING.zh-CN.md)
+**想自己操作时，打开浏览器就能远控。** 登录[分享页面](docs/guide.zh-CN.md#浏览器访问)，选择 **WebRTC**。浏览器直接从电脑接收手机的实时画面，你可以边看边操作。直连失败时，画面自动回退到 WebSocket。
+
+**[接入 ChatGPT Dots](#给-dots-接上手机)** · **[下载](https://github.com/TimothyZhang023/AAPhone/releases)** · [快速上手](#第一次投屏) · [使用指南](docs/guide.zh-CN.md) · [MCP 工具](docs/mcp.zh-CN.md) · [构建](docs/development.zh-CN.md) · [参与贡献](CONTRIBUTING.zh-CN.md)
 
 ![AAPhone 桌面端的安卓投屏、设备控制和通知检索界面](docs/assets/desktop.zh-CN.png)
 
 _截图模式演示，使用模拟手机和示例通知。单独使用桌面端无需 AI 账号。_
 
-## 选择使用方式
+## 给 Dots 接上手机
 
-| 想做什么               | 需要准备什么                                                                                                                                           |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 投屏、打字、滑动或截图 | 电脑端、ADB 和已授权的安卓手机。USB 或无线调试都可以。                                                                                                 |
-| 从浏览器操作手机       | 在电脑端开启[局域网访问](docs/guide.zh-CN.md#浏览器访问)。                                                                                             |
-| 查通知、等新消息       | 安装可选的 [Android 手机端](docs/guide.zh-CN.md#通知同步)，选择要同步的应用。                                                                          |
-| 使用 ChatGPT Dots      | 在 Windows 电脑[安装本地插件](docs/mcp.zh-CN.md#安装插件)，启用 AAPhone for ChatGPT Dots，在 **Computers** 允许这台电脑，并保持 ChatGPT 桌面应用在线。 |
-| 在本机用 Codex         | 启用 `aaphone@aaphone-local`，新建会话输入 `$android-phone`。                                                                                          |
+1. **连接安卓手机**。在 Windows 电脑上按[第一次投屏](#第一次投屏)完成 USB 调试授权，确认 AAPhone 能显示手机画面。也可以用[无线调试](docs/guide.zh-CN.md#无线连接)。
+2. **安装两个插件**。下载 [Windows 便携包](https://github.com/TimothyZhang023/AAPhone/releases/latest/download/AAPhone-windows-x64.zip)，在电脑上[安装本地插件](docs/mcp.zh-CN.md#安装插件)。在账号中启用 **AAPhone for ChatGPT Dots**。
+3. **授权这台电脑**。在 [Dot 的 Computers 设置](docs/mcp.zh-CN.md#让-dot-使用这台电脑)中允许这台电脑，保持 ChatGPT 桌面应用在线、手机已连接。可以先试一句「帮我查手机电量，不读取画面和通知」。
 
-[接入 Dot](docs/mcp.zh-CN.md#让-dot-使用这台电脑) 并开启通知同步后，可以这样试用。
+连好后，可以把一件具体的事交给 Dot。
 
-> 帮我等五分钟。如果日历发来关于设计评审的新提醒，只告诉我时间和标题。
+> 打开手机上的时钟，看看明早第一个启用的闹钟是几点。告诉我时间和标签，不要改动任何闹钟。
+
+Dot 会把任务交给这台电脑。AAPhone 通过 ADB 读取可见控件、操作手机。请保持手机可用，遇到需要你确认的步骤时亲自处理。
+
+[了解数据如何使用](docs/compliance.zh-CN.md) · [查看 18 个本地 MCP 工具](docs/mcp.zh-CN.md)
+
+## WebRTC 高性能远程控制
+
+在 **Windows、macOS 或 Linux** 上也能单独使用 AAPhone。通过 USB 或无线 ADB 连接，按需选择分辨率和帧率，或让画面随窗口大小调整。开启局域网访问后，同一网络的浏览器也能操作手机。实际帧率取决于手机、解码器和网络。
+
+| 想做什么               | 需要准备什么                                                                  |
+| ---------------------- | ----------------------------------------------------------------------------- |
+| 投屏、打字、滑动或截图 | 电脑端、ADB 和已授权的安卓手机。USB 或无线调试都可以。                        |
+| 从浏览器操作手机       | 在电脑端开启[局域网访问](docs/guide.zh-CN.md#浏览器访问)。                    |
+| 查通知、等新消息       | 安装可选的 [Android 手机端](docs/guide.zh-CN.md#通知同步)，选择要同步的应用。 |
+| 在本机用 Codex         | 启用 `aaphone@aaphone-local`，新建会话输入 `$android-phone`。                 |
 
 ## 下载
 

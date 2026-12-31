@@ -1,4 +1,4 @@
-# AAPhone · Android Screen Mirroring, Control & MCP
+# AAPhone · Your own Android cloud phone for ChatGPT Dots
 
 **English** · [简体中文](README.zh-CN.md)
 
@@ -8,27 +8,40 @@
 [![Android 8.0+](docs/assets/android.svg)](docs/guide.md#notification-sync)
 [![MCP · stdio](docs/assets/mcp.svg)](docs/mcp.md)
 
-Mirror your Android screen on **Windows, macOS or Linux**. Type with your keyboard, drag to swipe and search notifications without picking up your phone. AAPhone connects over USB or wireless ADB. You can also open the remote in a browser or give Codex and ChatGPT Dots access through the local MCP server.
+Give your **personal agent** access to a real Android phone through a Windows PC you authorize. ChatGPT Dots can open an app, follow steps on the screen, check the result and report back. Your phone runs the apps. AAPhone connects it to your Dot.
 
-**[Download](https://github.com/TimothyZhang023/AAPhone/releases)** · [Quick start](#mirror-your-first-phone) · [User guide](docs/guide.md) · [MCP tools](docs/mcp.md) · [Build](docs/development.md) · [Contribute](CONTRIBUTING.md)
+For hands-on control, open the authenticated [browser remote](docs/guide.md#browser-access) and choose **WebRTC**. The browser receives live video directly from your PC, so you can see your phone and interact with its apps. If a direct connection fails, video falls back to WebSocket.
+
+**[Set up ChatGPT Dots](#connect-your-phone-to-dots)** · **[Download](https://github.com/TimothyZhang023/AAPhone/releases)** · [Quick start](#mirror-your-first-phone) · [User guide](docs/guide.md) · [MCP tools](docs/mcp.md) · [Build](docs/development.md) · [Contribute](CONTRIBUTING.md)
 
 ![AAPhone desktop showing Android screen mirroring, device controls and a searchable notification inbox](docs/assets/desktop.png)
 
 _Snapshot mode with a simulated phone and sample notifications. The desktop app works without an AI account._
 
-## What you can do
+## Connect your phone to Dots
 
-| Goal                                     | What you need                                                                                                                                                                   |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Mirror, type, swipe or take a screenshot | The desktop app, ADB and an authorized Android phone. USB and wireless debugging both work.                                                                                     |
-| Use your phone from a browser            | Turn on [LAN access](docs/guide.md#browser-access) in the desktop app.                                                                                                          |
-| Search or wait for notifications         | Install the optional [Android companion](docs/guide.md#notification-sync) and choose which apps to sync.                                                                        |
-| Use ChatGPT Dots                         | Install the [local plugin](docs/mcp.md#install-the-plugin) on your Windows PC. Enable AAPhone for ChatGPT Dots, allow that PC in **Computers** and keep ChatGPT desktop online. |
-| Use Codex locally                        | Enable `aaphone@aaphone-local` and start a new session with `$android-phone`.                                                                                                   |
+1. **Connect your Android phone.** On Windows, follow the [USB setup](#mirror-your-first-phone) and confirm that AAPhone shows your phone. You can also use [wireless debugging](docs/guide.md#wireless-debugging).
+2. **Install the plugins.** Download the [Windows portable ZIP](https://github.com/TimothyZhang023/AAPhone/releases/latest/download/AAPhone-windows-x64.zip) and [install the local plugin](docs/mcp.md#install-the-plugin). Enable **AAPhone for ChatGPT Dots** on your account.
+3. **Allow your PC** in your [Dot’s Computers settings](docs/mcp.md#connect-a-dot). Keep ChatGPT desktop online and your phone connected. Try “Check my phone’s battery level without reading the screen or notifications.”
 
-After [connecting a Dot](docs/mcp.md#connect-a-dot), try this with notification sync enabled.
+Once connected, try a task with a clear stopping point.
 
-> Wait up to five minutes for a Calendar notification about the design review. Tell me only the time and title.
+> Open the Clock app on my phone. Check which alarm is set to go off first tomorrow morning. Tell me the time and label without changing any alarms.
+
+Your Dot delegates the task to that PC. AAPhone reads the visible controls and operates the phone through ADB. Keep the phone available and review any request for confirmation yourself.
+
+[What your computer can access](docs/compliance.md) · [All 18 local MCP tools](docs/mcp.md)
+
+## High-performance remote control with WebRTC
+
+You can also use AAPhone directly on **Windows, macOS or Linux**. Connect over USB or wireless ADB. Set a resolution and frame rate for your device or let the image follow the window size. Enable LAN access to control the phone from another browser. Actual frame rates depend on the phone, decoder and network.
+
+| Goal                                     | What you need                                                                                            |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Mirror, type, swipe or take a screenshot | The desktop app, ADB and an authorized Android phone. USB and wireless debugging both work.              |
+| Use your phone from a browser            | Turn on [LAN access](docs/guide.md#browser-access) in the desktop app.                                   |
+| Search or wait for notifications         | Install the optional [Android companion](docs/guide.md#notification-sync) and choose which apps to sync. |
+| Use Codex locally                        | Enable `aaphone@aaphone-local` and start a new session with `$android-phone`.                            |
 
 ## Download
 
