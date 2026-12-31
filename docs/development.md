@@ -113,7 +113,7 @@ npm test
 npm run test:ui
 ```
 
-MCP tests use a temporary database and invalid ADB path. Playwright replaces the device boundary with a simulated phone and synthetic frames. On Windows it defaults to Edge. Use `AAPHONE_BROWSER` to select an installed browser channel.
+MCP tests use a temporary database and invalid ADB path. Playwright replaces the device boundary with a simulated phone and synthetic frames. On Windows it defaults to Edge. Use `AAPHONE_BROWSER` to select an installed browser channel. If Windows reserves port 1421, set `AAPHONE_TEST_PORT` to a free port such as `34121` before running the checks.
 
 Set `AAPHONE_DATA_DIR` to isolate a test database. Desktop and MCP need the same directory to share device selection and notification history. Plugin installation still uses the default system directory. Set `AAPHONE_MCP_BIN` for Node tests to select a specific MCP executable.
 

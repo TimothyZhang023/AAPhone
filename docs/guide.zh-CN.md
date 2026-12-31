@@ -184,7 +184,9 @@ Android 11 及以上可用[无线调试](https://developer.android.com/tools/adb
 
 H.264/H.265 直连模式下，可使用“播放引擎”切换原生播放器、Worker WebCodecs 和主线程 WebCodecs。自动模式在 iPhone/iPad 优先使用 Worker 解码，失败时回退主线程及原生播放器；桌面行为不变。Worker 保留编码依赖链，最多预传两张解码帧；自适应帧节奏以 0–33ms 有界等待吸收短时抖动，空闲后立即呈现。
 
-WebRTC (Auto)、WebRTC (UDP)、WebRTC (TCP) 均为独立可选模式，默认播放策略不变。WebRTC 通过已认证的 WebSocket 协商、原生 video 渲染，媒体仅发送给协商连接的同一地址。UDP 使用分享端口 +1 至 +4，ICE-TCP 与 HTTPS 共用端口。普通 HTTP 反向代理不能转发原始 ICE-TCP，未配置公共 STUN/TURN 服务。
+WebRTC (Auto)、WebRTC (UDP)、WebRTC (TCP) 均为独立可选模式，默认播放策略不变。WebRTC 通过已认证的 WebSocket 协商、原生 video 渲染，媒体仅发送给协商连接的同一地址。UDP 使用分享端口 +1 至 +4，ICE-TCP 与 HTTPS 共用端口。普通 HTTP 反向代理不能转发原始 ICE-TCP。这些局域网模式均不使用公共 STUN 或 TURN 服务。
+
+「WebRTC（公网 UDP · STUN）」需单独选择。浏览器需要先能访问分享页面并通过认证。浏览器和电脑会向第三方 STUN 服务器查询各自的公网 IPv4 地址和 UDP 端口，这些服务器能看到请求的来源地址和端口。连接成功后，视频在两端之间直传，不使用 TURN 中继。若连接失败，本次播放会回退到 WebSocket。展开「WebRTC 连接诊断」可查看连接阶段和收发包计数，分享截图前请遮盖公网地址和端口。
 
 ### 定时区域点击
 

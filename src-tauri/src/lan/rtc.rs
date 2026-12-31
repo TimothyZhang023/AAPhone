@@ -1,5 +1,7 @@
-//! LAN-only WebRTC video. Signalling and commands stay on the authenticated
-//! WebSocket. ICE Lite only answers a browser at the same address as that socket.
+//! WebRTC video. Signalling and commands stay on the authenticated WebSocket.
+//! LAN uses ICE Lite; explicitly selected STUN mode uses full ICE for bounded,
+//! public IPv4 UDP candidates only.
+mod stun;
 mod tcp;
 pub(super) use tcp::Hub as TcpHub;
 
@@ -16,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 use str0m::{
-    Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig,
+    Candidate, CandidateKind, Event, IceConnectionState, Input, Output, Rtc, RtcConfig,
     change::SdpOffer,
     media::{MediaTime, Mid, Pt},
     net::{Protocol, Receive, TcpType},
@@ -31,6 +33,7 @@ const RTX_PACKETS: usize = 1536;
 pub(super) enum Transport {
     Udp,
     Tcp,
+    Stun,
 }
 
 #[derive(Clone, Copy)]
@@ -62,8 +65,9 @@ impl Endpoint {
     }
 }
 
-// One receiving video transceiver, no remote destinations, TURN, arbitrary
-// tracks or data channels. Only the browser initiates connectivity checks.
+// One receiving video transceiver, no TURN, arbitrary tracks or data channels.
+// LAN offers never accept remote destinations; the separate authenticated STUN
+// mode collects only a bounded set of public IPv4 UDP candidates.
 fn video_offer(sdp: &str) -> Result<SdpOffer> {
     let mut media = 0;
     let mut recvonly = false;
@@ -90,6 +94,41 @@ fn video_offer(sdp: &str) -> Result<SdpOffer> {
     }
     ensure!(recvonly && media == 1, "missing receiving video track");
     Ok(SdpOffer::from_sdp_string(&filtered)?)
+}
+
+fn public_candidates(sdp: &str) -> Vec<Candidate> {
+    let mut candidates: Vec<Candidate> = Vec::new();
+    for line in sdp
+        .lines()
+        .filter_map(|line| line.strip_prefix("a=candidate:"))
+    {
+        let Ok(candidate) = Candidate::from_sdp_string(&format!("candidate:{line}")) else {
+            continue;
+        };
+        if candidate.proto() == Protocol::Udp
+            && candidate.kind() == CandidateKind::ServerReflexive
+            && stun::public_address(candidate.addr())
+            && !candidates
+                .iter()
+                .any(|previous| previous.addr() == candidate.addr())
+        {
+            candidates.push(candidate);
+            if candidates.len() == 2 {
+                break;
+            }
+        }
+    }
+    candidates
+}
+
+// Full ICE has no receive event yet. Explicitly drive the first timeout:
+// the dependency cannot schedule ICE timers until it has seen an initial tick.
+fn begin_public_checks(rtc: &mut Rtc, candidates: Vec<Candidate>) -> Result<()> {
+    for candidate in candidates {
+        rtc.add_remote_candidate(candidate);
+    }
+    rtc.handle_input(Input::Timeout(Instant::now()))?;
+    Ok(())
 }
 
 // scrcpy timestamps are Android monotonic microseconds. Preserve the source
@@ -199,6 +238,30 @@ impl Payloads {
     }
 }
 
+#[derive(Default)]
+struct IceCounts {
+    sent: u64,
+    received: u64,
+    rejected_source: u64,
+    rejected_ice: u64,
+    rejected_tx: u64,
+    invalid: u64,
+    accepted: u64,
+}
+impl IceCounts {
+    fn summary(&self) -> String {
+        format!(
+            "rtc-stage:Server UDP counters: tx={} rx={} accepted={} wrong-source={} invalid={} rejected-ICE={} blocked-tx={}",
+            self.sent,
+            self.received,
+            self.accepted,
+            self.rejected_source,
+            self.invalid,
+            self.rejected_ice,
+            self.rejected_tx
+        )
+    }
+}
 pub(super) struct Link {
     pacer: Pacer,
     rtc: Rtc,
@@ -207,6 +270,8 @@ pub(super) struct Link {
     tcp_local: SocketAddr,
     path: Option<Protocol>,
     peer: IpAddr,
+    public_peers: Vec<SocketAddr>,
+    ice_counts: IceCounts,
     track: Option<Mid>,
     payloads: Payloads,
     pt: Option<Pt>,
@@ -227,15 +292,60 @@ impl Link {
             bail!("expected offer")
         };
         let offer = video_offer(&text)?;
+        let public = endpoint.transport == Some(Transport::Stun);
+        let candidates = if public {
+            public_candidates(&text)
+        } else {
+            Vec::new()
+        };
+        ensure!(
+            !public || !candidates.is_empty(),
+            "missing public UDP candidate"
+        );
+        let public_peers = candidates.iter().map(Candidate::addr).collect();
+        if public {
+            ws.send(Message::Text(
+                "rtc-stage:Server: offer received, binding UDP".into(),
+            ))
+            .await?;
+        }
         let udp = match endpoint.transport {
             Some(Transport::Tcp) => None,
-            Some(Transport::Udp) => Some(endpoint.bind().await?),
+            Some(Transport::Udp | Transport::Stun) => Some(endpoint.bind().await?),
             None => endpoint.bind().await.ok(),
         };
         let tcp_local = SocketAddr::new(endpoint.local, endpoint.port);
+        let mapping = if public {
+            let socket = udp.as_ref().context("missing UDP socket")?;
+            ws.send(Message::Text(
+                format!(
+                    "rtc-stage:Server STUN: UDP local port {}",
+                    socket.local_addr()?.port()
+                )
+                .into(),
+            ))
+            .await?;
+            let mapped = stun::discover(socket).await;
+            match mapped {
+                Ok(address) => {
+                    ws.send(Message::Text(
+                        format!("rtc-stage:Server STUN mapped: {}", address).into(),
+                    ))
+                    .await?;
+                    Some(address)
+                }
+                Err(err) => {
+                    ws.send(Message::Text("rtc-stage:Server STUN: no mapping".into()))
+                        .await?;
+                    return Err(err);
+                }
+            }
+        } else {
+            None
+        };
         let now = Instant::now();
         let mut config = RtcConfig::new()
-            .set_ice_lite(true)
+            .set_ice_lite(!public)
             .set_extension(5, Extension::PlayoutDelay)
             .clear_codecs()
             .set_send_buffer_video(RTX_PACKETS)
@@ -263,8 +373,16 @@ impl Link {
         if let Some(socket) = &udp {
             rtc.add_local_candidate(Candidate::host(socket.local_addr()?, Protocol::Udp)?)
                 .context("local UDP address")?;
+            if let Some(mapped) = mapping {
+                rtc.add_local_candidate(Candidate::server_reflexive(
+                    mapped,
+                    socket.local_addr()?,
+                    Protocol::Udp,
+                )?)
+                .context("public UDP address")?;
+            }
         }
-        let mut registration = if endpoint.transport != Some(Transport::Udp) {
+        let mut registration = if !public && endpoint.transport != Some(Transport::Udp) {
             let candidate = Candidate::builder()
                 .tcp()
                 .host(tcp_local)
@@ -278,11 +396,18 @@ impl Link {
             None
         };
         let answer = rtc.sdp_api().accept_offer(offer)?.to_sdp_string();
+        if public {
+            begin_public_checks(&mut rtc, candidates)?;
+        }
         ensure!(
             answer.contains("a=sendonly") && answer.contains(codec),
             "unsupported video codec"
         );
         ws.send(Message::Text(answer.into())).await?;
+        if public {
+            ws.send(Message::Text("rtc-stage:Server ICE: checking".into()))
+                .await?;
+        }
         let mut link = Self {
             pacer: Pacer::default(),
             rtc,
@@ -291,6 +416,8 @@ impl Link {
             tcp_local,
             path: None,
             peer: endpoint.peer,
+            public_peers,
+            ice_counts: IceCounts::default(),
             track: None,
             payloads: Payloads::default(),
             pt: None,
@@ -301,9 +428,17 @@ impl Link {
             twcc: false,
         };
         let mut buf = [0; 2048];
+        let mut report = tokio::time::interval(Duration::from_secs(1));
+        report.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let wake = link.flush(None).await?;
             if link.rtc.is_connected() && link.track.is_some() {
+                if public {
+                    ws.send(Message::Text(link.ice_counts.summary().into()))
+                        .await?;
+                    ws.send(Message::Text("rtc-stage:Server ICE: connected".into()))
+                        .await?;
+                }
                 return Ok(link);
             }
             tokio::select! {
@@ -313,6 +448,7 @@ impl Link {
                     }
                 }
                 result = link.read(&mut buf) => result?,
+                _ = report.tick(), if public => { ws.send(Message::Text(link.ice_counts.summary().into())).await?; }
                 _ = sleep_until(wake.into()) => link.rtc.handle_input(Input::Timeout(Instant::now()))?,
                 _ = ws.recv() => bail!("viewer left during negotiation"),
             }
@@ -342,11 +478,23 @@ impl Link {
         tokio::select! {
             result = async {self.udp.as_ref().unwrap().recv_from(buf).await}, if self.udp.is_some() => {
                 let (n, source) = result?;
-                if source.ip() == self.peer && let Ok(contents) = buf[..n].try_into() {
-                    self.rtc.handle_input(Input::Receive(Instant::now(), Receive {
+                let public = !self.public_peers.is_empty();
+                if public { self.ice_counts.received = self.ice_counts.received.saturating_add(1); }
+                let allowed = if self.public_peers.is_empty() {
+                    source.ip() == self.peer
+                } else { self.public_peers.contains(&source) };
+                if allowed && let Ok(contents) = buf[..n].try_into() {
+                    let input = Input::Receive(Instant::now(), Receive {
                         proto: Protocol::Udp, source,
                         destination: self.udp.as_ref().unwrap().local_addr()?, contents,
-                    }))?;
+                    });
+                    if !public || self.rtc.accepts(&input) {
+                        if public { self.ice_counts.accepted = self.ice_counts.accepted.saturating_add(1); }
+                        self.rtc.handle_input(input)?;
+                    } else { self.ice_counts.rejected_ice = self.ice_counts.rejected_ice.saturating_add(1); }
+                } else if public {
+                    if allowed { self.ice_counts.invalid = self.ice_counts.invalid.saturating_add(1); }
+                    else { self.ice_counts.rejected_source = self.ice_counts.rejected_source.saturating_add(1); }
                 }
             }
             packet = async {self.tcp.as_mut().unwrap().read().await}, if self.tcp.is_some() => {
@@ -378,7 +526,16 @@ impl Link {
                     return Ok(wake);
                 }
                 Output::Transmit(data) => {
-                    if data.destination.ip() != self.peer {
+                    let allowed = if self.public_peers.is_empty() {
+                        data.destination.ip() == self.peer
+                    } else {
+                        data.proto == Protocol::Udp && self.public_peers.contains(&data.destination)
+                    };
+                    if !allowed {
+                        if !self.public_peers.is_empty() {
+                            self.ice_counts.rejected_tx =
+                                self.ice_counts.rejected_tx.saturating_add(1);
+                        }
                         continue;
                     }
                     if data.proto == Protocol::Tcp {
@@ -394,6 +551,9 @@ impl Link {
                             sleep_until(at.into()).await;
                         }
                         udp.send_to(&data.contents, data.destination).await?;
+                        if !self.public_peers.is_empty() {
+                            self.ice_counts.sent = self.ice_counts.sent.saturating_add(1);
+                        }
                     }
                 }
                 Output::Event(Event::IceConnectionStateChange(
@@ -554,6 +714,86 @@ mod tests {
         ] {
             assert!(video_offer(&bad).is_err());
         }
+    }
+
+    #[test]
+    fn public_ice_only_accepts_bounded_public_udp_reflexive_candidates() {
+        let sdp = concat!(
+            "a=candidate:1 1 udp 100 10.0.0.2 5000 typ srflx raddr 10.0.0.2 rport 5000\r\n",
+            "a=candidate:2 1 udp 100 8.8.8.8 5000 typ host\r\n",
+            "a=candidate:3 1 udp 100 8.8.8.8 5001 typ srflx raddr 10.0.0.2 rport 5000\r\n",
+            "a=candidate:3 1 udp 100 8.8.8.8 5001 typ srflx raddr 10.0.0.2 rport 5000\r\n",
+            "a=candidate:4 1 udp 100 1.1.1.1 5002 typ srflx raddr 10.0.0.2 rport 5000\r\n",
+            "a=candidate:5 1 udp 100 9.9.9.9 5003 typ srflx raddr 10.0.0.2 rport 5000\r\n",
+        );
+        let candidates = public_candidates(sdp);
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].addr(), "8.8.8.8:5001".parse().unwrap());
+        assert_eq!(candidates[1].addr(), "1.1.1.1:5002".parse().unwrap());
+    }
+
+    #[test]
+    fn public_ice_starts_checks_without_inbound_packets() {
+        // Simulation only: no socket is opened and no packet leaves this test.
+        let now = Instant::now();
+        let remote_base = "192.168.20.2:64272".parse().unwrap();
+        let remote_mapped = "8.8.8.8:64272".parse().unwrap();
+        let server_base = "192.168.3.242:8844".parse().unwrap();
+        let server_mapped = "1.1.1.1:8844".parse().unwrap();
+        let mut remote = RtcConfig::new().build(now);
+        remote.add_local_candidate(Candidate::host(remote_base, Protocol::Udp).unwrap());
+        remote.add_local_candidate(
+            Candidate::server_reflexive(remote_mapped, remote_base, Protocol::Udp).unwrap(),
+        );
+        let mut changes = remote.sdp_api();
+        changes.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+        let (offer, _) = changes.apply().unwrap();
+        let sdp = offer.to_sdp_string();
+        let candidates = public_candidates(&sdp);
+        assert_eq!(candidates.len(), 1);
+        let mut server = RtcConfig::new()
+            .set_ice_lite(false)
+            .set_stats_interval(Some(Duration::from_millis(150)))
+            .build(now);
+        server
+            .add_local_candidate(Candidate::host(server_base, Protocol::Udp).unwrap())
+            .unwrap();
+        server
+            .add_local_candidate(
+                Candidate::server_reflexive(server_mapped, server_base, Protocol::Udp).unwrap(),
+            )
+            .unwrap();
+        let _answer = server
+            .sdp_api()
+            .accept_offer(video_offer(&sdp).unwrap())
+            .unwrap();
+        begin_public_checks(&mut server, candidates).unwrap();
+        let mut sent = false;
+        for _ in 0..1000 {
+            match server.poll_output().unwrap() {
+                Output::Timeout(wake) => {
+                    if wake > now + Duration::from_secs(6) {
+                        eprintln!(
+                            "next timeout beyond test budget: {:?}, {:?}",
+                            wake.duration_since(now),
+                            server.last_timeout_reason()
+                        );
+                        break;
+                    }
+                    server.handle_input(Input::Timeout(wake)).unwrap();
+                }
+                Output::Transmit(packet) => {
+                    assert_eq!(packet.destination, remote_mapped);
+                    sent = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            sent,
+            "full ICE must produce an outgoing check without receiving a packet first"
+        );
     }
 
     #[test]

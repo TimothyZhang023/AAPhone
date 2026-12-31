@@ -685,6 +685,7 @@ SOFTWARE.
               <option value="webcodecs">WebCodecs</option>
               <option value="rtc">WebRTC (Auto)</option>
               <option value="rtc-udp">WebRTC (UDP)</option>
+              <option data-i18n value="rtc-stun">WebRTC (Public UDP · STUN)</option>
               <option value="rtc-tcp">WebRTC (TCP)</option>
             </select>
             <label data-i18n for="resolution">Resolution</label>
@@ -707,6 +708,10 @@ SOFTWARE.
             <p class="small" id="stream-details" role="status"></p>
             <p class="small" id="link-details" hidden></p>
             <p class="small" id="network-info" hidden></p>
+            <details id="rtc-diagnostic-panel" hidden>
+              <summary class="small" data-i18n>WebRTC diagnostics</summary>
+              <p class="small" id="rtc-diagnostics" role="status" hidden></p>
+            </details>
             <p class="small" id="mode-info"></p>
           </div>
           <h3 data-i18n class="dock-title">Audio</h3>

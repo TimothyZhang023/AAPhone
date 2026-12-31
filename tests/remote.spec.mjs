@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test'
 import { avcFixture } from './avc-fixture.mjs'
 import { hevcFixture } from './hevc-fixture.mjs'
 import { fileURLToPath } from 'node:url'
-import { readdirSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 
 const origin = 'https://remote.invalid:8843'
 // Static files only, with the same public directory as the embedded site.
@@ -169,6 +169,15 @@ async function fixture(
   await page.routeWebSocket('wss://remote.invalid:8843/api/stream**', async (ws) => {
     const params = new URL(ws.url()).searchParams
     requests.streams.push(Object.fromEntries(params))
+    if (params.get('transport') === 'stun') {
+      ws.onMessage((raw) => {
+        if (typeof raw === 'string' && raw.startsWith('v=0')) {
+          requests.publicOffer = raw
+          ws.send('rtc-timeout')
+        }
+      })
+      return
+    }
     ws.onMessage((raw) => {
       if (raw === 'keepalive' || /^paint:\d+$/.test(raw)) return
       if (raw === 'sync') {
@@ -892,6 +901,19 @@ test('iOS worker presents transferred frames and retains the final picture durin
     return route.fallback()
   })
   const { login, requests, sendVideo } = await fixture(page, { avc: true })
+  // Hosted Windows runners may have no hardware H.264 decoder. Exercise the
+  // real module worker, decoder and transferable VideoFrames using software.
+  const worker = readFileSync(new URL('../remote/decoder-worker.mjs', import.meta.url), 'utf8')
+  const serveWorker = (route) =>
+    route.fulfill({
+      contentType: 'text/javascript',
+      body: worker.replace(
+        "hardwareAcceleration: 'prefer-hardware'",
+        "hardwareAcceleration: 'prefer-software'",
+      ),
+    })
+  await page.context().route(origin + '/decoder-worker.mjs', serveWorker)
+  await page.route(origin + '/decoder-worker.mjs', serveWorker)
   const packets = await avcFixture(page)
   test.skip(!packets, 'The test runner has no H.264 encoder or MSE')
   await login(false)
@@ -2972,4 +2994,48 @@ test('web video preferences restore playback engine, codec, resolution, bitrate 
   await expect(page.locator('#fps-limit')).toHaveValue('30')
   await expect(page.locator('#bitrate')).toHaveValue('8')
   expect(requests.streams.at(-1)).toEqual({ size: '1080', fps: '30', codec: 'h265', mbps: '8' })
+})
+
+test('public UDP sends the gathered SDP and falls back once to WebSocket', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.RTCPeerConnection = class extends EventTarget {
+      constructor(config) {
+        super()
+        window.publicIceServers = config.iceServers
+        this.iceGatheringState = 'complete'
+      }
+      addTransceiver() {}
+      async createOffer() {
+        return { type: 'offer', sdp: 'v=0\r\na=rtpmap:96 H264/90000\r\n' }
+      }
+      async setLocalDescription(description) {
+        this.localDescription = {
+          ...description,
+          sdp:
+            description.sdp +
+            'a=candidate:1 1 udp 100 8.8.8.8 54321 typ srflx raddr 10.0.0.2 rport 54321\r\n',
+        }
+      }
+      close() {}
+    }
+  })
+  const { login, requests } = await fixture(page, { avc: true })
+  await login(false)
+  await page.click('#more')
+  await page.selectOption('#playback-backend', 'rtc-stun')
+  await expect.poll(() => !!requests.publicOffer).toBe(true)
+  expect(requests.publicOffer).toContain('typ srflx')
+  expect(await page.evaluate(() => window.publicIceServers[0].urls)).toContain(
+    'stun:stun.chat.bilibili.com:3478',
+  )
+  await expect
+    .poll(() => requests.streams.slice(-2).map((stream) => stream.transport || 'direct'))
+    .toEqual(['stun', 'direct'])
+  await expect(page.locator('#playback-backend')).toHaveValue('rtc-stun')
+  await expect(page.locator('#rtc-diagnostic-panel')).toBeVisible()
+  await expect(page.locator('#rtc-diagnostics')).not.toBeVisible()
+  await page.locator('#rtc-diagnostic-panel summary').click()
+  await expect(page.locator('#rtc-diagnostics')).toBeVisible()
+  await expect(page.locator('#rtc-diagnostics')).toContainText('8.8.8.8:54321')
+  await expect(page.locator('#rtc-diagnostics')).toContainText('SDP: offer sent')
 })

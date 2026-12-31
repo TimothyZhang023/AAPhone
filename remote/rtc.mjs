@@ -116,24 +116,108 @@ export function offersHevc() {
   }
 }
 
-// Receive-only. The only signalling connection is the site's authenticated
-// WebSocket. No microphone, camera, external ICE service or TURN account.
+// Only report current session's reflexive UDP candidate addresses and ports.
+// Never retain or display ICE credentials or raw SDP.
+export function reflexiveCandidates(sdp) {
+  return [
+    ...new Set(
+      (sdp || '').split(/\r?\n/).flatMap((line) => {
+        const fields = line.trim().split(/\s+/)
+        if (
+          !fields[0]?.startsWith('a=candidate:') ||
+          fields[2]?.toLowerCase() !== 'udp' ||
+          fields[6] !== 'typ' ||
+          fields[7] !== 'srflx' ||
+          !/^[0-9a-f:.]+$/i.test(fields[4] || '') ||
+          !/^\d{1,5}$/.test(fields[5] || '')
+        )
+          return []
+        return [fields[4] + ':' + fields[5]]
+      }),
+    ),
+  ].slice(0, 4)
+}
+
+// Receive-only. Signalling uses the authenticated WebSocket. Only explicit
+// public UDP mode uses the selected domestic STUN services; no TURN or media capture.
 export function receiveRtc(
   video,
   socket,
-  { hevc, automatic, present, fail, unreachable, received, stats },
+  {
+    hevc,
+    automatic,
+    publicUdp = false,
+    present,
+    fail,
+    unreachable,
+    received,
+    stats,
+    diagnostic = () => {},
+  },
 ) {
-  const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' })
+  const pc = new RTCPeerConnection({
+    iceServers: publicUdp
+      ? [
+          {
+            urls: [
+              'stun:stun.chat.bilibili.com:3478',
+              'stun:stun.douyucdn.cn:18000',
+              'stun:stun.hitv.com:3478',
+              'stun:stun.miwifi.com:3478',
+            ],
+          },
+        ]
+      : [],
+    bundlePolicy: 'max-bundle',
+  })
+  const note = (line) => {
+    if (publicUdp) diagnostic(line)
+  }
+  note('Browser: PeerConnection created')
+  if (publicUdp)
+    pc.onicecandidateerror = (event) =>
+      note('Browser STUN error: ' + event.errorCode + ' ' + (event.url || ''))
+  let statsTimer
+  async function iceCounters() {
+    if (closed || !pc.getStats) return
+    try {
+      const reports = await pc.getStats()
+      if (closed) return
+      const pairs = [...reports.values()].filter((r) => r.type === 'candidate-pair')
+      const sum = (key) => pairs.reduce((n, pair) => n + (Number.isFinite(pair[key]) ? pair[key] : 0), 0)
+      note(
+        'Browser ICE counters: pairs=' +
+          pairs.length +
+          ' req-tx=' +
+          sum('requestsSent') +
+          ' req-rx=' +
+          sum('requestsReceived') +
+          ' resp-tx=' +
+          sum('responsesSent') +
+          ' resp-rx=' +
+          sum('responsesReceived'),
+      )
+    } catch {
+      /* unsupported stats */
+    }
+    if (!closed && ['new', 'checking'].includes(pc.iceConnectionState))
+      statsTimer = setTimeout(iceCounters, 700)
+  }
+  let firstShown = false
   let closed = false,
     answered = false,
     tcp = false
-  let callback, disconnected, checking, incoming, stopWatching, firstFrame
+  let callback, disconnected, checking, incoming, stopWatching, firstFrame, finishGather
   const error = (reason) => {
     if (!closed) fail(reason)
   }
   const countFrames = presentedFrames(video)
   function shown(metadata) {
     if (!closed && video.videoWidth && video.videoHeight) {
+      if (!firstShown) {
+        firstShown = true
+        note('Video: first frame received')
+      }
       clearTimeout(checking)
       clearTimeout(firstFrame)
       video.onloadeddata = null
@@ -178,6 +262,7 @@ export function receiveRtc(
   pc.oniceconnectionstatechange = () => {
     if (closed) return
     clearTimeout(disconnected)
+    note('Browser ICE: ' + pc.iceConnectionState)
     if (['connected', 'completed'].includes(pc.iceConnectionState)) clearTimeout(checking)
     if (pc.iceConnectionState === 'failed') unreachable()
     if (pc.iceConnectionState === 'disconnected')
@@ -191,9 +276,37 @@ export function receiveRtc(
     if (!expected.test(description.sdp))
       return error(t('WebRTC codec unavailable') + ' ' + (hevc ? 'H.265' : 'H.264'))
     await pc.setLocalDescription(description)
-    if (!closed && socket.readyState === WebSocket.OPEN) socket.send(description.sdp)
+    if (publicUdp && pc.iceGatheringState !== 'complete') {
+      await new Promise((resolve) => {
+        const completed = () => {
+          if (pc.iceGatheringState === 'complete') finishGather?.()
+        }
+        const timer = setTimeout(() => finishGather?.(), 2800)
+        finishGather = () => {
+          clearTimeout(timer)
+          pc.removeEventListener('icegatheringstatechange', completed)
+          finishGather = undefined
+          resolve()
+        }
+        pc.addEventListener('icegatheringstatechange', completed)
+        completed()
+      })
+    }
+    if (closed || socket.readyState !== WebSocket.OPEN) return
+    const sdp = publicUdp ? pc.localDescription?.sdp : description.sdp
+    if (publicUdp) {
+      const candidates = reflexiveCandidates(sdp)
+      note('Browser STUN (' + pc.iceGatheringState + '): ' + (candidates.join(', ') || 'none'))
+      if (!candidates.length) return unreachable(t('No browser UDP STUN candidate'))
+      note('SDP: offer sent')
+    }
+    if (!sdp) return unreachable()
+    socket.send(sdp)
   }
-  socket.onopen = () => void offer().catch(() => error(t('Browser cannot start WebRTC')))
+  socket.onopen = () => {
+    note('WSS: connected')
+    void offer().catch(() => error(t('Browser cannot start WebRTC')))
+  }
   return {
     transport(path) {
       tcp = path === 'tcp'
@@ -201,17 +314,28 @@ export function receiveRtc(
     answer(sdp) {
       if (closed || answered) return
       answered = true
+      note('Server STUN: ' + (reflexiveCandidates(sdp).join(', ') || 'none'))
+      note('SDP: answer received')
+      if (publicUdp) statsTimer = setTimeout(iceCounters, 500)
       // Bound the connectivity check only. Low frame rates after a successful
       // handshake, including a completely still phone, are not a timeout.
-      checking = setTimeout(() => {
-        if (!closed && ['new', 'checking'].includes(pc.iceConnectionState)) unreachable()
-      }, 4800)
+      checking = setTimeout(
+        () => {
+          if (!closed && ['new', 'checking'].includes(pc.iceConnectionState)) {
+            note('Browser ICE: timed out (' + pc.iceConnectionState + ')')
+            unreachable()
+          }
+        },
+        publicUdp ? 6500 : 4800,
+      )
       pc.setRemoteDescription({ type: 'answer', sdp }).catch(() => error(t('WebRTC negotiation failed')))
     },
     close() {
       if (closed) return
       closed = true
       stopWatching?.()
+      clearTimeout(statsTimer)
+      finishGather?.()
       clearTimeout(disconnected)
       clearTimeout(checking)
       clearTimeout(firstFrame)

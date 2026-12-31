@@ -285,7 +285,7 @@ pub(super) async fn session(
         let result = tokio::select! {
             _ = app.shutdown.cancelled() => return,
             _ = grant.ended() => return,
-            result = timeout(Duration::from_secs(8), rtc::Link::open(&mut socket, peer, &app.rtc_tcp)) => result,
+            result = timeout(Duration::from_secs(if peer.transport == Some(rtc::Transport::Stun) { 14 } else { 8 }), rtc::Link::open(&mut socket, peer, &app.rtc_tcp)) => result,
         };
         match result {
             Ok(Ok(link)) if app.target().await.is_ok() => Some(link),

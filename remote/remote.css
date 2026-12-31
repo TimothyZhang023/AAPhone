@@ -634,6 +634,10 @@ dialog .title h2 {
 #tools .small {
   overflow-wrap: anywhere;
 }
+#rtc-diagnostics {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 #tools #audio-retry {
   min-height: 36px;
 }

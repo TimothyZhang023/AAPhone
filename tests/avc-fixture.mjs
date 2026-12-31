@@ -36,8 +36,18 @@ export async function avcFixture(page) {
       output(chunk) {
         const data = new Uint8Array(chunk.byteLength)
         chunk.copyTo(data)
-        if (chunk.timestamp === 0) send(0x40, data)
-        send(chunk.type === 'key' ? 0x20 : 0, data, chunk.timestamp)
+        // scrcpy sends the parameter sets separately. Including the first IDR
+        // in the config would prepend an extra picture to every keyframe.
+        let start = 0
+        if (chunk.type === 'key') {
+          const idr = data.findIndex(
+            (b, i) => (b & 31) === 5 && data[i - 1] === 1 && data[i - 2] === 0 && data[i - 3] === 0,
+          )
+          if (idr < 0) throw new Error('Missing Annex B IDR in H.264 fixture')
+          start = idr - (data[idr - 4] === 0 ? 4 : 3)
+          if (chunk.timestamp === 0) send(0x40, data.subarray(0, start))
+        }
+        send(chunk.type === 'key' ? 0x20 : 0, data.subarray(start), chunk.timestamp)
       },
       error(e) {
         failed = e

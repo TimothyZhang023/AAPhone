@@ -432,7 +432,11 @@ async fn websocket(
         stream::Adaptation::Bitrate
     };
     let endpoint = options.rtc.as_ref().map(|_| rtc::Endpoint {
-        local: peer.local,
+        local: if options.transport == Some(rtc::Transport::Stun) {
+            app.network.ip.into()
+        } else {
+            peer.local
+        },
         peer: peer.ip,
         port: peer.port,
         codec: options.codec,
@@ -501,6 +505,7 @@ mod tests {
         assert_eq!(parse("codec=h265&adaptive=1"), parse("codec=h265"));
         assert_eq!(parse("rtc=1"), parse(""));
         assert_eq!(parse("rtc=1&transport=tcp"), parse(""));
+        assert_eq!(parse("rtc=1&transport=stun"), parse(""));
         assert_eq!(parse("rtc=1&transport=udp&codec=h265"), parse("codec=h265"));
         for bad in [
             "rtc=0",

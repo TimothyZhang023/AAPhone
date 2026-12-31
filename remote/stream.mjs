@@ -28,11 +28,12 @@ export function openStream(
     unavailable,
     reconnect,
     engine = () => {},
+    diagnostic = () => {},
   },
 ) {
   const hevc = format === 'h265'
   const name = hevc ? 'H.265' : 'H.264'
-  const rtcMode = !jpeg && ['rtc', 'rtc-udp', 'rtc-tcp'].includes(backend)
+  const rtcMode = !jpeg && ['rtc', 'rtc-udp', 'rtc-tcp', 'rtc-stun'].includes(backend)
   if (rtcMode && (typeof RTCPeerConnection !== 'function' || (hevc && !offersHevc())))
     throw localizedError(() => t('WebRTC codec unavailable'))
   const hasWebCodecs = typeof VideoDecoder === 'function'
@@ -105,7 +106,7 @@ export function openStream(
   }
   function waitForFrame(message) {
     clearTimeout(deadline)
-    deadline = setTimeout(() => fail(message), 10000)
+    deadline = setTimeout(() => fail(message), backend === 'rtc-stun' ? 16000 : 10000)
   }
   function rendered() {
     shown = true
@@ -331,6 +332,8 @@ export function openStream(
   const rtc = rtcMode
     ? receiveRtc(native, socket, {
         hevc,
+        publicUdp: backend === 'rtc-stun',
+        diagnostic,
         automatic: !mbps,
         present: (w, h, frames) => {
           rendered()
@@ -338,7 +341,7 @@ export function openStream(
           present(w, h, 'live', true, frames)
         },
         fail,
-        unreachable: () => fail(() => t('WebRTC connection unavailable')),
+        unreachable: (reason) => fail(() => reason || t('WebRTC connection unavailable')),
         received: (bytes) => rate.received(bytes || 0),
         stats: (sample, rtt) => {
           if (Number.isFinite(rtt)) link.timing(rtt * 1000)
@@ -368,6 +371,10 @@ export function openStream(
   }
   socket.onmessage = ({ data }) => {
     if (closed) return
+    if (backend === 'rtc-stun' && typeof data === 'string' && data.startsWith('rtc-stage:')) {
+      diagnostic(data.slice(10, 160))
+      return
+    }
     if (data === 'rtc-timeout') return fail(() => t('WebRTC negotiation timed out'))
     if (rtc && typeof data === 'string' && data.startsWith('v=0')) return rtc.answer(data)
     if (data === 'unavailable') return fail(() => t("The phone couldn't start {0} encoding", name))

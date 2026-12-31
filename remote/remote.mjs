@@ -33,6 +33,28 @@ const link = linkStats($('delivery'), $('protocol'), $('rtt'), $('link-details')
 const rate = frameRate($('fps'), $('bandwidth'), link.render)
 const details = $('stream-details')
 const network = $('network-info')
+const rtcDiagnostics = $('rtc-diagnostics')
+const rtcDiagnosticPanel = $('rtc-diagnostic-panel')
+let rtcDiagnosticLines = []
+function recordRtcDiagnostic(line) {
+  if (!line || rtcDiagnosticLines.includes(line)) return
+  for (const prefix of ['Server UDP counters:', 'Browser ICE counters:']) {
+    if (line.startsWith(prefix))
+      rtcDiagnosticLines = rtcDiagnosticLines.filter((v) => !v.startsWith(prefix))
+  }
+  rtcDiagnosticLines.push(line)
+  rtcDiagnosticLines = rtcDiagnosticLines.slice(-20)
+  rtcDiagnosticPanel.hidden = false
+  rtcDiagnostics.hidden = false
+  rtcDiagnostics.textContent = rtcDiagnosticLines.join('\n')
+}
+function clearRtcDiagnostics() {
+  rtcDiagnosticLines = []
+  rtcDiagnosticPanel.open = false
+  rtcDiagnosticPanel.hidden = true
+  rtcDiagnostics.hidden = true
+  rtcDiagnostics.textContent = ''
+}
 let effectiveMbps = 0
 let activeEngine = 'WebCodecs'
 const quality = $('quality')
@@ -261,6 +283,7 @@ function reset(message) {
 }
 
 function signedOut(message = '') {
+  clearRtcDiagnostics()
   panel.disconnect()
   sound.stop()
   reset('')
@@ -438,8 +461,22 @@ async function start() {
   }
 }
 
-function live(jpeg) {
+function live(jpeg, fallback = false) {
   const format = codec()
+  const backend = fallback ? 'auto' : playbackBackend.value
+  const publicUdp = backend === 'rtc-stun'
+  const sessionGeneration = generation
+  if (!fallback) clearRtcDiagnostics()
+  if (publicUdp) recordRtcDiagnostic('WSS: connecting')
+  const failed = (reason) => {
+    if (sessionGeneration !== generation) return
+    if (publicUdp) {
+      recordRtcDiagnostic(t('Failed: {0}', messageText(reason)))
+      reset(() => t('Public UDP unavailable, switching to WebSocket'))
+      toast(t('Public UDP unavailable, switching to WebSocket'))
+      live(jpeg, true)
+    } else unavailable(reason)
+  }
   const hevc = format === 'h265'
   let changingSize = false
   function report(data, player) {
@@ -493,7 +530,7 @@ function live(jpeg) {
         fps: Number(fpsLimit.value),
         adaptive: adaptiveSize.checked && !adaptiveSize.disabled,
         mbps: Number(bitrate.value),
-        backend: playbackBackend.value,
+        backend,
         appleMobile,
       },
       {
@@ -508,12 +545,13 @@ function live(jpeg) {
         videoTime: sound.video,
         resize,
         report,
-        unavailable,
-        reconnect,
+        diagnostic: publicUdp ? recordRtcDiagnostic : undefined,
+        unavailable: failed,
+        reconnect: publicUdp ? failed : reconnect,
       },
     )
   } catch (e) {
-    unavailable(e)
+    failed(e)
   }
 }
 

@@ -113,7 +113,7 @@ npm test
 npm run test:ui
 ```
 
-MCP 测试使用临时数据库和无效 ADB 路径。Playwright 在设备接口处模拟手机，使用合成画面，Windows 默认使用 Edge。可通过 `AAPHONE_BROWSER` 选择已安装的浏览器通道。
+MCP 测试使用临时数据库和无效 ADB 路径。Playwright 在设备接口处模拟手机，使用合成画面，Windows 默认使用 Edge。可通过 `AAPHONE_BROWSER` 选择已安装的浏览器通道。若 Windows 保留了 1421 端口，可在检查前将 `AAPHONE_TEST_PORT` 设为空闲端口，例如 `34121`。
 
 调试时可用 `AAPHONE_DATA_DIR` 指向独立的数据库目录。桌面与 MCP 需指向同一目录才能共享设备选择和通知记录。插件安装位置仍用系统默认目录。运行 Node 测试时可用 `AAPHONE_MCP_BIN` 指向指定的 MCP 可执行文件。
 
