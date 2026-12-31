@@ -1,7 +1,6 @@
 // English source strings are the fallback. Only app-owned labels are translated.
 export const chinese = {
   'WebRTC diagnostics': 'WebRTC \u8fde\u63a5\u8bca\u65ad',
-  'Failed: {0}': '\u5931\u8d25\uff1a{0}',
   'No browser UDP STUN candidate': '\u6d4f\u89c8\u5668\u672a\u6536\u96c6\u5230 UDP STUN \u5019\u9009',
   'Saved region restored. Check the screen, then start.':
     '\u5df2\u6062\u590d\u4e0a\u6b21\u533a\u57df\uff0c\u786e\u8ba4\u76ee\u6807\u754c\u9762\u540e\u518d\u5f00\u59cb\u3002',
@@ -54,6 +53,10 @@ export const chinese = {
   'WebRTC connection unavailable': 'WebRTC \u8fde\u63a5\u4e0d\u53ef\u7528',
   WebRTC: 'WebRTC',
   'WebRTC (Public UDP · STUN)': 'WebRTC（公网 UDP · STUN）',
+  'Use public UDP for this page? External STUN servers will see the public IP address and port of this browser and the sharing computer.':
+    '为本页面启用公网 UDP？外部 STUN 服务器会看到本浏览器和分享电脑的公网 IP 和端口。',
+  'Allow public UDP under LAN access on the computer first.':
+    '请先在电脑的「局域网访问」中允许公网 UDP。',
   'Public UDP unavailable, switching to WebSocket': '公网 UDP 不可用，切换到 WebSocket',
 
   'Playback engine': '\u64ad\u653e\u5f15\u64ce',

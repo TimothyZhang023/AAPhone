@@ -1,6 +1,9 @@
 [package]
 name = "aaphone-mcp"
 version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Local MCP server for authorized Android screen control and notifications over ADB"
 edition.workspace = true
 rust-version.workspace = true
 

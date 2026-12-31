@@ -52,7 +52,7 @@ Linux 使用 WebKitGTK 4.1，托盘依赖 AppIndicator，凭据存储依赖 Secr
 
 ## GitHub Actions
 
-向 `main` 推送、创建或更新 PR，或在 [Actions → CI](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) 手动运行。在主分支上，Android 任务先完成签名，Windows 任务验证证书后将 APK 打入桌面包。四个 Linux 和 macOS 构建核对同一份 APK 的 SHA-256。升级时选择 `main` 上成功运行的 `release` 产物。
+向 `main` 推送、创建或更新 PR，或在 [Actions → CI](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) 手动运行。上游主分支先在不具备签名权限的环境中用 Gradle 构建并测试未签名 APK。新运行器按产物 ID 下载、核对 SHA-256，再在 `android-release` 中签名。签名任务不运行 Gradle，也不恢复项目缓存。Windows 验证证书后打包，四个 Linux 和 macOS 构建核对同一份 APK 的摘要。升级时选择 `main` 上成功运行的 `release` 产物。`internal-unsigned` 仅供签名流程传递文件，保留一天。
 
 | 平台                | 运行器             | 输出目录           | 安装包   |
 | ------------------- | ------------------ | ------------------ | -------- |
@@ -136,6 +136,10 @@ MCP 测试使用临时数据库和无效 ADB 路径。Playwright 在设备接口
 | 文档与打包 | 每篇英文说明配套 `.zh-CN.md` 中文版。在 `scripts/plugin-files.json` 的 `portableDocs` 更新清单。执行 `npm test`，发行构建后再执行 `./scripts/check-artifacts.ps1`。 |
 
 ### 版本与依赖
+
+准备好 Cargo 缓存和 npm 依赖后，运行 `node scripts/notices.mjs --check`。可设置 `CARGO_BUILD_TARGET` 检查其他目标平台。逐项核对新增许可和包中缺少的上游声明，将对应版本的补充文本登记到 `third-party/manifest.json`。生成脚本读取嵌套的许可目录，并附上 MPL 组件的源码链接。参阅[分发前检查](compliance.zh-CN.md#分发前检查)。
+
+发布构建会重映射源码路径，并在打包前检查可执行文件中是否含本机路径。CI 仓库权限保持只读，第三方 Action 固定到提交哈希。两个发布环境仅允许 `main`，工作流和签名改动在合入前单独复核。
 
 桌面、前端、Rust 工作区、Android 与两份本地插件清单同步版本，递增 Android `versionCode`。账号插件独立版本化。保留依赖锁文件、Gradle Wrapper 和校验值。
 

@@ -14,17 +14,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Only release builds enter the main-only environment. The Android secrets
-  # are supplied to a single step, after Gradle has exited.
-  android:
-    name: Android · Sign release
+  # Gradle and its plugins run without access to signing credentials.
+  android_build:
+    name: Android · Build and test
     if: github.repository == 'TimothyZhang023/AAPhone' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: windows-2025
-    environment: android-release
     timeout-minutes: 25
     outputs:
-      artifact: ${{ steps.apk.outputs.artifact-id }}
-      digest: ${{ steps.sign.outputs.digest }}
+      artifact: ${{ steps.unsigned.outputs.artifact-id }}
+      digest: ${{ steps.build.outputs.digest }}
     defaults:
       run:
         shell: pwsh
@@ -44,11 +42,74 @@ jobs:
             android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Build and test unsigned release
+        id: build
         env:
           GRADLE_OPTS: -Dorg.gradle.daemon=false
         run: |
           ./scripts/ci-android-sdk.ps1
           ./scripts/build-android.ps1 -Check -Signing PrepareRelease
+          "digest=$((Get-FileHash -LiteralPath android/app/build/outputs/apk/release/app-release-unsigned.apk).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
+      - name: Transfer only the unsigned APK to the signer
+        id: unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: internal-unsigned-${{ github.run_number }}-${{ github.run_attempt }}
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  android:
+    name: Android · Sign release
+    needs: android_build
+    if: github.repository == 'TimothyZhang023/AAPhone' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: windows-2025
+    environment: android-release
+    timeout-minutes: 10
+    outputs:
+      artifact: ${{ steps.apk.outputs.artifact-id }}
+      digest: ${{ steps.sign.outputs.digest }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitattributes
+            /LICENSE
+            /NOTICE
+            /package.json
+            /android/release-cert.sha256
+            /android/app/build.gradle
+            /scripts/env.ps1
+            /scripts/ci-android-sdk.ps1
+            /scripts/android-signing.ps1
+            /scripts/sign-android.ps1
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Retrieve the unsigned APK by immutable artifact ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.android_build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/unsigned
+
+      - name: Check the unsigned APK before signing
+        env:
+          EXPECTED_DIGEST: ${{ needs.android_build.outputs.digest }}
+        run: |
+          ./scripts/ci-android-sdk.ps1
+          $apk = "$env:RUNNER_TEMP/unsigned/app-release-unsigned.apk"
+          if ((Get-FileHash -LiteralPath $apk).Hash.ToLowerInvariant() -cne $env:EXPECTED_DIGEST) { throw 'Unexpected unsigned APK digest.' }
+          $folder = New-Item -ItemType Directory -Path android/app/build/outputs/apk/release -Force
+          Copy-Item -LiteralPath $apk -Destination $folder.FullName
 
       - name: Sign and verify the pinned Android certificate
         id: sign
@@ -71,8 +132,10 @@ jobs:
 
   windows:
     name: Windows x64 · Tauri and MCP
-    needs: android
-    if: ${{ !cancelled() && (needs.android.result == 'success' || needs.android.result == 'skipped') }}
+    needs: [android_build, android]
+    if: >-
+      ${{ !cancelled() && ((needs.android_build.result == 'success' && needs.android.result == 'success') ||
+      (needs.android_build.result == 'skipped' && needs.android.result == 'skipped')) }}
     runs-on: windows-2025
     outputs:
       verified: ${{ steps.packages.outputs.artifact-id }}

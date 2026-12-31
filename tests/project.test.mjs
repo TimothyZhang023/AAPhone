@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync, readdirSync, existsSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { posix } from 'node:path'
 import { createHash } from 'node:crypto'
 
@@ -9,6 +10,60 @@ const json = (path) => JSON.parse(read(path))
 const version = json('package.json').version
 const local = 'plugins/aaphone/'
 const dots = 'plugins/aaphone-dots/'
+
+test(
+  'the published tree excludes private data, signing files and build output',
+  { skip: !existsSync('.git') },
+  () => {
+    const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8', windowsHide: true }).split(
+      '\0',
+    )
+    const privatePaths = [
+      /(^|\/)(?:\.tools|\.gradle|target|out|dist|node_modules|xcuserdata|test-results|playwright-report)\//i,
+      /(^|\/)(?:adbkey(?:\.pub)?|\.env(?!\.example$)(?:\..*)?|(?:local|signing|key|keystore|secrets)\.properties)$/i,
+      /\.(?:p8|p12|pfx|pem|jks|key|dpapi|mobileprovision|provisionprofile|pkcs12|keystore|jceks|keychain-db|sqlite3?(?:-.*)?|db(?:-.*)?|log|har|pcap(?:ng)?|apk|aab|ipa|exe|dmp)$/i,
+    ]
+    const count = files.filter((file) => privatePaths.some((rule) => rule.test(file))).length
+    assert.equal(count, 0, 'Review the Git index for local-only files. File names omitted for privacy.')
+  },
+)
+
+test('first-party license metadata and packaged legal assets agree', () => {
+  assert.equal(json('package.json').license, 'Apache-2.0')
+  assert.equal(json('package-lock.json').packages[''].license, 'Apache-2.0')
+  assert.match(read('Cargo.toml'), /^license = "Apache-2.0"$/m)
+  for (const folder of ['crates/core', 'crates/mcp', 'src-tauri']) {
+    assert.match(read(folder + '/Cargo.toml'), /^license\.workspace = true$/m)
+  }
+  assert.match(read('LICENSE'), /Apache License\s+Version 2\.0, January 2004/)
+  assert.match(read('LICENSE'), /END OF TERMS AND CONDITIONS/)
+  assert.match(read('NOTICE'), /Independent JPEG Group/)
+  const manifest = json('scripts/plugin-files.json')
+  const desktop = json('src-tauri/tauri.conf.json').bundle
+  assert.equal(desktop.license, 'Apache-2.0')
+  for (const file of ['LICENSE', 'NOTICE']) {
+    assert.ok(manifest.portableDocs.includes(file))
+    assert.ok(manifest.dots.includes('assets/' + file + '.txt'))
+    assert.equal(desktop.resources['../' + file], file)
+    assert.equal(json('scripts/installer.json').bundle.resources['../' + file], file)
+    assert.ok(read('android/app/build.gradle').includes('rootProject.file("../' + file + '")'))
+  }
+  const labels = new Set()
+  const lock = read('Cargo.lock')
+  for (const item of json('third-party/manifest.json')) {
+    assert.match(item.source, /^https:\/\//)
+    assert.match(item.file, /^[\w.-]+\.txt$/)
+    assert.ok(read('third-party/' + item.file).trim())
+    for (const label of item.packages) {
+      const [name, ver] = label.split(' ')
+      assert.ok(
+        !labels.has(label) && lock.includes('name = "' + name + '"\nversion = "' + ver + '"'),
+        label,
+      )
+      labels.add(label)
+    }
+  }
+})
 
 test('Android, desktop, Rust, local plugin and lock file versions agree', () => {
   const android = read('android/app/build.gradle')
@@ -37,7 +92,18 @@ test('Android, desktop, Rust, local plugin and lock file versions agree', () => 
 
 test('only trusted main runs can access the Android release signer', () => {
   const workflow = read('.github/workflows/ci.yml')
+  const build = workflow.slice(workflow.indexOf('  android_build:\n'), workflow.indexOf('  android:\n'))
+  assert.match(build, /build-android\.ps1 -Check -Signing PrepareRelease/)
+  assert.doesNotMatch(build, /secrets\.|environment:/)
   const android = workflow.slice(workflow.indexOf('  android:\n'), workflow.indexOf('  windows:\n'))
+  assert.match(android, /needs: android_build/)
+  assert.match(android, /artifact-ids: .*needs\.android_build\.outputs\.artifact/)
+  assert.match(android, /EXPECTED_DIGEST: .*needs\.android_build\.outputs\.digest/)
+  assert.doesNotMatch(android, /build-android\.ps1|gradlew|cache:|actions\/cache/)
+  assert.match(
+    workflow,
+    /needs\.android_build\.result == 'skipped' && needs\.android\.result == 'skipped'/,
+  )
   assert.match(android, /environment: android-release/)
   assert.match(android, /github\.ref == 'refs\/heads\/main'/)
   assert.match(android, /github\.event_name == 'push'/)
@@ -66,6 +132,31 @@ test('only trusted main runs can access the Android release signer', () => {
   const gradle = read('android/app/build.gradle')
   assert.ok(!/storeFile|storePassword|keyPassword|keyAlias|\.jks\b/.test(gradle))
   assert.match(gradle, /signingConfig = signingConfigs.debug/)
+})
+
+test('repository workflows pin actions and isolate Apple credentials', () => {
+  const workflows = readdirSync('.github/workflows').filter((name) => /\.ya?ml$/.test(name))
+  for (const name of workflows) {
+    const source = read('.github/workflows/' + name)
+    assert.doesNotMatch(
+      source,
+      /pull_request_target|permissions:\s*write-all|persist-credentials:\s*true/,
+    )
+    for (const [, action] of source.matchAll(/uses:\s*(\S+)/g)) {
+      assert.match(action, /@[a-f0-9]{40}$/)
+    }
+    for (const step of source
+      .split(/\n\s+- (?:uses|name):/)
+      .filter((value) => value.includes('actions/checkout@'))) {
+      assert.match(step, /persist-credentials:\s*false/)
+    }
+    if (name === 'apple-access.yml') {
+      assert.match(source, /permissions: \{\}/)
+      assert.match(source, /environment: apple-release/)
+      assert.match(source, /github\.ref == 'refs\/heads\/main'/)
+      assert.doesNotMatch(source, /uses:|pull_request:|push:|schedule:/)
+    } else assert.doesNotMatch(source, /secrets\.APPLE_/)
+  }
 })
 
 test('isolated Dots skill and native skill match their directories and invocation examples', () => {
@@ -163,7 +254,7 @@ test('vendored scrcpy server and Gradle bootstrap match the pinned files', () =>
     ],
     [
       'android/gradle/wrapper/gradle-wrapper.jar',
-      '7d3a4ac4de1c32b59bc6a4eb8ecb8e612ccd0cf1ae1e99f66902da64df296172',
+      'ad16bca46cb71bb5887c546860d93992aeee35c1fdaf4a242b0a612375d937e0',
     ],
   ]) {
     assert.equal(createHash('sha256').update(readFileSync(path)).digest('hex'), expected, path)
@@ -171,6 +262,6 @@ test('vendored scrcpy server and Gradle bootstrap match the pinned files', () =>
   assert.equal(read(local + 'assets/scrcpy-LICENSE.txt'), read('crates/core/assets/scrcpy-LICENSE.txt'))
   assert.match(
     read('android/gradle/wrapper/gradle-wrapper.properties'),
-    /^distributionSha256Sum=[a-f0-9]{64}$/m,
+    /^distributionSha256Sum=a74b0d619ee5e00f660528209c00d653b176ff2bdd98f449573c5817c74cb8ff$/m,
   )
 })

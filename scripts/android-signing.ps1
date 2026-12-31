@@ -78,6 +78,20 @@ function Assert-AndroidApk {
         ($details -match '^application-debuggable')) {
         throw 'Unexpected Android package, version or debug flag.'
     }
+    $archive = [IO.Compression.ZipFile]::OpenRead($apk)
+    try {
+        foreach ($file in 'LICENSE', 'NOTICE') {
+            $entry = $archive.GetEntry("assets/$file")
+            if (!$entry) { throw "Missing Android asset $file." }
+            $stream = $entry.Open()
+            try {
+                $hash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
+            } finally { $stream.Dispose() }
+            if ($hash -ne (Get-FileHash -LiteralPath "$PSScriptRoot/../$file" -Algorithm SHA256).Hash) {
+                throw "Android asset $file does not match the source."
+            }
+        }
+    } finally { $archive.Dispose() }
     $role = if ($Development) { 'development' } else { 'release' }
     Write-Host "Verified Android $version ($code), $role certificate SHA-256 $digest"
 }

@@ -54,6 +54,9 @@ foreach ($name in $localPluginFiles) {
     $portable["plugins/aaphone/$name"] = $local[$name]
 }
 $dots = [ordered]@{}
+foreach ($file in 'LICENSE', 'NOTICE') {
+    Copy-Item -LiteralPath "$root/$file" -Destination "$root/plugins/aaphone-dots/assets/$file.txt" -Force
+}
 foreach ($name in $dotsPluginFiles) {
     $dots[$name] = "$root/plugins/aaphone-dots/$name"
 }

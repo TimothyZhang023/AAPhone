@@ -52,7 +52,7 @@ Linux uses WebKitGTK 4.1, AppIndicator for the tray and Secret Service for crede
 
 ## GitHub Actions
 
-Pushes to `main`, opening or updating a pull request and manual runs from [Actions → CI](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) start the workflow. On the main branch, the Android job signs the APK first. The Windows build verifies its certificate and packages it with the desktop app. The four Linux and macOS builds verify the same APK digest. For upgrades, select a successful `main` run and download the `release` artifacts.
+Pushes to `main`, opening or updating a pull request and manual runs from [Actions → CI](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) start the workflow. On the upstream main branch, Gradle builds and tests an unsigned APK without signing permissions. A fresh runner downloads that artifact by ID, checks its SHA-256 and signs it in `android-release`. It runs no Gradle tasks and restores no project cache. Windows checks the signing certificate before packaging. Four Linux and macOS builds verify the same APK digest. For upgrades, download the `release` artifact of a successful `main` run. The one-day `internal-unsigned` transfer is for the signer only.
 
 | Target              | Runner             | Output             | Installer |
 | ------------------- | ------------------ | ------------------ | --------- |
@@ -136,6 +136,10 @@ Set `AAPHONE_DATA_DIR` to isolate a test database. Desktop and MCP need the same
 | Docs and packages   | Pair each English page with `.zh-CN.md`. Update `portableDocs` in `scripts/plugin-files.json`. Run `npm test` and, after a release build, `./scripts/check-artifacts.ps1`.                           |
 
 ### Versions and dependencies
+
+Run `node scripts/notices.mjs --check` with a populated Cargo cache and npm dependencies. Set `CARGO_BUILD_TARGET` to check another target. Review each new license and any upstream notice missing from the package. Record version-specific supplements in `third-party/manifest.json`. The generator reads nested license directories and includes the source URLs of MPL-covered crates. See [distribution checks](compliance.md#before-distribution).
+
+Build scripts remap source paths for release binaries and check for local paths before packaging. For CI, keep repository permissions read-only, pin actions to commit hashes, restrict both release environments to `main` and review workflow and signing changes before merging.
 
 Keep the desktop, frontend, Rust workspace, Android and both local plugin manifests at the same version. Increment Android `versionCode`. The account plugin has an independent version. Keep dependency locks, Gradle Wrapper and checksums.
 

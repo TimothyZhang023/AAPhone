@@ -1,14 +1,22 @@
-# AAPhone for ChatGPT Dots
+# AAPhone · Android Screen Mirroring, Control & MCP
 
 **English** · [简体中文](README.zh-CN.md)
 
-Ask your Dot to check your Android phone's battery, open an app or wait for the next calendar reminder. **AAPhone runs the task on a computer you authorize.** You can also mirror and control your phone directly from the desktop app or a browser on your network.
+[![CI](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml)
+[![Apache 2.0](docs/assets/license.svg)](LICENSE)
+[![Windows · macOS · Linux](docs/assets/platforms.svg)](#download)
+[![Android 8.0+](docs/assets/android.svg)](docs/guide.md#notification-sync)
+[![MCP · stdio](docs/assets/mcp.svg)](docs/mcp.md)
 
-> Wait up to five minutes for a Calendar notification about the design review. Tell me only the time and title.
+Mirror your Android screen on **Windows, macOS or Linux**. Type with your keyboard, drag to swipe and search notifications without picking up your phone. AAPhone connects over USB or wireless ADB. You can also open the remote in a browser or give Codex and ChatGPT Dots access through the local MCP server.
 
-[Connect a Dot](docs/mcp.md#connect-a-dot) · [User guide](docs/guide.md) · [Architecture](docs/architecture.md) · [Tools and MCP](docs/mcp.md) · [Build and test](docs/development.md) · [Desktop roadmap](docs/tauri.md)
+**[Download](https://github.com/TimothyZhang023/AAPhone/releases)** · [Quick start](#mirror-your-first-phone) · [User guide](docs/guide.md) · [MCP tools](docs/mcp.md) · [Build](docs/development.md) · [Contribute](CONTRIBUTING.md)
 
-## Choose how to use AAPhone
+![AAPhone desktop showing Android screen mirroring, device controls and a searchable notification inbox](docs/assets/desktop.png)
+
+_Snapshot mode with a simulated phone and sample notifications. The desktop app works without an AI account._
+
+## What you can do
 
 | Goal                                     | What you need                                                                                                                                                                   |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -18,9 +26,15 @@ Ask your Dot to check your Android phone's battery, open an app or wait for the 
 | Use ChatGPT Dots                         | Install the [local plugin](docs/mcp.md#install-the-plugin) on your Windows PC. Enable AAPhone for ChatGPT Dots, allow that PC in **Computers** and keep ChatGPT desktop online. |
 | Use Codex locally                        | Enable `aaphone@aaphone-local` and start a new session with `$android-phone`.                                                                                                   |
 
+After [connecting a Dot](docs/mcp.md#connect-a-dot), try this with notification sync enabled.
+
+> Wait up to five minutes for a Calendar notification about the design review. Tell me only the time and title.
+
 ## Download
 
-Sign in to GitHub, open a successful [Actions run](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) on `main` and download your platform’s `release` archive from **Artifacts**. Use `development` builds only for testing. Extract it. Use the installer for the desktop app alone, or unpack the portable archive for the local plugin and offline guides.
+Choose a matching installer or portable archive from [Releases](https://github.com/TimothyZhang023/AAPhone/releases). Check its SHA-256 against the checksum list for that platform. The portable archive includes the local plugin and offline guides.
+
+For a recent build, sign in to GitHub and open a successful [Actions run](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) on `main`. Download the platform artifact marked `release`. Use `development` only for testing. Skip the temporary `internal-unsigned` transfer.
 
 | Platform                    | Artifact prefix                             | Launch                                   |
 | --------------------------- | ------------------------------------------- | ---------------------------------------- |
@@ -57,3 +71,13 @@ The desktop app and local MCP server share a Rust core that talks to the phone o
 Authorize only trusted computers. Anyone signed in to the web interface can view and control the shared phone. Review [storage and privacy](docs/guide.md#data-and-privacy) before enabling sharing or notification sync.
 
 See the [architecture diagram](docs/architecture.md) and [build instructions](docs/development.md) to get started with the code. Mirroring uses [scrcpy 5.0.1](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1) under the [Apache 2.0 license](crates/core/assets/scrcpy-LICENSE.txt).
+
+## License and privacy
+
+AAPhone is an independent project. References to ChatGPT, Dots and Codex describe compatibility. OpenAI does not sponsor or endorse AAPhone.
+
+Original AAPhone work is licensed under [Apache-2.0](LICENSE). Keep the [NOTICE](NOTICE) with distributions. Third-party components retain their own terms. Read the [privacy and distribution guide](docs/compliance.md) before handling phone data or redistributing binaries. Use the [security policy](SECURITY.md) for private reports.
+
+## Contributing
+
+See the [contribution guide](CONTRIBUTING.md) and [desktop roadmap](docs/tauri.md). For a bug report, include the platform, AAPhone version and steps using sample data. Keep phone content out of public issues.

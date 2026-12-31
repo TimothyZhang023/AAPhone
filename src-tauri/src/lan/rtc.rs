@@ -317,21 +317,13 @@ impl Link {
         let tcp_local = SocketAddr::new(endpoint.local, endpoint.port);
         let mapping = if public {
             let socket = udp.as_ref().context("missing UDP socket")?;
-            ws.send(Message::Text(
-                format!(
-                    "rtc-stage:Server STUN: UDP local port {}",
-                    socket.local_addr()?.port()
-                )
-                .into(),
-            ))
-            .await?;
+            ws.send(Message::Text("rtc-stage:Server STUN: discovering".into()))
+                .await?;
             let mapped = stun::discover(socket).await;
             match mapped {
                 Ok(address) => {
-                    ws.send(Message::Text(
-                        format!("rtc-stage:Server STUN mapped: {}", address).into(),
-                    ))
-                    .await?;
+                    ws.send(Message::Text("rtc-stage:Server STUN: mapped".into()))
+                        .await?;
                     Some(address)
                 }
                 Err(err) => {
@@ -738,7 +730,7 @@ mod tests {
         let now = Instant::now();
         let remote_base = "192.168.20.2:64272".parse().unwrap();
         let remote_mapped = "8.8.8.8:64272".parse().unwrap();
-        let server_base = "192.168.3.242:8844".parse().unwrap();
+        let server_base = "192.168.77.242:8844".parse().unwrap();
         let server_mapped = "1.1.1.1:8844".parse().unwrap();
         let mut remote = RtcConfig::new().build(now);
         remote.add_local_candidate(Candidate::host(remote_base, Protocol::Udp).unwrap());

@@ -120,6 +120,7 @@ fn main() {
             open_log_folder,
             adb_maintenance,
             lan_status,
+            lan_public_udp,
             lan_enable,
             lan_disable,
             lan_password,

@@ -46,11 +46,16 @@ if [[ "${1:-}" == --check ]]; then
   npm run lint
   npm test
 fi
+CARGO_ENCODED_RUSTFLAGS="$(node scripts/release-paths.mjs)"
+export CARGO_ENCODED_RUSTFLAGS
+export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$HOME=/home/build -ffile-prefix-map=$PWD=/build/aaphone"
+export CXXFLAGS="${CXXFLAGS:-} -ffile-prefix-map=$HOME=/home/build -ffile-prefix-map=$PWD=/build/aaphone"
 cargo build --locked --release --target "$target" -p aaphone-mcp
 CARGO_BUILD_TARGET="$target" node scripts/notices.mjs
 npm run tauri -- build --ci --target "$target" --config scripts/installer.json --bundles "$bundle" -- --locked
 
 release="target/$target/release"
+node scripts/release-paths.mjs --check "$release/aaphone" "$release/aaphone-mcp"
 version=$(node -p 'require("./package.json").version')
 name="AAPhone-$os-$arch"
 package="$work/$name"
@@ -94,6 +99,8 @@ original.write('DEB', offset + marker.length)
 if (!original.equals(deb)) throw new Error('Unexpected change in the bundled executable')
 NODE
   cmp "$work/unpacked/usr/lib/AAPhone/THIRD-PARTY.txt" out/THIRD-PARTY.txt
+  cmp "$work/unpacked/usr/lib/AAPhone/LICENSE" LICENSE
+  cmp "$work/unpacked/usr/lib/AAPhone/NOTICE" NOTICE
   cmp "$work/unpacked/usr/lib/AAPhone/scrcpy-LICENSE.txt" crates/core/assets/scrcpy-LICENSE.txt
   cp "$release/aaphone" "$package/aaphone"
   for bin in "$desktop" "$plugin"; do
@@ -106,6 +113,9 @@ NODE
 else
   installer="AAPhone_${version}_$arch.dmg"
   app="$release/bundle/macos/AAPhone.app"
+  cmp "$app/Contents/Resources/LICENSE" LICENSE
+  cmp "$app/Contents/Resources/NOTICE" NOTICE
+  cmp "$app/Contents/Resources/THIRD-PARTY.txt" out/THIRD-PARTY.txt
   # lipo treats all arguments after -verify_arch as architecture names.
   for bin in "$app/Contents/MacOS/aaphone" "$plugin"; do
     lipo "$bin" -verify_arch "$machine"

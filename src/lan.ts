@@ -22,6 +22,7 @@ import {
 
 type LanInfo = {
   running: boolean
+  public_udp: boolean
   enabled: boolean
   networks: { ip: string; prefix: number }[]
   url: string | null
@@ -213,6 +214,20 @@ export function initLan(devices: Devices) {
       ops,
     )
     body.append(manage)
+    const udp = el('details', 'lan-edit')
+    udp.open = info.public_udp
+    udp.append(
+      el('summary', '', info.public_udp ? t('Public UDP is allowed') : t('Public UDP (optional)')),
+      note(
+        t(
+          'If a signed-in browser selects this mode, external STUN servers see both public IP addresses and ports. Permission ends when sharing stops, the listening port changes or all browsers are signed out.',
+        ),
+      ),
+      button(info.public_udp ? t('Turn off public UDP') : t('Allow for this share'), () =>
+        update('lan_public_udp', { enabled: !info.public_udp }),
+      ),
+    )
+    body.append(udp)
     const cert = el('details', 'lan-cert')
     cert.append(
       el('summary', '', t('First connection and certificate fingerprint')),

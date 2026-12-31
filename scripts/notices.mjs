@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const rustOnly = process.argv.includes('--rust-only')
+const checkOnly = process.argv.includes('--check')
 const target =
   process.env.CARGO_BUILD_TARGET ??
   /^host: (.+)$/m
@@ -24,22 +25,56 @@ const read = (path) => readFileSync(path, 'utf8').replaceAll('\r\n', '\n').trim(
 const packages = cargo.packages.filter((p) => p.source)
 const texts = new Map()
 const index = []
-function collect(label, license, dir, link) {
-  index.push([label, license, link].filter(Boolean).join('  '))
+const supplemental = new Map()
+for (const item of JSON.parse(read(join(root, 'third-party/manifest.json')))) {
+  for (const label of item.packages) {
+    if (supplemental.has(label)) throw new Error('Duplicate license entry for ' + label)
+    supplemental.set(label, item)
+  }
+}
+function licenseTexts(dir, nested = false) {
+  const files = []
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (!entry.isFile() || !/^(license|licence|copying|notice|copyright)([._-]|$)/i.test(entry.name))
-      continue
-    const data = read(join(dir, entry.name))
-    if (!data) continue
+    if (!nested && entry.isDirectory() && /^licenses$/i.test(entry.name)) {
+      files.push(...licenseTexts(join(dir, entry.name), true))
+    } else if (
+      entry.isFile() &&
+      (nested || /^(license|licence|copying|notice|copyright)([._-]|$)/i.test(entry.name))
+    ) {
+      const data = read(join(dir, entry.name))
+      if (data) files.push(data)
+    }
+  }
+  return files
+}
+function collect(label, license, dir, link) {
+  const files = licenseTexts(dir)
+  const item = supplemental.get(label)
+  if (item) {
+    files.push(read(join(root, 'third-party', item.file)))
+    link += '  ' + item.source
+  }
+  if (!license || files.length === 0 || files.some((data) => !data)) {
+    throw new Error('Review license terms and supply a notice for ' + label)
+  }
+  index.push([label, license, link].filter(Boolean).join('  '))
+  for (const data of files) {
     if (!texts.has(data)) texts.set(data, new Set())
     texts.get(data).add(label)
   }
 }
 function write(path) {
+  if (checkOnly) return
   const lines = [
+    read(join(root, 'NOTICE')),
+    '',
+    read(join(root, 'LICENSE')),
+    '',
     'AAPhone third-party software notices',
     '',
-    'This inventory includes dependencies from the locked ' + target + ' build graph.',
+    'This inventory covers the locked ' + target + ' build graph, including build tools.',
+    'Not every component is linked into every executable.',
+    'MPL-2.0 covered files are unmodified. Download their source from the .crate links below.',
     'scrcpy-server v5.0.1   https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1',
     read(join(root, 'crates/core/assets/scrcpy-LICENSE.txt')),
     '',
@@ -53,11 +88,14 @@ function write(path) {
   writeFileSync(path, lines.join('\n'))
 }
 for (const pkg of packages) {
+  const source = pkg.license?.includes('MPL-2.0')
+    ? '  https://static.crates.io/crates/' + pkg.name + '/' + pkg.name + '-' + pkg.version + '.crate'
+    : ''
   collect(
     pkg.name + ' ' + pkg.version,
     pkg.license,
     dirname(pkg.manifest_path),
-    'https://crates.io/crates/' + pkg.name + '/' + pkg.version,
+    'https://crates.io/crates/' + pkg.name + '/' + pkg.version + source,
   )
   if (pkg.name === 'openh264-sys2') {
     collect(
@@ -83,3 +121,4 @@ if (!rustOnly) {
   }
   write(join(root, 'out/THIRD-PARTY.txt'))
 }
+console.log('Verified notice inputs for ' + target + ' (' + index.length + ' entries)')

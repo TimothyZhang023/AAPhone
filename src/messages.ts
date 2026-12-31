@@ -249,6 +249,12 @@ export const desktopChinese = {
   'No local IPv4 address available.': '未发现可用的局域网 IPv4 地址。',
   'Stop sharing': '关闭分享',
   'Enable LAN access': '开启局域网访问',
+  'Public UDP (optional)': '公网 UDP（可选）',
+  'Public UDP is allowed': '已允许公网 UDP',
+  'If a signed-in browser selects this mode, external STUN servers see both public IP addresses and ports. Permission ends when sharing stops, the listening port changes or all browsers are signed out.':
+    '已登录的浏览器选择此模式后，外部 STUN 服务器会看到双方的公网 IP 和端口。停止分享、更改监听端口或断开所有浏览器后，授权自动失效。',
+  'Allow for this share': '仅本次分享允许',
+  'Turn off public UDP': '关闭公网 UDP',
   'Scan or open the address on your local network. The QR code contains only the URL.':
     '同一局域网下扫码或在浏览器打开，二维码只包含网址。',
   'Copy URL': '复制网址',

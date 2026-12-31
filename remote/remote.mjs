@@ -283,6 +283,7 @@ function reset(message) {
 }
 
 function signedOut(message = '') {
+  clearPublicUdp()
   clearRtcDiagnostics()
   panel.disconnect()
   sound.stop()
@@ -362,7 +363,18 @@ function restoreSelect(select, value, fallback) {
   select.value = [...select.options].some((option) => option.value === value) ? value : fallback
 }
 restoreSelect(mode, videoPreferences.mode, 'direct')
-restoreSelect(playbackBackend, videoPreferences.engine, 'auto')
+// A preference saved by an earlier build is not permission to contact STUN servers.
+restoreSelect(
+  playbackBackend,
+  videoPreferences.engine === 'rtc-stun' ? 'auto' : videoPreferences.engine,
+  'auto',
+)
+let localBackend = playbackBackend.value
+let publicUdpConsent = false
+function clearPublicUdp() {
+  publicUdpConsent = false
+  playbackBackend.value = localBackend
+}
 restoreSelect(quality, videoPreferences.resolution, '0')
 restoreSelect(fpsLimit, videoPreferences.fps, '60')
 adaptiveSize.checked = videoPreferences.adaptive === true
@@ -374,7 +386,7 @@ function saveVideoPreferences() {
       videoPreferenceKey,
       JSON.stringify({
         mode: mode.value,
-        engine: playbackBackend.value,
+        engine: localBackend,
         resolution: quality.value,
         fps: fpsLimit.value,
         bitrate: bitrate.value,
@@ -439,6 +451,10 @@ async function start() {
   try {
     const data = await (await api('status')).json()
     if (id !== generation) return
+    if (playbackBackend.value === 'rtc-stun' && (!publicUdpConsent || data.publicUdp !== true)) {
+      clearPublicUdp()
+      toast(t('Allow public UDP under LAN access on the computer first.'))
+    }
     updateDevice(data)
     remote.hidden = false
     login.hide()
@@ -463,7 +479,7 @@ async function start() {
 
 function live(jpeg, fallback = false) {
   const format = codec()
-  const backend = fallback ? 'auto' : playbackBackend.value
+  const backend = jpeg || fallback ? 'auto' : playbackBackend.value
   const publicUdp = backend === 'rtc-stun'
   const sessionGeneration = generation
   if (!fallback) clearRtcDiagnostics()
@@ -471,7 +487,7 @@ function live(jpeg, fallback = false) {
   const failed = (reason) => {
     if (sessionGeneration !== generation) return
     if (publicUdp) {
-      recordRtcDiagnostic(t('Failed: {0}', messageText(reason)))
+      recordRtcDiagnostic(t('Public UDP unavailable, switching to WebSocket'))
       reset(() => t('Public UDP unavailable, switching to WebSocket'))
       toast(t('Public UDP unavailable, switching to WebSocket'))
       live(jpeg, true)
@@ -586,7 +602,21 @@ resolution.onchange = () => {
   quality.value = resolution.value
   applyStreamSettings()
 }
-for (const select of [mode, playbackBackend, quality, bitrate, fpsLimit, adaptiveSize])
+playbackBackend.onchange = () => {
+  if (playbackBackend.value === 'rtc-stun') {
+    publicUdpConsent = window.confirm(
+      t(
+        'Use public UDP for this page? External STUN servers will see the public IP address and port of this browser and the sharing computer.',
+      ),
+    )
+    if (!publicUdpConsent) return clearPublicUdp()
+  } else {
+    localBackend = playbackBackend.value
+    publicUdpConsent = false
+  }
+  applyStreamSettings()
+}
+for (const select of [mode, quality, bitrate, fpsLimit, adaptiveSize])
   select.onchange = applyStreamSettings
 $('use-avc').onclick = () => {
   mode.value = 'direct'
@@ -755,6 +785,7 @@ document.addEventListener('visibilitychange', () => {
   } else if (!login.visible) void start()
 })
 window.addEventListener('pagehide', () => {
+  clearPublicUdp()
   panel.disconnect()
   sound.stop()
   if (!paused) reset(() => t('Paused'))

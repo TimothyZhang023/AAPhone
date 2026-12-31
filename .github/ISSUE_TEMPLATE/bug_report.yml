@@ -1,0 +1,37 @@
+name: Bug report · 问题反馈
+description: Report unexpected behavior with a reproducible example · 提供可复现的异常现象
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For security reports, follow [SECURITY.md](https://github.com/TimothyZhang023/AAPhone/blob/main/SECURITY.md).
+        Use sample data only. Omit credentials, addresses, device IDs and phone content.
+
+        安全问题请按[安全政策](https://github.com/TimothyZhang023/AAPhone/blob/main/SECURITY.zh-CN.md)私下报告。
+        请只使用模拟数据，不要粘贴凭据、地址、设备标识或手机内容。
+  - type: input
+    id: version
+    attributes:
+      label: AAPhone version · 版本号
+      placeholder: 0.4.6
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Desktop OS, Android version and connection · 电脑系统、Android 版本与连接方式
+      placeholder: Windows 11 / Android 15 / USB
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce · 复现步骤
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior · 预期和实际结果
+    validations:
+      required: true

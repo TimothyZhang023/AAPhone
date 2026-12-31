@@ -1,6 +1,9 @@
 [package]
 name = "aaphone-core"
 version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared local ADB operations, device selection and notification storage for AAPhone"
 edition.workspace = true
 rust-version.workspace = true
 

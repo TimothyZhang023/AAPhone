@@ -1,7 +1,18 @@
 {
   "name": "aaphone",
-  "version": "0.4.5",
+  "description": "Local Android screen mirroring, remote control and notification sync with ADB and MCP",
+  "repository": "github:TimothyZhang023/AAPhone",
+  "keywords": [
+    "android",
+    "adb",
+    "screen-mirroring",
+    "remote-control",
+    "mcp-server",
+    "tauri"
+  ],
+  "version": "0.4.6",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",

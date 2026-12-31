@@ -138,7 +138,10 @@ async fn guard(
     next: Next,
 ) -> Response {
     let Some(csp) = approved(peer, req.method(), req.uri().path(), req.headers()) else {
-        return Code::FORBIDDEN.into_response();
+        return protect(
+            Code::FORBIDDEN.into_response(),
+            "default-src 'none'; frame-ancestors 'none'",
+        );
     };
     let path = req.uri().path();
     if path.starts_with("/api/") && !matches!(path, "/api/login" | "/api/logout") {
@@ -146,15 +149,22 @@ async fn guard(
             Ok(grant) => {
                 req.extensions_mut().insert(grant);
             }
-            Err(e) => return e.into_response(),
+            Err(e) => return protect(e.into_response(), &csp),
         }
     }
-    let mut response = next.run(req).await;
+    protect(next.run(req).await, &csp)
+}
+
+fn protect(mut response: Response, csp: &str) -> Response {
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, "no-store, private".parse().unwrap());
     headers.insert("x-frame-options", "DENY".parse().unwrap());
     headers.insert("x-content-type-options", "nosniff".parse().unwrap());
     headers.insert("referrer-policy", "no-referrer".parse().unwrap());
+    headers.insert(
+        "cross-origin-resource-policy",
+        "same-origin".parse().unwrap(),
+    );
     headers.insert("content-security-policy", csp.parse().unwrap());
     headers.insert(
         "permissions-policy",
@@ -232,6 +242,7 @@ async fn status(
     };
     Ok(Json(json!({
       "model":app.model, "online":target.is_some(), "transport":transport,
+      "publicUdp": app.public_udp_permit().is_some(),
       "resources":resources, "overview":overview,
     })))
 }
@@ -443,7 +454,15 @@ async fn websocket(
         transport: options.transport,
     });
     let paint_ack = options.ack.is_some();
+    let public = options.transport == Some(rtc::Transport::Stun);
     let config = options.resolve()?;
+    // Capture this particular grant before awaiting a slot. A later opt-in cannot
+    // revive an older in-flight connection after permission was withdrawn.
+    let permission = if public {
+        Some(app.public_udp_permit().ok_or(Code::FORBIDDEN)?)
+    } else {
+        None
+    };
     // Two browsers may be watching while one replaces its socket to select
     // another quality. Let the closing connection release its slot first.
     let permit = timeout(
@@ -459,13 +478,37 @@ async fn websocket(
         .max_frame_size(if endpoint.is_some() { 16384 } else { 2048 })
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            stream::session(socket, app, grant, config, adaptation, paint_ack, endpoint).await;
+            let session =
+                stream::session(socket, app, grant, config, adaptation, paint_ack, endpoint);
+            if let Some(permission) = permission {
+                tokio::select! {
+                    biased;
+                    _ = permission.cancelled() => {},
+                    _ = session => {},
+                }
+            } else {
+                session.await;
+            }
         }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn even_rejected_requests_are_private_and_cannot_be_framed() {
+        for code in [Code::UNAUTHORIZED, Code::FORBIDDEN, Code::TOO_MANY_REQUESTS] {
+            let response = protect(code.into_response(), "default-src 'none'");
+            assert_eq!(response.status(), code);
+            let headers = response.headers();
+            assert_eq!(headers[header::CACHE_CONTROL], "no-store, private");
+            assert_eq!(headers["x-frame-options"], "DENY");
+            assert_eq!(headers["referrer-policy"], "no-referrer");
+            assert_eq!(headers["cross-origin-resource-policy"], "same-origin");
+        }
+    }
+
     #[test]
     fn status_only_accepts_resource_and_overview_flags() {
         fn parse(uri: &str) -> Option<(bool, bool)> {
@@ -559,12 +602,12 @@ mod tests {
     #[test]
     fn reject_cross_origin_requests_and_unexpected_hosts() {
         let peer = Peer {
-            ip: "192.168.3.7".parse().unwrap(),
-            local: "192.168.3.8".parse().unwrap(),
+            ip: "192.168.77.7".parse().unwrap(),
+            local: "192.168.77.8".parse().unwrap(),
             port: 8843,
         };
         let mut h = HeaderMap::new();
-        h.insert(header::HOST, "192.168.3.8:8843".parse().unwrap());
+        h.insert(header::HOST, "192.168.77.8:8843".parse().unwrap());
         h.insert("x-aaphone", "1".parse().unwrap());
         assert!(approved(peer, &Method::POST, "/api/input", &h).is_none());
         assert!(approved(peer, &Method::GET, "/api/stream", &h).is_none());
@@ -573,7 +616,7 @@ mod tests {
         h.insert(header::ORIGIN, "https://other.invalid".parse().unwrap());
         assert!(approved(peer, &Method::GET, "/api/stream", &h).is_none());
         assert!(approved(peer, &Method::GET, "/api/audio", &h).is_none());
-        h.insert(header::ORIGIN, "https://192.168.3.8:8843".parse().unwrap());
+        h.insert(header::ORIGIN, "https://192.168.77.8:8843".parse().unwrap());
         assert!(approved(peer, &Method::GET, "/api/stream", &h).is_some());
         assert!(approved(peer, &Method::POST, "/api/input", &h).is_some());
         h.remove("x-aaphone");

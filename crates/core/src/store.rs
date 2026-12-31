@@ -149,8 +149,28 @@ impl Store {
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
-        std::fs::create_dir_all(dir)?;
-        let conn = Connection::open(dir.join("notifications.sqlite3"))?;
+        let path = dir.join("notifications.sqlite3");
+        let mut folders = std::fs::DirBuilder::new();
+        folders.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            folders.mode(0o700);
+        }
+        folders.create(dir)?;
+        // SQLite derives journal and WAL permissions from the database file.
+        // Set the initial mode even in an existing user-selected data directory.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(&path)?;
+        }
+        let conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch(
             "
@@ -394,6 +414,24 @@ fn high_water(conn: &Connection) -> Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn new_notification_files_are_private_without_changing_the_parent() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = tempfile::tempdir()?;
+        let original = parent.path().metadata()?.permissions().mode();
+        let dir = parent.path().join("data");
+        let db = Store::open(&dir)?;
+        assert_eq!(parent.path().metadata()?.permissions().mode(), original);
+        assert_eq!(dir.metadata()?.permissions().mode() & 0o077, 0);
+        for file in std::fs::read_dir(&dir)? {
+            assert_eq!(file?.metadata()?.permissions().mode() & 0o077, 0);
+        }
+        drop(db);
+        Ok(())
+    }
+
     fn sample(body: &str) -> Incoming {
         Incoming {
             id: Uuid::new_v4().to_string(),

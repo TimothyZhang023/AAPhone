@@ -99,6 +99,8 @@ struct Service {
     model: String,
     access: Access,
     rtc_tcp: rtc::TcpHub,
+    // Never save this permission in a profile or grant it from a browser request.
+    public_udp: std::sync::Mutex<Option<CancellationToken>>,
     shutdown: CancellationToken,
     video: Arc<Semaphore>,
     displays: Semaphore,
@@ -106,6 +108,19 @@ struct Service {
     input: Semaphore,
 }
 impl Service {
+    fn public_udp_permit(&self) -> Option<CancellationToken> {
+        self.public_udp.lock().ok()?.clone()
+    }
+
+    fn set_public_udp(&self, enabled: bool) {
+        let mut permission = self.public_udp.lock().unwrap_or_else(|e| e.into_inner());
+        if enabled {
+            permission.get_or_insert_with(|| self.shutdown.child_token());
+        } else if let Some(permit) = permission.take() {
+            permit.cancel();
+        }
+    }
+
     async fn target(&self) -> Result<aaphone_core::adb::Device> {
         ensure!(!self.shutdown.is_cancelled(), "Sharing ended.");
         self.host.require_selected(&self.serial).await
@@ -135,6 +150,7 @@ pub struct Lan(Arc<Mutex<Inner>>);
 #[derive(Serialize)]
 pub struct LanInfo {
     running: bool,
+    public_udp: bool,
     enabled: bool,
     url: Option<String>,
     qr: Option<Vec<bool>>,
@@ -155,6 +171,7 @@ impl Inner {
         };
         LanInfo {
             running: active.is_some(),
+            public_udp: active.is_some_and(|r| r.service.public_udp_permit().is_some()),
             enabled: self.profile.enabled,
             url: active.map(|r| r.service.network.url(r.port)),
             qr: active
@@ -218,6 +235,7 @@ impl Inner {
             model: profile.model.clone(),
             access,
             rtc_tcp: rtc::TcpHub::default(),
+            public_udp: std::sync::Mutex::default(),
             shutdown: CancellationToken::new(),
             video: Arc::new(Semaphore::new(2)),
             displays: Semaphore::new(2),
@@ -325,6 +343,18 @@ pub async fn lan_enable(
 }
 
 #[tauri::command]
+pub async fn lan_public_udp(lan: State<'_, Lan>, enabled: bool) -> Reply<LanInfo> {
+    let inner = lan.0.lock().await;
+    let active = inner
+        .active
+        .as_ref()
+        .filter(|r| !r.task.is_finished())
+        .ok_or("Sharing ended.")?;
+    active.service.set_public_udp(enabled);
+    Ok(inner.status(true))
+}
+
+#[tauri::command]
 pub async fn lan_disable(lan: State<'_, Lan>, host: State<'_, Host>) -> Reply<LanInfo> {
     let mut inner = lan.0.lock().await;
     if let Some(mut active) = inner.active.take() {
@@ -368,6 +398,7 @@ pub async fn lan_change_password(
     p.save(&host.db.dir).map_err(message)?;
     if let Some(active) = &inner.active {
         active.service.access.replace(&p);
+        active.service.set_public_udp(false);
     }
     inner.profile = p;
     Ok(inner.status(true))
@@ -377,6 +408,7 @@ pub async fn lan_change_password(
 pub async fn lan_revoke(lan: State<'_, Lan>) -> Reply<LanInfo> {
     let inner = lan.0.lock().await;
     if let Some(active) = &inner.active {
+        active.service.set_public_udp(false);
         active.service.access.revoke_all().map_err(message)?;
     }
     Ok(inner.status(true))
@@ -410,6 +442,18 @@ mod tests {
             inner.profile.enabled = true;
             let tls = inner.profile.tls()?;
             inner.serve(host.clone(), network, old, listener, tls);
+            assert!(!inner.status(false).public_udp);
+            let service = &inner.active.as_ref().unwrap().service;
+            service.set_public_udp(true);
+            let old_permission = service.public_udp_permit().unwrap();
+            service.set_public_udp(true);
+            assert!(!old_permission.is_cancelled());
+            service.set_public_udp(false);
+            assert!(old_permission.is_cancelled());
+            assert!(service.public_udp_permit().is_none());
+            service.set_public_udp(true);
+            assert!(old_permission.is_cancelled());
+            assert!(inner.status(false).public_udp);
             inner.status(true)
         };
         let occupied = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
@@ -423,12 +467,14 @@ mod tests {
         assert_eq!(host.db.preferences()?, prefs);
         let after_error = lan.0.lock().await.status(true);
         assert!(after_error.running);
+        assert!(after_error.public_udp);
         assert_eq!(after_error.url, prev.url);
         assert_eq!(after_error.qr, prev.qr);
         drop(occupied);
         lan.save_preferences(&host, changed).await?;
         let status = lan.0.lock().await.status(true);
         assert!(status.running);
+        assert!(!status.public_udp);
         assert_eq!(status.url, Some(format!("https://127.0.0.1:{port}")));
         assert_ne!(status.qr, prev.qr);
         assert_eq!(host.db.preferences()?, changed);
@@ -542,15 +588,15 @@ mod tests {
     #[test]
     fn restrict_listener_to_chosen_interface_and_subnet() {
         let network = Network {
-            ip: "192.168.3.5".parse().unwrap(),
+            ip: "192.168.77.5".parse().unwrap(),
             prefix: 24,
         };
         let accepts = |a: &str, b: &str| network.permits(a.parse().unwrap(), b.parse().unwrap());
-        assert!(accepts("192.168.3.5", "192.168.3.200"));
+        assert!(accepts("192.168.77.5", "192.168.77.200"));
         assert!(accepts("127.0.0.1", "127.0.0.1"));
-        assert!(!accepts("192.168.3.5", "192.168.191.4"));
-        assert!(!accepts("192.168.191.5", "192.168.3.6"));
-        assert!(!accepts("192.168.3.5", "203.0.113.2"));
-        assert!(!accepts("127.0.0.1", "192.168.3.4"));
+        assert!(!accepts("192.168.77.5", "192.168.191.4"));
+        assert!(!accepts("192.168.191.5", "192.168.77.6"));
+        assert!(!accepts("192.168.77.5", "203.0.113.2"));
+        assert!(!accepts("127.0.0.1", "192.168.77.4"));
     }
 }

@@ -18,8 +18,8 @@ android {
         applicationId = "dev.aaphone.bridge"
         minSdk = 26
         targetSdk = 36
-        versionCode = 33
-        versionName = "0.4.5"
+        versionCode = 34
+        versionName = "0.4.6"
     }
 
     // Release builds stay unsigned until the isolated signing step.
@@ -36,6 +36,15 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+
+// Include only the two first-party legal files, never the repository as an asset root.
+def legalAssets = layout.buildDirectory.dir("generated/aaphoneLegal")
+def copyLegal = tasks.register("copyLegal", Sync) {
+    from(rootProject.file("../LICENSE"), rootProject.file("../NOTICE"))
+    into(legalAssets)
+}
+android.sourceSets.main.assets.srcDir(legalAssets)
+tasks.named("preBuild").configure { dependsOn(copyLegal) }
 
 dependencies {
     testImplementation "junit:junit:4.13.2"

@@ -12,7 +12,8 @@ $pending = Join-Path $folder "signed-$([Guid]::NewGuid().ToString('N')).apk"
 $temporaryKey = $null
 try {
     if ($FromCI) {
-        if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REF -cne 'refs/heads/main' -or
+        if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne 'TimothyZhang023/AAPhone' -or
+            $env:GITHUB_REF -cne 'refs/heads/main' -or
             $env:GITHUB_EVENT_NAME -notin @('push','workflow_dispatch') -or !$env:RUNNER_TEMP) {
             throw 'CI release signing requires a trusted main run.'
         }

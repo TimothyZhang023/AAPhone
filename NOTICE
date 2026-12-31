@@ -1,0 +1,14 @@
+AAPhone
+Copyright 2026-2027 AAPhone contributors
+
+The original AAPhone software, documentation and artwork in this distribution
+are licensed under the Apache License, Version 2.0. See LICENSE.
+
+Third-party works retain their own terms. The source tree includes the
+scrcpy server by Genymobile and Romain Vimont and the Gradle Wrapper by
+the Gradle authors. Their notices are in crates/core/assets/scrcpy-LICENSE.txt
+and third-party/gradle-NOTICE.txt, respectively.
+
+Desktop and native plugin distributions include third-party notices in
+THIRD-PARTY.txt. This software is based in part on the work of the
+Independent JPEG Group.

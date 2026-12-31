@@ -116,26 +116,23 @@ export function offersHevc() {
   }
 }
 
-// Only report current session's reflexive UDP candidate addresses and ports.
-// Never retain or display ICE credentials or raw SDP.
-export function reflexiveCandidates(sdp) {
-  return [
-    ...new Set(
-      (sdp || '').split(/\r?\n/).flatMap((line) => {
-        const fields = line.trim().split(/\s+/)
-        if (
-          !fields[0]?.startsWith('a=candidate:') ||
-          fields[2]?.toLowerCase() !== 'udp' ||
-          fields[6] !== 'typ' ||
-          fields[7] !== 'srflx' ||
-          !/^[0-9a-f:.]+$/i.test(fields[4] || '') ||
-          !/^\d{1,5}$/.test(fields[5] || '')
-        )
-          return []
-        return [fields[4] + ':' + fields[5]]
-      }),
-    ),
-  ].slice(0, 4)
+// Count mappings for diagnostics. Addresses stay within ICE signalling.
+function reflexiveCount(sdp) {
+  const endpoints = new Set()
+  for (const line of (sdp || '').split(/\r?\n/)) {
+    const fields = line.trim().split(/\s+/)
+    if (
+      !fields[0]?.startsWith('a=candidate:') ||
+      fields[2]?.toLowerCase() !== 'udp' ||
+      fields[6] !== 'typ' ||
+      fields[7] !== 'srflx' ||
+      !/^[0-9a-f:.]+$/i.test(fields[4] || '') ||
+      !/^\d{1,5}$/.test(fields[5] || '')
+    )
+      continue
+    endpoints.add(fields[4] + ':' + fields[5])
+  }
+  return endpoints.size
 }
 
 // Receive-only. Signalling uses the authenticated WebSocket. Only explicit
@@ -174,9 +171,7 @@ export function receiveRtc(
     if (publicUdp) diagnostic(line)
   }
   note('Browser: PeerConnection created')
-  if (publicUdp)
-    pc.onicecandidateerror = (event) =>
-      note('Browser STUN error: ' + event.errorCode + ' ' + (event.url || ''))
+  if (publicUdp) pc.onicecandidateerror = (event) => note('Browser STUN error: ' + event.errorCode)
   let statsTimer
   async function iceCounters() {
     if (closed || !pc.getStats) return
@@ -295,9 +290,9 @@ export function receiveRtc(
     if (closed || socket.readyState !== WebSocket.OPEN) return
     const sdp = publicUdp ? pc.localDescription?.sdp : description.sdp
     if (publicUdp) {
-      const candidates = reflexiveCandidates(sdp)
-      note('Browser STUN (' + pc.iceGatheringState + '): ' + (candidates.join(', ') || 'none'))
-      if (!candidates.length) return unreachable(t('No browser UDP STUN candidate'))
+      const count = reflexiveCount(sdp)
+      note('Browser STUN (' + pc.iceGatheringState + '): ' + count)
+      if (!count) return unreachable(t('No browser UDP STUN candidate'))
       note('SDP: offer sent')
     }
     if (!sdp) return unreachable()
@@ -314,7 +309,7 @@ export function receiveRtc(
     answer(sdp) {
       if (closed || answered) return
       answered = true
-      note('Server STUN: ' + (reflexiveCandidates(sdp).join(', ') || 'none'))
+      note('Server STUN: ' + reflexiveCount(sdp))
       note('SDP: answer received')
       if (publicUdp) statsTimer = setTimeout(iceCounters, 500)
       // Bound the connectivity check only. Low frame rates after a successful

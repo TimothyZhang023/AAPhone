@@ -1,0 +1,17 @@
+name: Feature request · 功能建议
+description: Describe a task AAPhone could make easier · 说明希望简化的操作
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: What are you trying to do? · 想完成什么任务？
+      description: Please use fictional examples and omit private phone data. 请用虚构示例，不要提交手机隐私数据。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What should change? · 希望怎样改进？
+      description: Include the affected platform and how you would know it works. 说明适用平台和验证方法。
+    validations:
+      required: true

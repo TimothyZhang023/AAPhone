@@ -1,6 +1,8 @@
 {
   "bundle": {
     "resources": {
+      "../LICENSE": "LICENSE",
+      "../NOTICE": "NOTICE",
       "../crates/core/assets/scrcpy-LICENSE.txt": "scrcpy-LICENSE.txt",
       "../out/THIRD-PARTY.txt": "THIRD-PARTY.txt"
     }

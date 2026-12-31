@@ -17,6 +17,8 @@ function Invoke-BuildStep {
 }
 
 Push-Location -LiteralPath $root
+$priorFlags = $env:CARGO_ENCODED_RUSTFLAGS
+$priorCl = $env:CL
 try {
     if ($CleanInstall -or !(Test-Path -LiteralPath 'node_modules/.bin/tauri.cmd')) {
         Invoke-BuildStep npm.cmd @('ci', '--no-fund', '--no-audit')
@@ -37,6 +39,11 @@ try {
         Invoke-BuildStep npm.cmd @('test')
         Invoke-BuildStep npm.cmd @('run', 'test:ui')
     }
+    $flags = & node.exe scripts/release-paths.mjs
+    if ($LASTEXITCODE -or !$flags) { throw 'Could not prepare release path mappings.' }
+    $env:CARGO_ENCODED_RUSTFLAGS = $flags
+    # MSVC embeds __FILE__ in some native dependencies. Map the most specific path first.
+    $env:CL = "$priorCl /experimental:deterministic `"/pathmap:$root=source`" `"/pathmap:$env:USERPROFILE=home`""
     Invoke-BuildStep cargo.exe @('build', '--locked', '--release', '-p', 'aaphone-mcp')
     Invoke-BuildStep node.exe @('scripts/notices.mjs')
     if ($Installer) {
@@ -44,7 +51,10 @@ try {
     } else {
         Invoke-BuildStep npm.cmd @('run', 'tauri', '--', 'build', '--ci', '--no-bundle', '--', '--locked')
     }
+    Invoke-BuildStep node.exe @('scripts/release-paths.mjs', '--check', 'target/release/aaphone.exe', 'target/release/aaphone-mcp.exe')
     & "$PSScriptRoot/package.ps1" -Installer:$Installer
 } finally {
+    $env:CARGO_ENCODED_RUSTFLAGS = $priorFlags
+    $env:CL = $priorCl
     Pop-Location
 }

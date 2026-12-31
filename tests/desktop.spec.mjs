@@ -152,13 +152,18 @@ async function open(page, serials = ['A'], language = 'zh-CN') {
               Object.assign(state.lan, {
                 running: true,
                 enabled: true,
+                public_udp: false,
                 generated: true,
                 sessions: 1,
                 url: 'https://' + params.ip + ':' + (state.preferences?.lanPort ?? 8843),
                 qr: Array(25 * 25).fill(false),
               })
               return state.lan
+            case 'lan_public_udp':
+              state.lan.public_udp = params.enabled
+              return state.lan
             case 'lan_revoke':
+              state.lan.public_udp = false
               state.lan.sessions = 0
               return state.lan
             case 'lan_disable':
@@ -825,6 +830,14 @@ test('LAN sharing is opt-in and bound to the chosen device, with hidden credenti
   ])
   await expect(page.locator('.lan-qr')).toBeVisible()
   await expect(page.locator('#lan-live')).toHaveText('1')
+  await page.getByText('公网 UDP（可选）', { exact: true }).click()
+  await expect(page.locator('#dialog')).toContainText('双方的公网 IP 和端口')
+  await button('仅本次分享允许').click()
+  await expect(button('关闭公网 UDP')).toBeVisible()
+  await button('关闭公网 UDP').click()
+  await page.getByText('公网 UDP（可选）', { exact: true }).click()
+  await button('仅本次分享允许').click()
+  await expect(button('关闭公网 UDP')).toBeVisible()
   await expect(page.locator('#dialog')).not.toContainText('fake-for-ui-only')
   await button('查看密码').click()
   await expect(page.locator('.lan-secret')).toHaveText('fake-for-ui-only')
@@ -832,6 +845,7 @@ test('LAN sharing is opt-in and bound to the chosen device, with hidden credenti
   await expect(page.locator('#dialog')).not.toContainText('fake-for-ui-only')
   await page.locator('#lan').click()
   await button('断开所有浏览器').click()
+  await expect(page.getByText('公网 UDP（可选）', { exact: true })).toBeVisible()
   await expect(page.locator('#lan-live')).toHaveText('')
   await page.getByText('更改访问密码', { exact: true }).click()
   await page.getByPlaceholder('至少 12 个字符').fill('dummy-password')

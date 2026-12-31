@@ -296,7 +296,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let a = Access::new(&Profile::default(), dir.path());
         let mut s = a.state.lock().unwrap();
-        let ip = "192.168.3.2".parse().unwrap();
+        let ip = "192.168.77.2".parse().unwrap();
         let t = Instant::now();
         for _ in 0..6 {
             assert!(s.attempt(ip, t));
@@ -315,7 +315,7 @@ mod tests {
         p.password(None)?;
         let dir = tempfile::tempdir()?;
         let access = Access::new(&p, dir.path());
-        let ip = "192.168.3.1".parse()?;
+        let ip = "192.168.77.1".parse()?;
         let mut h = HeaderMap::new();
         assert!(access.grant(ip, &h).is_err());
         let c = access
@@ -325,7 +325,7 @@ mod tests {
         assert!(c.contains("Secure; HttpOnly; SameSite=Strict"));
         h.insert(header::COOKIE, c.split(';').next().unwrap().parse()?);
         let g = access.grant(ip, &h).unwrap();
-        assert!(access.grant("192.168.3.2".parse()?, &h).is_err());
+        assert!(access.grant("192.168.77.2".parse()?, &h).is_err());
         p.password(None)?;
         access.replace(&p);
         assert!(g.cancel.is_cancelled());

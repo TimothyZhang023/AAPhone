@@ -24,6 +24,7 @@ async function fixture(
     acknowledgeTaps = true,
     hevc = false,
     avc = false,
+    publicUdp = false,
     audio,
     nativeFullscreen = false,
     autofill = false,
@@ -135,6 +136,7 @@ async function fixture(
       return route.fulfill({
         json: {
           model: 'Android 本地测试设备',
+          publicUdp,
           transport: online ? 'usb' : null,
           overview:
             overview && online
@@ -2996,6 +2998,31 @@ test('web video preferences restore playback engine, codec, resolution, bitrate 
   expect(requests.streams.at(-1)).toEqual({ size: '1080', fps: '30', codec: 'h265', mbps: '8' })
 })
 
+test('public UDP ignores old settings and requires both parties to opt in', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('aaphone.videoSettings.v1', JSON.stringify({ engine: 'rtc-stun' }))
+    window.RTCPeerConnection = class {
+      constructor() {
+        window.unexpectedIce = true
+      }
+    }
+  })
+  const { login, requests } = await fixture(page, { avc: true })
+  await login(false)
+  await page.click('#more')
+  const engine = page.locator('#playback-backend')
+  await expect(engine).toHaveValue('auto')
+  page.once('dialog', (dialog) => dialog.dismiss())
+  await engine.selectOption('rtc-stun')
+  await expect(engine).toHaveValue('auto')
+  page.once('dialog', (dialog) => dialog.accept())
+  await engine.selectOption('rtc-stun')
+  await expect(engine).toHaveValue('auto')
+  await expect(page.locator('#toast')).toContainText('先在电脑')
+  expect(requests.streams.some((s) => s.transport === 'stun')).toBe(false)
+  expect(await page.evaluate(() => !!window.unexpectedIce)).toBe(false)
+})
+
 test('public UDP sends the gathered SDP and falls back once to WebSocket', async ({ page }) => {
   await page.addInitScript(() => {
     window.RTCPeerConnection = class extends EventTarget {
@@ -3019,10 +3046,16 @@ test('public UDP sends the gathered SDP and falls back once to WebSocket', async
       close() {}
     }
   })
-  const { login, requests } = await fixture(page, { avc: true })
+  const { login, requests } = await fixture(page, { avc: true, publicUdp: true })
   await login(false)
   await page.click('#more')
+  let prompt
+  page.once('dialog', (dialog) => {
+    prompt = dialog.message()
+    return dialog.accept()
+  })
   await page.selectOption('#playback-backend', 'rtc-stun')
+  expect(prompt).toContain('公网 IP 和端口')
   await expect.poll(() => !!requests.publicOffer).toBe(true)
   expect(requests.publicOffer).toContain('typ srflx')
   expect(await page.evaluate(() => window.publicIceServers[0].urls)).toContain(
@@ -3036,6 +3069,14 @@ test('public UDP sends the gathered SDP and falls back once to WebSocket', async
   await expect(page.locator('#rtc-diagnostics')).not.toBeVisible()
   await page.locator('#rtc-diagnostic-panel summary').click()
   await expect(page.locator('#rtc-diagnostics')).toBeVisible()
-  await expect(page.locator('#rtc-diagnostics')).toContainText('8.8.8.8:54321')
+  await expect(page.locator('#rtc-diagnostics')).toContainText('Browser STUN (complete): 1')
+  await expect(page.locator('#rtc-diagnostics')).not.toContainText(/8\.8\.8\.8|54321|raddr/)
   await expect(page.locator('#rtc-diagnostics')).toContainText('SDP: offer sent')
+  expect(
+    await page.evaluate(() => JSON.parse(localStorage.getItem('aaphone.videoSettings.v1')).engine),
+  ).toBe('auto')
+  await page.reload()
+  await expect(page.locator('#remote')).toBeVisible()
+  await expect(page.locator('#playback-backend')).toHaveValue('auto')
+  expect(requests.streams.filter((s) => s.transport === 'stun')).toHaveLength(1)
 })

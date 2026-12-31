@@ -1,12 +1,20 @@
-# AAPhone for ChatGPT Dots
+# AAPhone · 安卓投屏、远程控制与 MCP 工具
 
 [English](README.md) · **简体中文**
 
-让 Dot 帮你查安卓手机的电量、打开应用，或等下一条日历提醒。**AAPhone 在你授权的电脑上执行任务。** 想直接操作手机时，也可以在电脑桌面或同一局域网内的浏览器里投屏。
+[![持续集成](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml)
+[![Apache 2.0](docs/assets/license.svg)](LICENSE)
+[![Windows · macOS · Linux](docs/assets/platforms.svg)](#下载)
+[![Android 8.0+](docs/assets/android.svg)](docs/guide.zh-CN.md#通知同步)
+[![MCP · stdio](docs/assets/mcp.svg)](docs/mcp.zh-CN.md)
 
-> 帮我等五分钟。如果日历发来关于设计评审的新提醒，只告诉我时间和标题。
+把安卓手机投屏到 **Windows、macOS 或 Linux**，用电脑键盘打字、鼠标滑动，还能检索手机通知。AAPhone 通过 USB 或无线 ADB 连接手机。你也可以在局域网浏览器中控制手机，或通过本地 MCP 服务让 Codex 和 ChatGPT Dots 操作已授权的设备。
 
-[接入 Dot](docs/mcp.zh-CN.md#让-dot-使用这台电脑) · [使用指南](docs/guide.zh-CN.md) · [系统架构](docs/architecture.zh-CN.md) · [工具与 MCP](docs/mcp.zh-CN.md) · [构建与验证](docs/development.zh-CN.md) · [桌面功能规划](docs/tauri.zh-CN.md)
+**[下载](https://github.com/TimothyZhang023/AAPhone/releases)** · [快速上手](#第一次投屏) · [使用指南](docs/guide.zh-CN.md) · [MCP 工具](docs/mcp.zh-CN.md) · [构建](docs/development.zh-CN.md) · [参与贡献](CONTRIBUTING.zh-CN.md)
+
+![AAPhone 桌面端的安卓投屏、设备控制和通知检索界面](docs/assets/desktop.zh-CN.png)
+
+_截图模式演示，使用模拟手机和示例通知。单独使用桌面端无需 AI 账号。_
 
 ## 选择使用方式
 
@@ -18,9 +26,15 @@
 | 使用 ChatGPT Dots      | 在 Windows 电脑[安装本地插件](docs/mcp.zh-CN.md#安装插件)，启用 AAPhone for ChatGPT Dots，在 **Computers** 允许这台电脑，并保持 ChatGPT 桌面应用在线。 |
 | 在本机用 Codex         | 启用 `aaphone@aaphone-local`，新建会话输入 `$android-phone`。                                                                                          |
 
+[接入 Dot](docs/mcp.zh-CN.md#让-dot-使用这台电脑) 并开启通知同步后，可以这样试用。
+
+> 帮我等五分钟。如果日历发来关于设计评审的新提醒，只告诉我时间和标题。
+
 ## 下载
 
-登录 GitHub，在 [Actions](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) 打开一次 `main` 上成功的构建，从 **Artifacts** 下载对应平台带 `release` 的压缩包并解压。标有 `development` 的包仅供测试。只用桌面端可运行安装包。需要本地插件和离线文档时，再解开其中的便携包。
+从 [Releases](https://github.com/TimothyZhang023/AAPhone/releases) 选择对应平台的安装包或便携包，按该平台的校验清单核对 SHA-256。便携包还包含本地插件和离线文档。
+
+需要近期构建时，登录 GitHub，在 [Actions](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) 打开一次 `main` 上成功的构建，从 **Artifacts** 下载对应平台带 `release` 的包。`development` 仅供测试，`internal-unsigned` 是签名前的临时文件，请勿安装。
 
 | 电脑                        | 构建产物前缀                                | 启动方式                                 |
 | --------------------------- | ------------------------------------------- | ---------------------------------------- |
@@ -60,3 +74,13 @@ Linux 需要 WebKitGTK 4.1 和系统视频解码器。macOS 要求 12.0 或更�
 **只向可信电脑授权，谨慎分享访问密码。** 登录网页的人可以看到并操作当前手机。通知同步和局域网访问按需开启。详见[数据保存与权限](docs/guide.zh-CN.md#数据与隐私)。
 
 开发者可从[架构图与源码入口](docs/architecture.zh-CN.md)开始，再按[构建说明](docs/development.zh-CN.md)运行检查。投屏使用 [scrcpy 5.0.1](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1)，遵循 [Apache 2.0 许可](crates/core/assets/scrcpy-LICENSE.txt)。
+
+## 许可与隐私
+
+AAPhone 是独立项目。提及 ChatGPT、Dots 和 Codex 是为了说明兼容性。本项目未经 OpenAI 赞助或背书。
+
+AAPhone 原创部分采用 [Apache-2.0](LICENSE)，再分发时请保留 [NOTICE](NOTICE)。第三方组件沿用各自许可。处理手机数据或分发二进制包前，请阅读[隐私与分发说明](docs/compliance.zh-CN.md)。安全问题请按[安全政策](SECURITY.zh-CN.md)私下报告。
+
+## 参与贡献
+
+请先阅读[贡献指南](CONTRIBUTING.zh-CN.md)与[桌面功能规划](docs/tauri.zh-CN.md)。反馈问题时，请注明平台、AAPhone 版本和使用模拟数据的复现步骤。避免在公开 Issue 中粘贴手机内容。

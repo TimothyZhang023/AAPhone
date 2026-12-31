@@ -3,6 +3,8 @@ name = "aaphone"
 authors = ["AAPhone"]
 description = "Android screen mirroring, control and local notifications"
 version.workspace = true
+license.workspace = true
+repository.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
