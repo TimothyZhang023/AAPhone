@@ -1,0 +1,56 @@
+name: Apple API access
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  verify:
+    name: Verify App Store Connect access
+    if: github.repository == 'TimothyZhang023/AAPhone' && github.ref == 'refs/heads/main'
+    environment: apple-release
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      # Keep the key in memory. No checkout, dependency install or artifact upload.
+      - name: Check configuration and make one read-only Apple request
+        env:
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { createPrivateKey, sign } from 'node:crypto'
+
+          const env = process.env
+          if (!/^[A-Z0-9]{10}$/.test(env.APPLE_DEVELOPMENT_TEAM) ||
+              !/^[A-Z0-9]{10}$/.test(env.APPLE_API_KEY) ||
+              !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(env.APPLE_API_ISSUER)) {
+            throw new Error('Check the Apple team ID, key ID and issuer ID formats.')
+          }
+          const key = createPrivateKey(env.APPLE_API_PRIVATE_KEY)
+          delete env.APPLE_API_PRIVATE_KEY
+          if (key.asymmetricKeyDetails?.namedCurve !== 'prime256v1') {
+            throw new Error('Expected an Apple P-256 team key.')
+          }
+          const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
+          const now = Math.floor(Date.now() / 1000)
+          const header = { alg: 'ES256', kid: env.APPLE_API_KEY, typ: 'JWT' }
+          const claims = {
+            iss: env.APPLE_API_ISSUER, aud: 'appstoreconnect-v1', iat: now, exp: now + 120,
+            scope: ['GET /v1/bundleIds'],
+          }
+          const input = encode(header) + '.' + encode(claims)
+          const signature = sign('sha256', Buffer.from(input), { key, dsaEncoding: 'ieee-p1363' })
+          const response = await fetch('https://api.appstoreconnect.apple.com/v1/bundleIds?limit=1', {
+            headers: { Authorization: 'Bearer ' + input + '.' + signature.toString('base64url') },
+            redirect: 'error', signal: AbortSignal.timeout(20000),
+          })
+          if (response.status !== 200 || !Array.isArray((await response.json()).data)) {
+            throw new Error('App Store Connect check failed (HTTP ' + response.status + ').')
+          }
+          console.log('App Store Connect accepted the scoped read-only request (HTTP 200).')
+          NODE

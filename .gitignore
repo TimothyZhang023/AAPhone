@@ -33,6 +33,10 @@
 *.mp4
 *.webm
 *.p12
+*.p8
+*.mobileprovision
+*.provisionprofile
+*.ipa
 *.pkcs12
 *.jceks
 **/keystore.properties

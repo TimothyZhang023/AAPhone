@@ -64,6 +64,12 @@ Linux 使用 WebKitGTK 4.1，托盘依赖 AppIndicator，凭据存储依赖 Secr
 
 在运行页的 **Artifacts** 下载产物，工作流设置保留 14 天，不自动发布 Release。每个平台含安装包、便携包和 `SHA256SUMS`。Windows 还输出独立 APK、两份插件 ZIP 和第三方声明。
 
+### Apple API 访问检查
+
+在 `main` 上手动运行 [Apple API access](https://github.com/TimothyZhang023/AAPhone/actions/workflows/apple-access.yml)。将 `apple-release` 环境限制为仅允许该分支使用。在环境 Secrets 中设置 `APPLE_DEVELOPMENT_TEAM`、`APPLE_API_ISSUER`、`APPLE_API_KEY`（密钥 ID）和 `APPLE_API_PRIVATE_KEY`（团队密钥 `.p8` 文件的完整多行内容）。将私钥文件保存在仓库外。
+
+任务检查团队 ID 格式，并向 App Store Connect 发起一次只读请求验证身份。签名证书、描述文件和 TestFlight 构建保持不变，现有桌面构建也不依赖这些凭据。
+
 ### 签名与升级
 
 **升级时下载带 `release` 的包。** 从 0.4.1 起，官方 `main` 构建的 Android 包沿用原发布电脑的签名证书。用该证书安装的版本可直接覆盖升级。标有 `development` 的包和 0.4.0 及更早的 CI 包可能使用不同证书。遇到签名不匹配时先保留原应用，卸载会清除手机端设置和待发送队列。详见 [Android 应用签名](https://developer.android.com/studio/publish/app-signing)。

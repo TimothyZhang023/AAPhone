@@ -64,6 +64,12 @@ Pushes to `main`, opening or updating a pull request and manual runs from [Actio
 
 Download the archives from **Artifacts** on the run page. Retention is 14 days. The workflow does not publish a Release. Each target includes an installer, portable archive and `SHA256SUMS`. Windows also produces the standalone APK, two plugin ZIPs and third-party notices.
 
+### Apple API access
+
+Run [Apple API access](https://github.com/TimothyZhang023/AAPhone/actions/workflows/apple-access.yml) manually on `main`. Restrict the `apple-release` environment to this branch. Set `APPLE_DEVELOPMENT_TEAM`, `APPLE_API_ISSUER`, `APPLE_API_KEY` (key ID) and `APPLE_API_PRIVATE_KEY` (the complete multiline team key from the `.p8` file) as environment secrets. Keep the file outside the checkout.
+
+The job checks the team ID format and authenticates a read-only request to App Store Connect. It leaves signing certificates, provisioning profiles and TestFlight builds unchanged. Keep the existing desktop build independent of these credentials.
+
 ### Signing and upgrades
 
 **Choose a `release` download for upgrades.** From 0.4.1 onward, the Android package in official `main` builds uses the original Windows release machine's certificate. APKs signed with that certificate can update in place. Builds marked `development` and CI builds through 0.4.0 may have a different certificate. If Android rejects an update, keep the installed app until you decide how to preserve its data. Uninstalling clears its local settings and pending queue. See [Android app signing](https://developer.android.com/studio/publish/app-signing).
