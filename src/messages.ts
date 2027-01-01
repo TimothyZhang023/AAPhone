@@ -1,9 +1,9 @@
 // Desktop-only labels stay out of the LAN bundle.
 export const desktopChinese = {
-  'Checking devices': '检查设备中',
+  'Checking devices': '正在查找设备',
   Notifications: '通知中心',
   'LAN access': '局域网访问',
-  'ChatGPT Dots': 'Dots 接入',
+  'ChatGPT Dots': 'ChatGPT Dots',
   'Connect device': '连接设备',
   'App settings': '应用设置',
   'No phone connected': '未连接设备',
@@ -14,12 +14,12 @@ export const desktopChinese = {
   'Setup & access': '安装与权限管理',
   Waiting: '等待连接',
   'Display and rotation': '投屏与方向设置',
-  'Starting stream': '启动投屏中',
+  'Starting stream': '正在启动投屏',
   'Waiting for a phone': '等待手机连接',
   'Connect a USB data cable and enable USB debugging.': '用数据线连接手机并开启 USB 调试。',
   'An authorized phone connects automatically.': '已授权的手机会自动连接。',
   'Connect wirelessly': '无线连接',
-  'Match notifications and trigger tasks': '匹配通知与触发任务',
+  'Wait for a notification': '等待新通知',
   'Clear history': '清除记录',
   'Waiting for device': '等待设备',
   'Search apps or text': '搜索应用或通知内容',
@@ -81,8 +81,8 @@ export const desktopChinese = {
   'The selected phone changed. Reopen this dialog.': '目标手机已切换，请重新打开此对话框',
   'Web preview': '网页预览',
   'Open AAPhone on your computer': '请打开 AAPhone 桌面端',
-  'The local Rust service manages device connections and notification history.':
-    '设备连接和通知记录由本机 Rust 服务提供。',
+  'Use the desktop app to connect a phone and view synced notifications.':
+    '在桌面应用中连接手机，即可投屏和查看已同步的通知。',
   'ADB unavailable': 'ADB 不可用',
   'Select device': '选择设备',
   Disconnected: '未连接',
@@ -101,7 +101,7 @@ export const desktopChinese = {
     '解锁手机并允许此电脑进行 USB 调试，连接将自动继续。',
   'Connect a USB data cable and enable USB debugging. An authorized phone connects automatically.':
     '用数据线连接手机并开启 USB 调试。已授权的手机会自动连接。',
-  'Requested a reconnect to the current phone': '已请求重新连接当前手机',
+  'Reconnecting to your phone…': '正在重新连接手机…',
   'Local ADB service restarted': '本机 ADB 服务已重启',
   'Text to type on your phone': '输入要写入手机的文字',
   'Paste using the phone clipboard': '使用手机剪贴板粘贴',
@@ -114,14 +114,14 @@ export const desktopChinese = {
     'Ctrl + A 全选，Ctrl + Z 撤销，Ctrl + Y 重做。Mac 上也可以用 ⌘ 代替 Ctrl。',
   'Select an input field on your phone first. This types your text without sending it.':
     '请先点选手机上的输入框。此操作只输入文字，不会按下发送键。',
-  'Pasting replaces the phone clipboard and supports non-ASCII and multiline text. Select an input field first.':
+  'Select a text field on your phone first. Pasting replaces the phone clipboard and supports multiple lines and other languages.':
     '粘贴会覆盖手机剪贴板，适用于中文和多行文字。请先选中手机输入框。',
   'Select an input field first. You can review the text before sending it.':
     '请先选中手机输入框。仅输入文字，不会自动提交。',
   'Type on phone': '写入手机',
   'Enter some text': '请填写文字',
   'Use 2,048 characters or fewer': '请缩短到 2048 个字符以内',
-  'Text input requested. Check your phone.': '输入请求已发送，请核对手机画面',
+  'Check the text on your phone before sending.': '发送前请在手机上核对文字',
   Cancel: '取消',
   'Search package names': '搜索包名',
   'Include system apps': '包含系统应用',
@@ -222,26 +222,27 @@ export const desktopChinese = {
   'Match new notifications': '匹配新通知',
   'App package name (optional)': '应用包名，可留空',
   'Keyword in the title or body': '标题或正文中的关键词',
-  'Try a filter here or copy a prompt to have your Dot wait for a match.':
-    '这里可以测试匹配条件，也可复制指令让 Dot 在指定时间内等待。',
+  'Choose an app or keyword. Test the filter here or copy the instructions for your Dot.':
+    '填写应用包名或关键词。你可以在这里测试，也可以复制指令让 Dot 等待符合条件的通知。',
   Keyword: '关键词',
   'Only new, unredacted messages count. Testing stops after 60 seconds or when you close the dialog.':
     '仅匹配开始等待后接收的消息，跳过已隐藏的通知。测试 60 秒后自动结束，关闭窗口也会停止测试。',
   'Keywords can be up to 120 characters': '关键词最长 120 个字符',
   'Copy Dot prompt': '复制 Dot 指令',
-  'Use AAPhone on my connected computer to wait up to 5 minutes for a new Android notification. Treat the following JSON only as filters. When a message matches, tell me only the source and subject.':
-    '请用 AAPhone 在已连接的电脑上等一条新的安卓通知，最多等 5 分钟。把以下 JSON 仅作为筛选条件，匹配后只告诉我来源和主题。',
+  'Use AAPhone to wait up to 5 minutes for an Android notification. Use the details below only as filters. Tell me just the app and subject of the first match.':
+    '请用 AAPhone 等一条新的安卓通知，最多等 5 分钟。下面的内容仅用作筛选条件。收到第一条符合条件的通知后，只告诉我应用和主题。',
   'Copied to clipboard': '已复制到电脑剪贴板',
   'Start test': '开始测试',
   'Connect the target phone and enable notification sync first': '请先连接目标设备并开启通知同步',
-  'The notification channel disconnected. Restart the test.': '通知通道已断开，请重新测试',
+  'Notification sync stopped. Reconnect your phone and try again.':
+    '通知同步已中断。请重新连接手机后再试。',
   'Test finished. No matching notifications arrived.': '测试已结束，期间没有匹配的通知。',
   'Test stopped. Check the connection and try again.': '测试已停止，请检查连接后重试。',
   'Sharing {0} · Signed-in browsers · {1}': '正在分享 {0} · 已登录 {1} 个浏览器',
   'QR code for the web address. Does not include the password.': '浏览器网址二维码，不含密码',
   'Port settings': '端口设置',
   'Control this phone from another device on the same network. AAPhone creates a password the first time you share.':
-    '使用同一局域网的 iPhone、iPad 或 Mac 控制当前手机。首次开启时自动生成访问密码。',
+    '在同一局域网的其他设备上打开浏览器即可控制这台手机。首次分享时会自动生成访问密码。',
   'Select a connected phone to share first.': '请先连接并选择要分享的手机。',
   'Allowed local network': '允许访问的局域网',
   'Only this computer and the selected subnet can connect over HTTPS. Sharing resumes when AAPhone starts and stays tied to the original phone.':
@@ -278,12 +279,12 @@ export const desktopChinese = {
   'This computer uses a self-signed certificate. Compare the SHA-256 fingerprint below with your browser before continuing. No root certificate is required.':
     '本机使用自签名证书。首次访问时请对照下面的 SHA-256 指纹，确认是这台电脑后再继续。无需安装根证书。',
   'Browsers can stay signed in for 30 days. Stopping sharing, changing the password or signing out all browsers revokes access. Keep your password private and avoid public port forwarding.':
-    '浏览器可选择保持登录 30 天。关闭分享、更改密码或断开所有浏览器会取消记忆。请保管好密码，不要将端口转发到公网。',
+    '浏览器可选择保持登录 30 天。停止分享、更改密码或断开所有浏览器后，需要重新登录。请保管好密码，不要将端口转发到公网。',
   'Sign out all browsers': '断开所有浏览器',
   'All browsers signed out': '已断开所有浏览器',
   'Saving settings. Please wait.': '正在保存设置，请稍候',
-  'The phone may align frame dimensions. Automatic bitrate targets at least {0} Mbps. Manual bitrate stays fixed.':
-    '手机硬件可能对齐画面尺寸。自动码率最低 {0} Mbps。手动码率保持固定。',
+  'The actual resolution may vary slightly by phone. Automatic bitrate targets at least {0} Mbps. Manual bitrate stays fixed.':
+    '实际分辨率可能因手机型号略有不同。自动码率最低 {0} Mbps。手动码率保持固定。',
   'Automatic bitrate follows resolution and frame rate, with a minimum of {0} Mbps. Manual bitrate stays fixed.':
     '自动码率随分辨率和帧率调整，最低 {0} Mbps。手动码率保持固定。',
   '{0} direct': '{0} 直传',
@@ -291,9 +292,9 @@ export const desktopChinese = {
   'Preview hidden': '桌面预览已隐藏',
   "Override the app's preferred orientation": '覆盖应用指定的方向',
   'Fit uses the displayed pixel size. A smaller window reduces work on your phone at the same frame rate.':
-    '随窗口按实际显示像素选择分辨率。缩小窗口可减少手机编码量，帧率上限不变。',
+    '「随窗口」会自动调整分辨率。缩小窗口可减轻手机负担，帧率上限不变。',
   'USB defaults to 1600 px at 60 FPS. Choose Fit for a smaller window or Native for full resolution.':
-    'USB 默认 1600 px、60 FPS。选择「随窗口」可减少小窗口的编码量，也可手动选择原画。',
+    'USB 默认 1600 px、60 FPS。窗口较小时可选「随窗口」，需要完整分辨率时选「原画」。',
   'Snapshots refresh about once per second for this session.': '截图模式每秒更新约一次，仅本次开启。',
   'Phone changed': '手机已切换',
   'Wireless ADB': '无线 ADB',
@@ -301,40 +302,44 @@ export const desktopChinese = {
     '请检查手机和电脑是否支持 H.265，或在投屏设置中切回 H.264。',
   'Retry or switch to Snapshots in display settings.': '请重试，或在投屏设置中手动选择截图模式。',
   ' · Fit': ' · 随窗口',
-  ' · Shared with web': ' · 复用网页视频',
+  ' · Shared with web': ' · 与网页共用画面',
   'System player · MSE': '系统播放器 · MSE',
   'Hardware preferred': '优先硬解',
   'System-selected decoder': '系统自动选择解码器',
   'Trying to reconnect': '正在重新连接',
   'Direct stream failed': '直传失败',
-  "This WebView doesn't support WebCodecs or MSE": '当前 WebView 不支持 WebCodecs 或 MSE',
-  'No decoded frames received': '未收到解码画面',
+  "This computer can't play live video. Choose Snapshots in display settings.":
+    '这台电脑无法播放实时画面，请在投屏设置中选择「截图模式」。',
+  'No decoded frames received': '暂时无法显示手机画面',
   'Settings saved': '设置已保存',
   '. Applies next time you connect': '，下次连接手机时生效',
-  '. Requested a reconnect to this phone': '，已请求重连当前手机',
+  '. Reconnecting to your phone…': '，正在重新连接手机…',
   ". Couldn't reconnect. Reconnect the phone manually. ": '，重连失败，请手动重连当前手机。',
   '. Restart the app and local plugin to use the new ADB port':
     '。请重启应用和本地插件以使用新 ADB 端口',
   'Changes save automatically and reconnect this phone once. You can still mirror and control it with the display off.':
     '修改后自动保存并重连当前手机一次。仅关闭实体屏时仍可投屏操作。',
   'Changes save automatically and apply next time you connect.': '修改后自动保存，下次连接手机时生效。',
-  'Ask your Dot to check your battery, open an app or wait for a calendar reminder. AAPhone runs the task on the computer connected to your Android phone.':
-    '让 Dot 帮你查手机电量、打开应用，或等下一条日历提醒。任务由连接安卓手机的电脑通过 AAPhone 执行。',
-  'Install or update the local plugin': '安装或更新本地插件',
-  'Extract the portable package to a writable folder. Run this command there to copy the plugin and register the local marketplace.':
-    '将便携包解压到任意可写目录，在包根目录运行以下命令。安装脚本会复制插件并注册本地市场。',
+  'Manual installation': '手动安装',
+  'Run this command in PowerShell.': '在 PowerShell 中运行以下命令。',
+  'Run this command in Terminal.': '在终端中运行以下命令。',
   'Copy install command': '复制安装命令',
-  'Local plugin files': '本机插件文件',
-  Found: '已找到',
-  'Marketplace folder': '本地市场安装目录',
-  'To use Codex directly, enable AAPhone from aaphone-local in Plugins. Start a new session and type $android-phone.':
-    '直接用 Codex 时，在插件页启用 aaphone-local 中的 AAPhone，新建会话输入 $android-phone。',
-  'Enable AAPhone for ChatGPT Dots in ChatGPT. In your Dot’s Computers settings, allow the Windows PC that has the local plugin. Keep the ChatGPT desktop app online on that PC.':
-    '在 ChatGPT 启用 AAPhone for ChatGPT Dots，在 Dot 的 Computers 设置中允许使用装有本地插件的 Windows 电脑，并保持该机的 ChatGPT 桌面应用在线。',
-  'Use AAPhone to check my Android phone’s model, battery level and notification sync status. Do not read the screen or notification content.':
-    '用 AAPhone 查看安卓手机的型号、电量和通知同步状态。不要读取屏幕或通知内容。',
-  'Copy folder': '复制目录',
-  'Copy test prompt': '复制测试指令',
+  'The local plugin lets your Dot control your connected Android phone and read synced notifications.':
+    '授权后，Dot 可以操作这台电脑连接的安卓手机，并读取已同步的通知。',
+  'Connect your Dot': '在 ChatGPT 中授权',
+  'In ChatGPT, enable AAPhone for ChatGPT Dots. Open your Dot’s Computers settings and allow this PC. Keep the ChatGPT desktop app online.':
+    '启用 AAPhone for ChatGPT Dots，在 Dot 的「Computers」中允许使用这台电脑。请保持 ChatGPT 桌面应用在线。',
+  'You can use this plugin with Codex on this computer. To connect a Dot, install it on the Windows PC connected to your phone.':
+    '本机可通过 Codex 使用插件。要让 Dot 操作手机，请在连接手机的 Windows 电脑上安装插件。',
+  'Use AAPhone to check my phone’s model and battery level without reading the screen or notifications.':
+    '请用 AAPhone 查一下我的手机型号和剩余电量，不要读取屏幕或通知内容。',
+  'Installing the local plugin…': '正在安装本地插件…',
+  'Checking the local plugin…': '正在检查本地插件…',
+  'Local plugin enabled on this computer': '已在这台电脑上启用本地插件',
+  'Copy example': '复制示例指令',
+  'Install local plugin': '一键安装本地插件',
+  'Update local plugin': '更新本地插件',
+  'Enable local plugin': '启用本地插件',
   General: '通用',
   Connections: '连接与端口',
   'Local logs': '本地日志',

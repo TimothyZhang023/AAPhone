@@ -13,8 +13,8 @@
     <string name="sync_via_adb">Sync notifications over ADB</string>
     <string name="titles_only">Sync titles only</string>
     <string name="select_sources">Choose source apps</string>
-    <string name="privacy">AAPhone sends notifications to the computer over authorized ADB connections. Local Codex can read them. AAPhone tries to hide common verification codes. Select only the apps you need.</string>
-    <string name="retention">The phone queues up to 300 notifications. Items older than 24 hours expire on the next access. Pausing sync or changing its scope clears the queue. Clear history on the computer separately.</string>
+    <string name="privacy">Notifications go to your computer over an authorized ADB connection. Local plugins can read them. Some verification codes may remain visible. Sync only the apps you need.</string>
+    <string name="retention">Your phone keeps up to 300 unsent notifications and removes items older than 24 hours the next time it checks them. Pausing sync or changing which apps to sync clears unsent notifications. Clear synced history separately on your computer.</string>
     <string name="package_hint">For example, com.tencent.mm,com.android.calendar</string>
     <string name="package_title">Sync these packages only</string>
     <string name="package_help">Separate package names with commas or new lines. Leave blank for all apps. AAPhone test notifications are always included.</string>
@@ -32,12 +32,12 @@
     <string name="state_waiting">Waiting for computer</string>
     <string name="status_unauthorized">Allow notification access to receive new notifications on your computer.</string>
     <string name="status_paused">The phone has stopped sending new notifications.</string>
-    <string name="status_unbound">Android has not connected the listener yet. Check notification access.</string>
+    <string name="status_unbound">Check that AAPhone has notification access in Android settings.</string>
     <string name="status_connected">New notifications sync automatically.</string>
     <string name="status_waiting">Connect over USB or wireless debugging and open AAPhone on your computer.</string>
     <string name="test_body">Notification sync test · %1$s</string>
     <string name="manual_access">Find Notification access in Android settings and allow AAPhone.</string>
-    <string name="bridge_error">Local connection unavailable. Retrying…</string>
+    <string name="bridge_error">Connection lost. Reconnecting to your computer…</string>
     <string name="background_settings">Background settings</string>
     <string name="background_start">Start background service</string>
     <string name="background_stop">Stop background service</string>
@@ -63,7 +63,7 @@
     <string name="guide_details_button">App info</string>
     <string name="guide_xiaomi_check">Check Autostart in Android settings. If Android still stops AAPhone, lock it in Recents.</string>
     <string name="guide_general_check">If your phone has an autostart or background activity switch, allow AAPhone to run in the background in App info.</string>
-    <string name="guide_limits">Keep USB or wireless debugging connected and run AAPhone or its local MCP server on the computer. Open AAPhone again after a force stop.</string>
+    <string name="guide_limits">Keep USB or wireless debugging connected and leave AAPhone running on your computer. If you force stop the Android app, open it again to resume sync.</string>
     <string name="guide_manual">Find AAPhone in the Apps section of Android settings.</string>
     <string name="guide_not_running">Background service off</string>
     <string name="guide_starting">Starting…</string>

@@ -7,7 +7,7 @@ export function showSaveResult(result: SaveResult, adbPortChanged = false) {
   const warning = result.status === 'reconnect-failed'
   let message = t('Settings saved')
   if (result.status === 'next-connection') message += t('. Applies next time you connect')
-  if (result.status === 'reconnect-requested') message += t('. Requested a reconnect to this phone')
+  if (result.status === 'reconnect-requested') message += t('. Reconnecting to your phone…')
   if (warning) {
     const { error } = result
     message +=

@@ -123,6 +123,16 @@ MCP 测试使用临时数据库和无效 ADB 路径。Playwright 在设备接口
 
 调试时可用 `AAPHONE_DATA_DIR` 指向独立的数据库目录。桌面与 MCP 需指向同一目录才能共享设备选择和通知记录。插件安装位置仍用系统默认目录。运行 Node 测试时可用 `AAPHONE_MCP_BIN` 指向指定的 MCP 可执行文件。
 
+发布脚本将 `AAPHONE_BUNDLED_MCP` 指向刚构建的本机服务。桌面应用内嵌该程序和 `scripts/plugin-files.json` 中的 `local` 文件。Windows 构建完成后，可在新的 PowerShell 会话中用 Codex CLI 测试安装。测试使用临时 Codex 配置和插件市场。
+
+```powershell
+. ./scripts/env.ps1
+$env:AAPHONE_BUNDLED_MCP = (Resolve-Path target/release/aaphone-mcp.exe).Path
+cargo test --locked -p aaphone plugin::tests::install_with_isolated_codex -- --ignored
+```
+
+运行 `node scripts/check-codex.mjs --discovery-only` 检查已安装的工具，不操作手机。追加 `--dots` 可同时检查账号插件。要验证 Dot 能否执行任务，请按[授权说明](mcp.zh-CN.md#让-dot-使用这台电脑)试用。
+
 ### 回归检查
 
 | 改动       | 核对内容                                                                                                                                                            |

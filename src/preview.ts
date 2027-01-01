@@ -248,7 +248,7 @@ export class Preview {
           ? t('Snapshots refresh about once per second for this session.')
           : this.codec === 'h265'
             ? t(
-                'The phone may align frame dimensions. Automatic bitrate targets at least {0} Mbps. Manual bitrate stays fixed.',
+                'The actual resolution may vary slightly by phone. Automatic bitrate targets at least {0} Mbps. Manual bitrate stays fixed.',
                 minAutoMbps,
               )
             : t(
@@ -554,7 +554,8 @@ export class Preview {
       }
     }
     try {
-      if (player && !mediaSource()) throw new Error(t("This WebView doesn't support WebCodecs or MSE"))
+      if (player && !mediaSource())
+        throw new Error(t("This computer can't play live video. Choose Snapshots in display settings."))
       const options = {
         codec: this.codec,
         mbps: this.mbps,

@@ -292,7 +292,7 @@ export function receiveRtc(
     if (publicUdp) {
       const count = reflexiveCount(sdp)
       note('Browser STUN (' + pc.iceGatheringState + '): ' + count)
-      if (!count) return unreachable(t('No browser UDP STUN candidate'))
+      if (!count) return unreachable(t('The browser could not find a public UDP address'))
       note('SDP: offer sent')
     }
     if (!sdp) return unreachable()

@@ -7,6 +7,7 @@ mod commands;
 mod drop_files;
 mod lan;
 mod logs;
+mod plugin;
 mod tray;
 use commands::*;
 use lan::*;
@@ -48,6 +49,13 @@ fn fit_startup_height(window: &tauri::WebviewWindow) -> tauri::Result<()> {
 }
 
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--install-plugin")
+    {
+        // Also works while the desktop app is running.
+        std::process::exit(plugin::install_from_terminal());
+    }
     let pool = capture::Pool::default();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
@@ -115,6 +123,8 @@ fn main() {
             audio_stop,
             touch,
             diagnostics,
+            plugin::plugin_status,
+            plugin::install_plugin,
             app_settings,
             save_app_settings,
             open_log_folder,

@@ -4,6 +4,20 @@ import { language } from '../remote/i18n.mjs'
 // A path, port, codec or external error after the separator is always kept verbatim.
 const messages = new Map(
   Object.entries({
+    'The plugin is newer than this app. Update AAPhone first.': '本地插件版本较新，请先更新 AAPhone。',
+    'Could not save the plugin. Check disk space and folder permissions.':
+      '无法保存插件。请检查磁盘空间和写入权限。',
+    'Codex could not manage plugins. Update Codex CLI and sign in again.':
+      'Codex 无法管理插件。请更新 Codex CLI 并重新登录。',
+    'Install Codex CLI, sign in and reopen AAPhone.':
+      '未找到 Codex。请安装并登录 Codex CLI，然后重新打开 AAPhone。',
+    'Another installation uses aaphone-local. Check your Codex marketplaces before retrying.':
+      '另一份 AAPhone 已在使用 aaphone-local。请在 Codex 中检查插件来源后重试。',
+    'Codex did not respond. Try again.': 'Codex 没有响应，请重试。',
+    'Open Plugins in Codex and enable AAPhone.': '请在 Codex 的「插件」中启用 AAPhone。',
+    'Install the latest version of AAPhone to get the plugin.': '请安装最新版 AAPhone 以获取本地插件。',
+    'Installation is already in progress. Check again shortly.': '插件正在安装，请稍后重新检查。',
+
     'The selected device disconnected. Reconnect it or select another device.':
       '所选设备已断开。请重新连接或切换设备',
     'Unlock the phone and allow debugging. Device status': '请先解锁并确认调试连接。设备状态',

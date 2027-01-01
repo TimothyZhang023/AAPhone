@@ -321,10 +321,19 @@ async function open(page, serials = ['A'], language = 'zh-CN') {
               state.historyVersion++
               state.inbox = []
               return 1
+            case 'plugin_status':
+              if (state.pluginError) throw state.pluginError
+              return state.pluginStatus ?? 'ready'
+            case 'install_plugin':
+              state.installs = (state.installs ?? 0) + 1
+              if (state.installError) throw state.installError
+              return (state.pluginStatus = 'ready')
             case 'diagnostics':
               return {
                 windows: !state.unix,
-                plugin_files: !state.noPlugin,
+                install_command: state.unix
+                  ? "'/opt/AA Phone/aaphone' --install-plugin"
+                  : "& 'C:\\AA Phone\\AAPhone.exe' --install-plugin | Out-Host",
                 plugin_dir: 'test/marketplace/plugins/aaphone',
                 license: 'Test',
                 database: 'test',
@@ -372,7 +381,7 @@ async function open(page, serials = ['A'], language = 'zh-CN') {
     { names: serials, language },
   )
   await page.goto('/')
-  await expect(page.locator('#connection-label')).not.toHaveText(/^(检查设备中|Checking devices)$/)
+  await expect(page.locator('#connection-label')).not.toHaveText(/^(正在查找设备|Checking devices)$/)
 }
 const actions = (page) => page.evaluate(() => window.deviceTest.actions)
 
@@ -619,17 +628,63 @@ test('tray restores the settings and scoped reconnect never silently restarts th
     .toEqual({ kind: 'restart_server' })
   await page.click('#close-dialog')
   await page.click('#dots')
-  await expect(dialog).toContainText('test/marketplace/plugins/aaphone')
-  await expect(dialog).toContainText('aaphone-local')
+  await expect(dialog).toContainText('已在这台电脑上启用本地插件')
+  await expect(dialog).not.toContainText('marketplace')
+  await expect(dialog.getByRole('button', { name: '复制示例指令' })).toBeVisible()
   await dialog.locator('summary').click()
-  await expect(dialog).toContainText('pwsh -File ./scripts/install-plugin.ps1')
+  await expect(dialog).toContainText("AAPhone.exe' --install-plugin | Out-Host")
+})
+
+test('Dots installs, updates or enables the local plugin with one click', async ({ page }) => {
+  await open(page, [], 'en')
+  for (const [state, action] of [
+    ['install', 'Install'],
+    ['update', 'Update'],
+    ['enable', 'Enable'],
+  ]) {
+    await page.evaluate((state) => {
+      window.deviceTest.pluginStatus = state
+      window.deviceTest.installs = 0
+    }, state)
+    await page.click('#dots')
+    const dialog = page.locator('#dialog')
+    await expect(dialog.getByText('Manual installation')).toBeVisible()
+    await expect(dialog.locator('details')).not.toHaveAttribute('open')
+    await expect(dialog).not.toContainText('Copy folder')
+    await dialog.getByRole('button', { name: action + ' local plugin' }).click()
+    await expect(dialog).toContainText('Local plugin enabled on this computer')
+    await expect(dialog).toContainText('Computers')
+    expect(await page.evaluate(() => window.deviceTest.installs)).toBe(1)
+    await page.click('#close-dialog')
+  }
+})
+
+test('Dots keeps manual installation and retry available after an error', async ({ page }) => {
+  await open(page)
+  await page.evaluate(() => {
+    window.deviceTest.pluginError = 'Install Codex CLI, sign in and reopen AAPhone.'
+  })
+  await page.click('#dots')
+  const dialog = page.locator('#dialog')
+  await expect(dialog).toContainText('未找到 Codex')
+  await dialog.locator('summary').click()
+  await expect(dialog.getByRole('button', { name: '复制安装命令' })).toBeVisible()
+  await page.evaluate(() => {
+    window.deviceTest.pluginError = null
+    window.deviceTest.pluginStatus = 'install'
+    window.deviceTest.installError = 'Codex did not respond. Try again.'
+  })
+  await dialog.getByText('重新检查').click()
+  await dialog.getByText('一键安装本地插件').click()
+  await expect(dialog).toContainText('Codex 没有响应')
+  await expect(dialog).not.toContainText('复制示例指令')
 })
 
 test('desktop offers recovery without a device and handles missing tray support', async ({ page }) => {
   await open(page, [])
   await page.evaluate(() => {
     window.deviceTest.noTray = true
-    window.deviceTest.noPlugin = true
+    window.deviceTest.pluginStatus = 'install'
     window.deviceTest.unix = true
   })
   await page.click('#about')
@@ -643,7 +698,8 @@ test('desktop offers recovery without a device and handles missing tray support'
   await expect(page.locator('#dialog')).not.toContainText('APK 自动安装')
   await page.click('#close-dialog')
   await page.click('#dots')
-  await expect(page.getByText('node ./scripts/install-plugin.mjs')).toBeVisible()
+  await page.locator('#dialog summary').click()
+  await expect(page.getByText("'/opt/AA Phone/aaphone' --install-plugin")).toBeVisible()
 })
 
 test('desktop plays the same H.264 stream via MSE when WebCodecs decoding is unavailable', async ({
@@ -679,6 +735,7 @@ test('desktop remembers appearance, follows system changes and expands the focus
   await open(page)
   const root = page.locator('html')
   await expect(root).toHaveAttribute('data-theme', 'light')
+  await expect(page.locator('#theme')).toHaveCSS('appearance', 'none')
   await page.selectOption('#theme', 'dark')
   await expect(root).toHaveCSS('color-scheme', 'dark')
   await page.reload()

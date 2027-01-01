@@ -123,6 +123,16 @@ MCP tests use a temporary database and invalid ADB path. Playwright replaces the
 
 Set `AAPHONE_DATA_DIR` to isolate a test database. Desktop and MCP need the same directory to share device selection and notification history. Plugin installation still uses the default system directory. Set `AAPHONE_MCP_BIN` for Node tests to select a specific MCP executable.
 
+The release scripts set `AAPHONE_BUNDLED_MCP` to the native server they just built. The desktop embeds that server and the files listed under `local` in `scripts/plugin-files.json`. To test installation with Codex CLI after a Windows build, run the following in a new PowerShell session. The test uses a temporary Codex home and marketplace.
+
+```powershell
+. ./scripts/env.ps1
+$env:AAPHONE_BUNDLED_MCP = (Resolve-Path target/release/aaphone-mcp.exe).Path
+cargo test --locked -p aaphone plugin::tests::install_with_isolated_codex -- --ignored
+```
+
+Use `node scripts/check-codex.mjs --discovery-only` to check the installed tools without operating a phone. Add `--dots` to check the account plugin as well. This checks availability only. To verify a task, follow [Connect a Dot](mcp.md#connect-a-dot).
+
 ### Regression checks
 
 | Change              | Verify                                                                                                                                                                                               |

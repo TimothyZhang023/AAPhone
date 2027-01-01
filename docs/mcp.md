@@ -4,45 +4,47 @@
 
 [Home](../README.md) · [Install the plugin](#install-the-plugin) · [Connect a Dot](#connect-a-dot) · [Tool reference](#tool-reference) · [Wait for notifications](#notification-queries-and-waits) · [Script example](#script-example)
 
-**AAPhone for ChatGPT Dots** lets you ask a Dot to use a phone connected to a Windows PC. The account plugin delegates the task to that PC. The **local plugin** runs it over ADB and returns the result. Codex can also run the local plugin directly. MCP uses standard input and output, so you can leave LAN access off.
+Install the **AAPhone local plugin** on the Windows PC connected to your Android phone. A Dot you authorize can control your phone, read the screen and check synced notifications. You can leave LAN access off.
 
 ## Install the plugin
 
-Install and sign in to a plugin-capable Codex CLI. Install [Node.js 24.2 or later](https://nodejs.org/en/download). Extract the **portable package** for your platform and open a terminal in its root directory. The desktop installer only installs the app.
+Open AAPhone and select **ChatGPT Dots → Install local plugin**. When you see **Local plugin enabled on this computer**, [connect your Dot](#connect-a-dot). If you already have the plugin, select **Update local plugin** or **Enable local plugin** when prompted.
 
-On Windows, use PowerShell 7.
+Installation requires a version of Codex CLI that supports plugins. If AAPhone cannot find Codex, install Codex CLI, sign in and reopen AAPhone.
+
+### Manual installation
+
+Expand **ChatGPT Dots → Manual installation** and select **Copy install command**. Run it in your terminal. Use the command shown in the app for portable or custom installations. For default installations, use the command for your system below.
+
+**Windows PowerShell**
 
 ```powershell
-./scripts/install-plugin.ps1
-node ./scripts/check-codex.mjs --discovery-only
+& "$env:LOCALAPPDATA\AAPhone\aaphone.exe" --install-plugin | Out-Host
 ```
 
-On Linux or macOS, run these commands.
+**macOS Terminal**
 
 ```bash
-node ./scripts/install-plugin.mjs
-node ./scripts/check-codex.mjs --discovery-only
+/Applications/AAPhone.app/Contents/MacOS/aaphone --install-plugin
 ```
 
-The installer copies the plugin into `marketplace/plugins/aaphone` under the [application data directory](guide.md#data-and-privacy), registers `aaphone-local` and enables `aaphone@aaphone-local`. On Windows the default path is `%LOCALAPPDATA%\AAPhone\marketplace\plugins\aaphone`. Check it with **ChatGPT Dots** in the desktop toolbar. ChatGPT finds the plugin through the local marketplace registration.
+**Linux terminal**
 
-Start a new Codex session and try this prompt.
+```bash
+aaphone --install-plugin
+```
 
-> Use $android-phone to check the connected phone's model and battery level. Leave notifications unread.
-
-From a Windows source checkout, use `./scripts/install-plugin.ps1 -Build` to build the local MCP server first. If the same marketplace name already points elsewhere, check that registration before proceeding.
+To use Codex directly, start a new chat and ask “Use $android-phone to check my phone’s model and battery level without reading the screen or notifications.”
 
 ## Connect a Dot
 
-1. On the Windows PC connected to your phone, install the local plugin above. Keep the ChatGPT desktop app online on that PC.
-2. Enable **AAPhone for ChatGPT Dots** in your account. Older copies may appear as **AAPhone for Dots**. Allow this computer in your [Dot's Computers settings](https://learn.chatgpt.com/docs/dots/computers-and-apps).
-3. Start with a read-only check. Ask your Dot to report the phone model and battery level without reading its screen or notification contents. Compare the answer with the desktop device panel.
+1. Enable **AAPhone for ChatGPT Dots** in ChatGPT’s plugin list. If it is missing, check that your account has access to the plugin.
+2. In your [Dot’s Computers settings](https://learn.chatgpt.com/docs/dots/computers-and-apps), allow the Windows PC connected to your phone. Keep the ChatGPT desktop app online.
+3. Select **Copy example** in AAPhone and send it to your Dot. Compare the model and battery level with the device panel on your computer.
 
 After [enabling notification sync](guide.md#notification-sync), you can also ask for a bounded wait.
 
 > Use AAPhone on my computer to wait up to five minutes for a new Calendar notification containing “review”. Tell me only the time and subject. If nothing matches, stop after five minutes.
-
-`node scripts/check-codex.mjs --dots --discovery-only` checks discovery of both skills without operating the phone. Remove `--discovery-only` to read the device list and receiver status. Add `--phone` to inspect the selected device and check live reception. Set `AAPHONE_PHONE_SERIAL` as described in [physical phone checks](development.md#physical-phone-checks) first. Discovery verifies visibility. The read-only task above verifies delegation.
 
 ## Tool reference
 

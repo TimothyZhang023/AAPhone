@@ -69,7 +69,20 @@
   background: linear-gradient(90deg, currentColor 50%, transparent 50%);
   pointer-events: none;
 }
+.theme-picker::after {
+  content: '';
+  position: absolute;
+  right: 11px;
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+  pointer-events: none;
+}
 .theme-picker select {
+  -webkit-appearance: none;
+  appearance: none;
   background: var(--surface);
   color: inherit;
   cursor: pointer;
@@ -77,7 +90,7 @@
   font-size: 13px;
   height: 35px;
   border-radius: 9px;
-  padding: 0 5px 0 29px;
+  padding: 0 26px 0 29px;
   border: 1px solid var(--border);
 }
 .theme-picker select:hover {

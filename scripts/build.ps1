@@ -19,6 +19,7 @@ function Invoke-BuildStep {
 Push-Location -LiteralPath $root
 $priorFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $priorCl = $env:CL
+$priorPlugin = $env:AAPHONE_BUNDLED_MCP
 try {
     if ($CleanInstall -or !(Test-Path -LiteralPath 'node_modules/.bin/tauri.cmd')) {
         Invoke-BuildStep npm.cmd @('ci', '--no-fund', '--no-audit')
@@ -46,6 +47,7 @@ try {
     $env:CL = "$priorCl /experimental:deterministic `"/pathmap:$root=source`" `"/pathmap:$env:USERPROFILE=home`""
     Invoke-BuildStep cargo.exe @('build', '--locked', '--release', '-p', 'aaphone-mcp')
     Invoke-BuildStep node.exe @('scripts/notices.mjs')
+    $env:AAPHONE_BUNDLED_MCP = "$root/target/release/aaphone-mcp.exe"
     if ($Installer) {
         Invoke-BuildStep npm.cmd @('run', 'tauri', '--', 'build', '--ci', '--config', 'scripts/installer.json', '--bundles', 'nsis', '--', '--locked')
     } else {
@@ -56,5 +58,6 @@ try {
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $priorFlags
     $env:CL = $priorCl
+    $env:AAPHONE_BUNDLED_MCP = $priorPlugin
     Pop-Location
 }

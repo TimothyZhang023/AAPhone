@@ -6,6 +6,8 @@
 
 Connect the computer to the phone over [USB](../README.md#mirror-your-first-phone) or wireless debugging. Leave **LAN access** off if you only need the desktop app. Once you select a phone, AAPhone waits for that device after a disconnect. Choose **Connect device → Select automatically** to return to automatic selection.
 
+To use a Dot, select **ChatGPT Dots → Install local plugin** and [allow this computer](mcp.md#connect-a-dot). You can also [install from a terminal](mcp.md#manual-installation).
+
 ## Language
 
 Each client starts in English. You can choose **简体中文** independently on the desktop, in a browser and on Android. Switching language leaves the shared phone, screen behavior and notification scope unchanged.
@@ -97,7 +99,9 @@ A share stays with the phone selected when sharing began. Anyone signed in can s
 
 ### Mobile browser
 
-For direct H.264/H.265, **Playback engine** lets you compare the native video player and WebCodecs. Automatic prefers Worker WebCodecs on iPhone/iPad when supported, with main-thread WebCodecs and native fallback. Desktop behavior remains unchanged. The worker keeps encoded dependencies intact and transfers at most two decoded frames ahead. Adaptive display pacing absorbs brief arrival jitter with a bounded 0–33 ms hold; after an idle gap it paints immediately. Native and main-thread WebCodecs remain available for comparison. WebRTC (Auto), WebRTC (UDP), and WebRTC (TCP) are also explicit choices; automatic default playback is unchanged. WebRTC negotiates over the authenticated WebSocket, uses the native video renderer, and accepts only the signaling peer. UDP uses the share port +1 through +4; passive ICE-TCP shares the HTTPS port. A plain HTTP reverse proxy cannot forward raw ICE-TCP. These LAN modes use no public STUN or TURN service.
+On iPhone or iPad, start with **Automatic** under **Playback engine**. If H.264 or H.265 video stutters, try the native player or WebRTC.
+
+For WebRTC on your local network, start with automatic mode. Try TCP if your network restricts UDP. UDP uses the four ports following the sharing port. TCP shares the HTTPS port. A plain HTTP reverse proxy cannot forward ICE-TCP. Local modes use no public STUN or TURN service.
 
 **WebRTC (Public UDP · STUN)** is off by default. On the computer, open **LAN access → Public UDP (optional) → Allow for this share**. In the signed-in browser, select this playback engine and confirm. [External STUN services](compliance.md) see each endpoint's public IP address and UDP port. Video goes directly between peers, with WebSocket fallback and no TURN relay. **WebRTC diagnostics** shows stages and counters.
 
@@ -151,7 +155,7 @@ On Windows desktop, select a phone and drag 1–100 files from Explorer into the
 
 If sync stops in the background, open **Android app → Background settings**, start the background service and tap **Test in background**. The phone sends a test after about 12 seconds. Return to the guide to check for delivery confirmation. If missing, check the computer, ADB and notification access, then autostart and battery restrictions. Relaxing battery restrictions can increase power usage.
 
-**Stop service** in the ongoing notification only stops the foreground service. Use the main sync switch to pause all sync. At least one of the desktop app or local MCP server must be running to receive notifications.
+**Stop service** in the ongoing notification only stops the foreground service. Use the main sync switch to pause all sync. Keep the desktop app or the local plugin running to receive notifications.
 
 ## Connections and troubleshooting
 
@@ -193,9 +197,9 @@ Sync only the apps you need. Redaction can miss sensitive content. Screenshots, 
 
 Open **Timed region taps** on the phone toolbar or under **Settings and controls** on a narrow screen. With no saved selection, **Random sampling** covers the entire phone display. Drag to select a rectangle, or choose **Full area** to reset it. **Center** and **Nine-point coverage** are also available.
 
-The defaults are **100 ms**, **9999 taps** and **±30%** variation. Each wait is drawn independently (normally 70–130 ms), with a 10 ms minimum after variation. Set variation to 0 for a fixed wait. The desktop and web clients accept intervals of 10–3600000 ms, 1–9999 taps and 0–100% variation. The interval is measured from one dispatch start to the next. Live video sends each tap over the existing control connection. The next tap waits for the previous write to finish, without queuing missed taps. Snapshots send the point and frame dimensions together. The computer checks the current screen size and power state in one request on supported phones. Neither mode requests battery information per tap. Snapshot taps still take longer because they use Android input commands. The panel reports the recent average dispatch interval and rate. A successful write does not guarantee that Android or the app processed every tap.
+The defaults are **100 ms**, **9999 taps** and **±30%** variation. Each wait is drawn independently (normally 70–130 ms), with a 10 ms minimum after variation. Set variation to 0 for a fixed wait. The desktop and web clients accept intervals of 10–3600000 ms, 1–9999 taps and 0–100% variation. The interval is measured from one dispatch start to the next. For faster taps, switch from Snapshots to live video. The panel shows how often AAPhone sends taps. Check the phone screen to confirm the app responded.
 
-Automatic taps normally hold for a random 65–105 ms. For timed taps, the lower and upper limits shrink to at most 50% and 80% of the next sampled interval. With interval variation off, 100 ms gives a 50–80 ms hold and 10 ms gives 5–8 ms. The hold is part of the interval. Device and transport delays can still slow delivery. Manual live gestures keep their own timing. The Android self-test represents a press by enlarging the marker on its private canvas.
+Automatic taps normally hold for a random 65–105 ms. For timed taps, the lower and upper limits shrink to at most 50% and 80% of the next sampled interval. With interval variation off, 100 ms gives a 50–80 ms hold and 10 ms gives 5–8 ms. The hold is part of the interval. Device and transport delays can still slow delivery.
 
 The 10×10 heatmap shows confirmed tap commands within the selection. Darker cells have more taps. The red marker shows the latest tap. The map stays visible when paused or stopped and clears on a new run or selection. It cannot verify how an app responded.
 

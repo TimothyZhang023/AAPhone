@@ -8,7 +8,7 @@
 [![Android 8.0+](docs/assets/android.svg)](docs/guide.md#notification-sync)
 [![MCP · stdio](docs/assets/mcp.svg)](docs/mcp.md)
 
-Give your **personal agent** access to a real Android phone through a Windows PC you authorize. ChatGPT Dots can open an app, follow steps on the screen, check the result and report back. Your phone runs the apps. AAPhone connects it to your Dot.
+**Ask ChatGPT Dots to use your Android phone.** Connect your phone to a Windows PC you authorize, then ask your Dot to check the battery, open an app or look up your next alarm. Apps run on your phone.
 
 For hands-on control, open the authenticated [browser remote](docs/guide.md#browser-access) and choose **WebRTC**. The browser receives live video directly from your PC, so you can see your phone and interact with its apps. If a direct connection fails, video falls back to WebSocket.
 
@@ -21,14 +21,14 @@ _Snapshot mode with a simulated phone and sample notifications. The desktop app 
 ## Connect your phone to Dots
 
 1. **Connect your Android phone.** On Windows, follow the [USB setup](#mirror-your-first-phone) and confirm that AAPhone shows your phone. You can also use [wireless debugging](docs/guide.md#wireless-debugging).
-2. **Install the plugins.** Download the [Windows portable ZIP](https://github.com/TimothyZhang023/AAPhone/releases/latest/download/AAPhone-windows-x64.zip) and [install the local plugin](docs/mcp.md#install-the-plugin). Enable **AAPhone for ChatGPT Dots** on your account.
-3. **Allow your PC** in your [Dot’s Computers settings](docs/mcp.md#connect-a-dot). Keep ChatGPT desktop online and your phone connected. Try “Check my phone’s battery level without reading the screen or notifications.”
+2. **Install the local plugin.** In AAPhone, select **ChatGPT Dots → Install local plugin**. Both the installed and portable apps support [manual installation](docs/mcp.md#install-the-plugin) too. If AAPhone cannot find Codex, install Codex CLI and sign in.
+3. **Allow your PC.** Enable **AAPhone for ChatGPT Dots** in ChatGPT, then allow this PC in your [Dot’s Computers settings](docs/mcp.md#connect-a-dot). Keep ChatGPT desktop online and your phone connected.
 
-Once connected, try a task with a clear stopping point.
+Try asking your Dot about tomorrow’s alarm.
 
 > Open the Clock app on my phone. Check which alarm is set to go off first tomorrow morning. Tell me the time and label without changing any alarms.
 
-Your Dot delegates the task to that PC. AAPhone reads the visible controls and operates the phone through ADB. Keep the phone available and review any request for confirmation yourself.
+If your phone asks you to unlock it or confirm an action, do that yourself.
 
 [What your computer can access](docs/compliance.md) · [All 18 local MCP tools](docs/mcp.md)
 
@@ -41,15 +41,13 @@ You can also use AAPhone directly on **Windows, macOS or Linux**. Connect over U
 | Mirror, type, swipe or take a screenshot | The desktop app, ADB and an authorized Android phone. USB and wireless debugging both work.              |
 | Use your phone from a browser            | Turn on [LAN access](docs/guide.md#browser-access) in the desktop app.                                   |
 | Search or wait for notifications         | Install the optional [Android companion](docs/guide.md#notification-sync) and choose which apps to sync. |
-| Use Codex locally                        | Enable `aaphone@aaphone-local` and start a new session with `$android-phone`.                            |
+| Use Codex locally                        | [Install the local plugin](docs/mcp.md#install-the-plugin) and start a new chat with `$android-phone`.   |
 
 ## Download
 
-Choose a matching installer or portable archive from [Releases](https://github.com/TimothyZhang023/AAPhone/releases). Check its SHA-256 against the checksum list for that platform. The portable archive includes the local plugin and offline guides.
+Choose a matching installer or portable archive from [Releases](https://github.com/TimothyZhang023/AAPhone/releases). Check its SHA-256 against the checksum list for that platform. Both include the local plugin. The portable archive also includes offline guides.
 
-For a recent build, sign in to GitHub and open a successful [Actions run](https://github.com/TimothyZhang023/AAPhone/actions/workflows/ci.yml) on `main`. Download the platform artifact marked `release`. Use `development` only for testing. Skip the temporary `internal-unsigned` transfer.
-
-| Platform                    | Artifact prefix                             | Launch                                   |
+| Platform                    | Portable package                            | Launch                                   |
 | --------------------------- | ------------------------------------------- | ---------------------------------------- |
 | Windows x64                 | `AAPhone-windows-x64`                       | Run the installer or open `AAPhone.exe`. |
 | Linux x64 / ARM64           | `AAPhone-linux-x64` / `AAPhone-linux-arm64` | Install the DEB or run `./aaphone`.      |

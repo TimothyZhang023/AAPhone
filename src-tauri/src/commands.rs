@@ -192,20 +192,13 @@ pub async fn save_screen(host: State<'_, Host>, app: AppHandle, serial: String) 
 }
 
 #[tauri::command]
-pub fn diagnostics(host: State<'_, Host>, app: AppHandle) -> Reply<Value> {
+pub fn diagnostics(host: State<'_, Host>) -> Reply<Value> {
     // The marketplace installer uses the OS data directory even when a
     // developer overrides AAPHONE_DATA_DIR for an isolated database.
-    let plugin = app
-        .path()
-        .local_data_dir()
-        .map_err(message)?
-        .join("AAPhone/marketplace/plugins/aaphone");
-    let path = plugin
-        .join("bin")
-        .join(format!("aaphone-mcp{}", std::env::consts::EXE_SUFFIX));
+    let plugin = crate::plugin::market_path()?.join("plugins/aaphone");
     let stored = host.db.dir.join("notifications.sqlite3");
     let license = include_str!("../../crates/core/assets/scrcpy-LICENSE.txt");
     Ok(json!({"database":stored, "windows":cfg!(windows),
-        "plugin_files":path.is_file() && plugin.join(".mcp.json").is_file() && plugin.join("plugin.json").is_file(),
+        "install_command":crate::plugin::manual_command()?,
         "plugin_dir":plugin, "license":license}))
 }

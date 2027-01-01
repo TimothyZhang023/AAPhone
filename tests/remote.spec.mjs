@@ -244,6 +244,49 @@ async function fixture(
   }
 }
 
+test('theme text fits between the icon and a single arrow in both languages', async ({ page }) => {
+  const { login } = await fixture(page)
+  async function check(selector) {
+    const menu = page.locator(selector)
+    await expect(menu).toBeVisible()
+    await expect(menu).toHaveCSS('appearance', 'none')
+    const layout = await menu.evaluate((select) => {
+      const style = getComputedStyle(select)
+      const icon = getComputedStyle(select.parentElement, '::before')
+      const arrow = getComputedStyle(select.parentElement, '::after')
+      const ctx = document.createElement('canvas').getContext('2d')
+      ctx.font = style.fontSize + ' ' + style.fontFamily
+      const text = Math.max(
+        ...Array.from(select.options, (option) => ctx.measureText(option.text).width),
+      )
+      const left = parseFloat(style.paddingLeft),
+        right = parseFloat(style.paddingRight)
+      return {
+        iconGap: icon.display === 'none' ? left : left - parseFloat(icon.left) - parseFloat(icon.width),
+        arrow: arrow.content,
+        arrowGap: right - parseFloat(arrow.right) - parseFloat(arrow.width),
+        extra: select.clientWidth - left - right - text,
+      }
+    })
+    expect(layout.iconGap).toBeGreaterThanOrEqual(4)
+    expect(layout.arrow).not.toBe('none')
+    expect(layout.arrowGap).toBeGreaterThanOrEqual(4)
+    expect(layout.extra).toBeGreaterThanOrEqual(-1)
+  }
+  for (const language of ['en', 'zh-CN']) {
+    await page.selectOption('#login-language', language)
+    for (const width of [320, 375, 1260]) {
+      await page.setViewportSize({ width, height: 800 })
+      await check('#login-theme')
+    }
+  }
+  await login()
+  await check('#toolbar-theme')
+  await page.setViewportSize({ width: 320, height: 740 })
+  await page.click('#more')
+  await check('#theme')
+})
+
 test('the login card fits portrait and landscape without a display setting', async ({ page }) => {
   const { actions, requests } = await fixture(page)
   await expect(page.locator('#login-form select')).toHaveCount(2)

@@ -277,6 +277,19 @@ summary {
 details > * + * {
   margin-top: 13px;
 }
+.plugin-status > * + * {
+  margin-top: 10px;
+}
+.plugin-command {
+  display: block;
+  padding: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  background: var(--tint);
+  border-radius: 8px;
+}
 .license {
   white-space: pre-wrap;
   font-size: 12px;

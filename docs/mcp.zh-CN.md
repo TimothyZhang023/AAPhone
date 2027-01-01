@@ -4,45 +4,47 @@
 
 [返回首页](../README.zh-CN.md) · [安装插件](#安装插件) · [接入 Dot](#让-dot-使用这台电脑) · [工具速查](#工具速查) · [通知查询与等待](#通知查询与等待) · [脚本示例](#脚本示例)
 
-**AAPhone for ChatGPT Dots** 让 Dot 使用连接在 Windows 电脑上的安卓手机。账号插件负责委派任务，**本地插件**通过 ADB 执行并返回结果。Codex 也能直接使用本地插件。MCP 使用标准输入输出，无需启用局域网访问。
+在连接手机的 Windows 电脑上安装 **AAPhone 本地插件**，就能让授权的 Dot 操作手机、查看屏幕或查询已同步的通知。使用插件无需开启局域网访问。
 
 ## 安装插件
 
-安装并登录支持插件的 Codex CLI，准备 [Node.js 24.2 或更高版本](https://nodejs.org/zh-cn/download)。解压对应系统的**便携包**，在包根目录执行。桌面安装程序只安装应用。
+打开 AAPhone，点顶栏的 **ChatGPT Dots → 一键安装本地插件**。看到「已在这台电脑上启用本地插件」后，即可[在 ChatGPT 中授权](#让-dot-使用这台电脑)。已有插件时，按提示更新或启用即可。
 
-Windows 使用 PowerShell 7。
+安装需要支持插件的 Codex CLI。若提示未找到 Codex，请安装 Codex CLI 并登录，然后重新打开 AAPhone。
+
+### 手动安装
+
+展开 **ChatGPT Dots → 手动安装**，点「复制安装命令」，在终端运行。便携版或自定义安装位置请使用界面显示的命令。默认安装位置可直接使用以下命令。
+
+**Windows PowerShell**
 
 ```powershell
-./scripts/install-plugin.ps1
-node ./scripts/check-codex.mjs --discovery-only
+& "$env:LOCALAPPDATA\AAPhone\aaphone.exe" --install-plugin | Out-Host
 ```
 
-Linux 和 macOS 使用以下命令。
+**macOS 终端**
 
 ```bash
-node ./scripts/install-plugin.mjs
-node ./scripts/check-codex.mjs --discovery-only
+/Applications/AAPhone.app/Contents/MacOS/aaphone --install-plugin
 ```
 
-安装脚本将插件复制到[应用数据目录](guide.zh-CN.md#数据与隐私)下的 `marketplace/plugins/aaphone`，注册市场 `aaphone-local`，启用 `aaphone@aaphone-local`。Windows 默认安装在 `%LOCALAPPDATA%\AAPhone\marketplace\plugins\aaphone`。桌面「Dots 接入」可查看路径。无需把文件复制到 ChatGPT 安装目录。
+**Linux 终端**
 
-新建 Codex 会话，试试下面这句话。
+```bash
+aaphone --install-plugin
+```
 
-> 用 $android-phone 查看当前手机的型号和电量，不读取通知。
-
-如果从 Windows 源码目录安装，用 `./scripts/install-plugin.ps1 -Build` 先构建本地 MCP。若安装脚本提示同名市场已指向其他目录，先核对已有注册位置。
+在本机使用 Codex 时，新建会话输入「用 $android-phone 查看手机型号和电量，不读取屏幕或通知内容」。
 
 ### 让 Dot 使用这台电脑
 
-1. 在连接手机的 Windows 电脑上安装本地插件，保持这台电脑的 ChatGPT 桌面应用在线。
-2. 在账号中启用 **AAPhone for ChatGPT Dots**，旧版可能显示为 **AAPhone for Dots**。到 [Dot 的 Computers 设置](https://learn.chatgpt.com/docs/dots/computers-and-apps)允许这台电脑。
-3. 先让 Dot 只查手机型号和电量，明确不读取画面和通知正文。与桌面设备栏对照，确认结果。
+1. 在 ChatGPT 的插件列表中启用 **AAPhone for ChatGPT Dots**。若列表中找不到，请确认当前账号有权使用该插件。
+2. 打开 [Dot 的 Computers 设置](https://learn.chatgpt.com/docs/dots/computers-and-apps)，允许使用连接手机的 Windows 电脑。保持 ChatGPT 桌面应用在线。
+3. 点 AAPhone 中的「复制示例指令」，发给 Dot。将返回的型号和电量与电脑上的设备栏对照。
 
 启用[通知同步](guide.zh-CN.md#通知同步)后，还可以请 Dot 在指定时间内等待新提醒。
 
 > 在我连接的电脑上用 AAPhone 等 5 分钟。如果日历发来包含“评审”的新通知，只告诉我时间和主题。到时没有匹配就结束。
-
-`node scripts/check-codex.mjs --dots --discovery-only` 检查本地和账号技能是否可见，不执行手机操作。去掉 `--discovery-only` 会额外读取设备列表和通知通道状态。加 `--phone` 会读取已选手机信息并检查实时接收。先按[实体手机验收](development.zh-CN.md#实体手机验收)设置 `AAPHONE_PHONE_SERIAL`，脚本会核对所选设备。发现检查不代表云端委派已成功执行。
 
 ## 工具速查
 

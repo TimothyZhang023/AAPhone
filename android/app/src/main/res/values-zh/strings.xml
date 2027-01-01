@@ -13,8 +13,8 @@
     <string name="sync_via_adb">通过 ADB 同步通知</string>
     <string name="titles_only">只同步标题</string>
     <string name="select_sources">选择来源应用</string>
-    <string name="privacy">通知只通过已授权的 ADB 连接传给电脑，本机 Codex 可以查询。程序会尝试隐藏常见验证码。建议只选择需要同步的应用。</string>
-    <string name="retention">离线最多暂存 300 条，超过 24 小时的记录在下次访问时清除。暂停同步或更改范围会清空待发队列。电脑端的历史记录需在电脑上单独清除。</string>
+    <string name="privacy">通知通过已授权的 ADB 连接传到电脑，本地插件可以读取。部分验证码可能无法隐藏，请只同步需要的应用。</string>
+    <string name="retention">手机最多暂存 300 条待发通知，下次检查时会清除超过 24 小时的记录。暂停同步或更改同步范围会清空待发通知。已同步的记录请在电脑上清除。</string>
     <string name="package_hint">例如 com.tencent.mm,com.android.calendar</string>
     <string name="package_title">只同步这些包名</string>
     <string name="package_help">用逗号或换行分隔，留空表示全部应用。AAPhone 测试通知始终允许。</string>
@@ -32,12 +32,12 @@
     <string name="state_waiting">等待电脑连接</string>
     <string name="status_unauthorized">允许读取系统通知后，电脑可以接收新消息。</string>
     <string name="status_paused">手机已停止发送新消息。</string>
-    <string name="status_unbound">系统尚未绑定监听服务，请检查通知访问权限。</string>
+    <string name="status_unbound">暂时无法读取通知，请在系统设置中检查 AAPhone 的通知访问权限。</string>
     <string name="status_connected">新消息会自动同步到电脑。</string>
     <string name="status_waiting">连接 USB 或无线调试，在电脑上启动 AAPhone。</string>
     <string name="test_body">通知同步测试 · %1$s</string>
     <string name="manual_access">请在系统设置中找到通知访问权限并允许 AAPhone。</string>
-    <string name="bridge_error">本地通道暂时不可用，正在重试</string>
+    <string name="bridge_error">连接已断开，正在重新连接电脑…</string>
     <string name="background_settings">后台运行设置</string>
     <string name="background_start">开启常驻服务</string>
     <string name="background_stop">停止常驻服务</string>
@@ -63,7 +63,7 @@
     <string name="guide_details_button">应用信息</string>
     <string name="guide_xiaomi_check">自启动需在系统中核对。如果仍被清理，可在最近任务中锁定 AAPhone。</string>
     <string name="guide_general_check">若系统有自启动或后台活动开关，请在应用信息中允许 AAPhone 后台运行。</string>
-    <string name="guide_limits">保持 USB 或无线调试连接，并让电脑端或本地 MCP 在线。强行停止后需重新打开 AAPhone。</string>
+    <string name="guide_limits">保持 USB 或无线调试连接，并让电脑上的 AAPhone 保持运行。强行停止手机端后，请重新打开应用以恢复同步。</string>
     <string name="guide_manual">请在系统设置的应用管理中找到 AAPhone。</string>
     <string name="guide_not_running">尚未启用常驻服务</string>
     <string name="guide_starting">正在启动…</string>
@@ -75,9 +75,9 @@
     <string name="guide_unlimited">已解除系统电池优化</string>
     <string name="guide_test">退到后台并测试</string>
     <string name="guide_testing">12 秒后发送一条 AAPhone 后台测试通知。</string>
-    <string name="guide_test_help">回到桌面 12 秒后发送一条测试通知。再打开本页查看电脑回执。</string>
-    <string name="guide_test_wait">正在等待电脑回执，最多等 1 分钟。</string>
-    <string name="guide_test_missing">上次测试未及时收到回执，请确认电脑在线并检查省电策略。</string>
+    <string name="guide_test_help">回到桌面 12 秒后会发出测试通知。再打开本页，查看电脑是否收到。</string>
+    <string name="guide_test_wait">正在确认电脑是否收到测试通知，最多等待 1 分钟。</string>
+    <string name="guide_test_missing">暂时无法确认电脑是否收到通知，请检查电脑连接和手机省电设置。</string>
     <string name="guide_test_ack">上次后台测试已送达电脑 · %1$s</string>
     <string name="choose_language">选择语言</string>
     <string name="language_button">语言 · English</string>

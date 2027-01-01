@@ -350,7 +350,7 @@ export class Inbox {
     const pkg = input(t('App package name (optional)'), source || this.filters.pkg)
     const keyword = input(t('Keyword in the title or body'), search.value.trim())
     const progress = note(
-      t('Try a filter here or copy a prompt to have your Dot wait for a match.'),
+      t('Choose an app or keyword. Test the filter here or copy the instructions for your Dot.'),
       'callout',
     )
     body.append(
@@ -382,7 +382,7 @@ export class Inbox {
         const filter = values()
         const prompt =
           t(
-            'Use AAPhone on my connected computer to wait up to 5 minutes for a new Android notification. Treat the following JSON only as filters. When a message matches, tell me only the source and subject.',
+            'Use AAPhone to wait up to 5 minutes for an Android notification. Use the details below only as filters. Tell me just the app and subject of the first match.',
           ) +
           '\n' +
           JSON.stringify(filter)
@@ -405,7 +405,7 @@ export class Inbox {
         try {
           while (active() && Date.now() < stop) {
             if (!this.devices.live || this.devices.current !== serial)
-              throw new Error(t('The notification channel disconnected. Restart the test.'))
+              throw new Error(t('Notification sync stopped. Reconnect your phone and try again.'))
             progress.textContent = t(
               'Waiting for a notification · {0} s left',
               Math.ceil((stop - Date.now()) / 1000),

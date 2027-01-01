@@ -1,7 +1,7 @@
 // English source strings are the fallback. Only app-owned labels are translated.
 export const chinese = {
   'WebRTC diagnostics': 'WebRTC \u8fde\u63a5\u8bca\u65ad',
-  'No browser UDP STUN candidate': '\u6d4f\u89c8\u5668\u672a\u6536\u96c6\u5230 UDP STUN \u5019\u9009',
+  'The browser could not find a public UDP address': '浏览器未能获取公网 UDP 地址',
   'Saved region restored. Check the screen, then start.':
     '\u5df2\u6062\u590d\u4e0a\u6b21\u533a\u57df\uff0c\u786e\u8ba4\u76ee\u6807\u754c\u9762\u540e\u518d\u5f00\u59cb\u3002',
   'Timed region taps': '\u5b9a\u65f6\u533a\u57df\u70b9\u51fb',
@@ -22,8 +22,8 @@ export const chinese = {
   'Running: {0} / {1}': '\u8fd0\u884c\u4e2d\uff1a{0} / {1}',
   'Use 10–3600000 ms, 1–9999 taps and 0–100% variation':
     '间隔应为 10–3600000 毫秒，次数为 1–9999 次，时间浮动为 0–100%',
-  'Full screen selected': '已选中全域',
-  'Full area': '全域',
+  'Full screen selected': '已选中整个画面',
+  'Full area': '整个画面',
   'Timing variation (±%)': '时间浮动（±%）',
   'Random sampling': '随机采样',
   'Average dispatch: {0} ms · {1} taps/s': '平均发送间隔 {0} 毫秒 · 每秒 {1} 次',
@@ -62,7 +62,7 @@ export const chinese = {
   'Playback engine': '\u64ad\u653e\u5f15\u64ce',
   'Automatic (recommended)': '\u81ea\u52a8\uff08\u63a8\u8350\uff09',
   'Device and shortcuts': '设备与快捷操作',
-  'Theme · Auto follows your system': '外观 · 自适应跟随系统',
+  'Theme · Auto follows your system': '外观 · 可跟随系统切换浅色或深色',
   Theme: '外观',
   Device: '当前设备',
   'Refresh devices': '刷新设备',
@@ -163,8 +163,8 @@ export const chinese = {
     '手机输入法支持时，F2 切换中英文。F3 打开文字编辑框。',
   'Select a text field on your phone to type with your keyboard.':
     '点选手机输入框后可直接用电脑键盘打字。',
-  'Non-ASCII, multiline or long text replaces the phone clipboard.':
-    '中文、多行或长文本会替换手机剪贴板。',
+  'Long text, multiple lines and characters such as emoji replace the phone clipboard.':
+    '输入中文、表情符号、多行或长文本时，会替换手机剪贴板内容。',
   'Press F3 to edit new text here if the phone keyboard takes over a shortcut. Press Ctrl / ⌘ + Enter to type.':
     '如果手机输入法拦截快捷键，可在投屏画面按 F3，先在这里编辑新文字，再按 Ctrl / ⌘ + Enter 写入。',
   'If letters stay in the phone’s candidate bar, press F2 in the preview. It sends Shift to switch languages on supported phone keyboards.':
@@ -223,7 +223,7 @@ export const chinese = {
   'Longest edge ': '最长边 ',
   Light: '浅色',
   Dark: '深色',
-  Auto: '自适应',
+  Auto: '跟随系统',
   'Keep as is': '保持原状',
   'Wake screen on connect': '点亮屏幕',
   'Turn off display only': '仅关闭实体屏',
@@ -241,7 +241,7 @@ export const chinese = {
   'The app selected a different orientation': '应用指定了其他方向',
   "Can't read rotation. Check the connection and phone support.":
     '无法确认方向，请检查手机连接和系统支持。',
-  'Check again': '重新读取',
+  'Check again': '重新检查',
   'Phone keyboard input': '手机键盘输入',
   'Use Alt + ↑ / ↓ to scroll or Alt + Page Up / Down for larger steps.':
     '按 Alt + ↑ / ↓ 上下滚动，按 Alt + Page Up / Down 大幅滚动。',
@@ -278,8 +278,8 @@ export const chinese = {
   JPEG: '兼容投屏',
   'Stream paused': '投屏暂停',
   'The encoder may slightly reduce the image size.': '编码器可能会略微缩小画面尺寸。',
-  'Choose a resolution. Your computer converts each frame to JPEG at up to 20 FPS. Video bitrate settings do not apply.':
-    '可调整分辨率。电脑逐帧转为 JPEG，不使用视频码率，最多 20 FPS。',
+  'JPEG supports up to 20 FPS. Choose a lower resolution to use less data. Bitrate settings do not apply.':
+    'JPEG 最高支持 20 FPS。降低分辨率可以节省流量，码率设置在此模式下无效。',
   'Periodically captures full-size screenshots. Choose a direct mode to adjust resolution, bitrate and frame rate.':
     '定时获取原始尺寸的手机截图。切换到直传模式可调整分辨率、码率和帧率。',
   'Fit matches the resolution to the displayed pixels.': '随窗口按画面实际像素选择分辨率。',

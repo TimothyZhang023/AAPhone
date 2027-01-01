@@ -137,7 +137,7 @@ export class Devices {
         $('connection-label').textContent = t('Web preview')
         $('empty-title').textContent = t('Open AAPhone on your computer')
         $('empty-message').textContent = t(
-          'The local Rust service manages device connections and notification history.',
+          'Use the desktop app to connect a phone and view synced notifications.',
         )
         $('offline-connect').hidden = true
         return
@@ -290,7 +290,7 @@ export class Devices {
 
   async reconnect(serial = this.selected) {
     await this.connection.reconnect(serial)
-    toast(t('Requested a reconnect to the current phone'))
+    toast(t('Reconnecting to your phone…'))
   }
 
   async restartAdb() {
@@ -329,7 +329,7 @@ export class Devices {
       paste.control.disabled = needs
       warning.textContent = paste.control.checked
         ? t(
-            'Pasting replaces the phone clipboard and supports non-ASCII and multiline text. Select an input field first.',
+            'Select a text field on your phone first. Pasting replaces the phone clipboard and supports multiple lines and other languages.',
           )
         : t('Select an input field first. You can review the text before sending it.')
     }
@@ -382,7 +382,7 @@ export class Devices {
           throw new Error(t('The selected phone changed. Reopen this dialog.'))
         await this.preview.writeText(serial, text.value, paste.control.checked)
         if (active()) close()
-        toast(t('Text input requested. Check your phone.'))
+        toast(t('Check the text on your phone before sending.'))
       },
       'btn primary',
       'Keyboard',

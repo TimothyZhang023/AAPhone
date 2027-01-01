@@ -3,7 +3,7 @@ members = ["crates/core", "crates/mcp", "src-tauri"]
 resolver = "2"
 
 [workspace.package]
-version = "0.4.6"
+version = "0.4.7"
 license = "Apache-2.0"
 repository = "https://github.com/TimothyZhang023/AAPhone"
 edition = "2024"

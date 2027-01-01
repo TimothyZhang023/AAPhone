@@ -419,7 +419,7 @@ function describeMode() {
     direct,
     h265: direct + ' ' + t('The encoder may slightly reduce the image size.'),
     jpeg: t(
-      'Choose a resolution. Your computer converts each frame to JPEG at up to 20 FPS. Video bitrate settings do not apply.',
+      'JPEG supports up to 20 FPS. Choose a lower resolution to use less data. Bitrate settings do not apply.',
     ),
     still: t(
       'Periodically captures full-size screenshots. Choose a direct mode to adjust resolution, bitrate and frame rate.',

@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "aaphone-dots",
-  "version": "0.1.3",
-  "description": "Ask your Dot to use your Android phone through a connected Windows PC and report what it verified. 让 Dot 通过已连接的 Windows 电脑操作安卓手机，核对后再汇报结果。",
+  "version": "0.1.4",
+  "description": "Use your Android phone from ChatGPT Dots through a Windows PC you authorize. 让 Dot 通过你授权的 Windows 电脑操作安卓手机。",
   "author": {
     "name": "AAPhone"
   },
@@ -18,7 +18,7 @@
       "interface": {
         "displayName": "AAPhone for ChatGPT Dots",
         "shortDescription": "Use Android from ChatGPT Dots",
-        "longDescription": "Ask your Dot to check your phone’s battery, open an app or wait up to five minutes for a calendar reminder. Your Dot sends the task to a Windows PC you allow. Keep the local AAPhone plugin installed, your Android phone connected and the ChatGPT desktop app online.\n\n让 Dot 帮你查手机电量、打开应用，或等五分钟，看日历有没有新提醒。Dot 会把任务交给你授权的 Windows 电脑。请在这台电脑上安装 AAPhone 本地插件，连接安卓手机，并保持 ChatGPT 桌面应用在线。",
+        "longDescription": "Ask your Dot to check your battery, open an app or wait for a calendar reminder. On the Windows PC connected to your phone, open AAPhone and select ChatGPT Dots → Install local plugin. Allow that PC in your Dot’s Computers settings and keep the ChatGPT desktop app online. Calendar reminders require notification sync.\n\n让 Dot 帮你查电量、打开应用或等待日历提醒。在连接手机的 Windows 电脑上打开 AAPhone，点「ChatGPT Dots → 一键安装本地插件」。在 Dot 的「Computers」中允许使用这台电脑，并保持 ChatGPT 桌面应用在线。等待日历提醒需要开启通知同步。",
         "developerName": "AAPhone",
         "category": "Developer Tools",
         "capabilities": [

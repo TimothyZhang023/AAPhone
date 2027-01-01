@@ -52,6 +52,10 @@ export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$HOME=/home/build -ffile-prefix-map
 export CXXFLAGS="${CXXFLAGS:-} -ffile-prefix-map=$HOME=/home/build -ffile-prefix-map=$PWD=/build/aaphone"
 cargo build --locked --release --target "$target" -p aaphone-mcp
 CARGO_BUILD_TARGET="$target" node scripts/notices.mjs
+export AAPHONE_BUNDLED_MCP="$PWD/target/$target/release/aaphone-mcp"
+if [[ "$os" == macos ]]; then
+  codesign --force --sign - --timestamp=none "$AAPHONE_BUNDLED_MCP"
+fi
 npm run tauri -- build --ci --target "$target" --config scripts/installer.json --bundles "$bundle" -- --locked
 
 release="target/$target/release"
@@ -120,7 +124,7 @@ else
   for bin in "$app/Contents/MacOS/aaphone" "$plugin"; do
     lipo "$bin" -verify_arch "$machine"
   done
-  codesign --force --sign - --timestamp=none "$plugin"
+  codesign --verify --strict "$plugin"
   codesign --verify --deep --strict "$app"
   ditto "$app" "$package/AAPhone.app"
   mkdir "$work/image"

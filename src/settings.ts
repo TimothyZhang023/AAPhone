@@ -24,60 +24,93 @@ import {
 type Diagnostics = {
   windows: boolean
   database: string
-  plugin_files: boolean
+  install_command: string
   plugin_dir: string
   license: string
 }
 type Tab = 'general' | 'network' | 'logs' | 'about'
 
+type PluginStatus = 'install' | 'update' | 'enable' | 'ready'
+
 export async function pluginSetup() {
   const active = show('AAPhone for ChatGPT Dots', true)
   const info = await call<Diagnostics>('diagnostics')
   if (!active()) return
-  const command = info.windows
-    ? 'pwsh -File ./scripts/install-plugin.ps1'
-    : 'node ./scripts/install-plugin.mjs'
-  const install = el('details')
-  install.open = !info.plugin_files
-  install.append(
-    el('summary', '', t('Install or update the local plugin')),
-    note(
-      t(
-        'Extract the portable package to a writable folder. Run this command there to copy the plugin and register the local marketplace.',
-      ),
-    ),
-    note(command, 'callout'),
-    copyButton(command, t('Copy install command')),
+  const status = el('section', 'plugin-status')
+  status.setAttribute('aria-live', 'polite')
+  const manual = el('details')
+  manual.append(
+    el('summary', '', t('Manual installation')),
+    note(info.windows ? t('Run this command in PowerShell.') : t('Run this command in Terminal.')),
+    el('code', 'plugin-command', info.install_command),
+    copyButton(info.install_command, t('Copy install command')),
   )
   body.append(
     note(
       t(
-        'Ask your Dot to check your battery, open an app or wait for a calendar reminder. AAPhone runs the task on the computer connected to your Android phone.',
+        'The local plugin lets your Dot control your connected Android phone and read synced notifications.',
       ),
     ),
-    line(t('Local plugin files'), info.plugin_files ? t('Found') : t('Not found')),
-    line(t('Marketplace folder'), info.plugin_dir),
-    install,
-    note(
-      t(
-        'Enable AAPhone for ChatGPT Dots in ChatGPT. In your Dot’s Computers settings, allow the Windows PC that has the local plugin. Keep the ChatGPT desktop app online on that PC.',
-      ),
-    ),
-    note(
-      t(
-        'To use Codex directly, enable AAPhone from aaphone-local in Plugins. Start a new session and type $android-phone.',
-      ),
-    ),
+    status,
+    manual,
   )
+  if (info.windows) {
+    body.append(
+      el('h3', '', t('Connect your Dot')),
+      note(
+        t(
+          'In ChatGPT, enable AAPhone for ChatGPT Dots. Open your Dot’s Computers settings and allow this PC. Keep the ChatGPT desktop app online.',
+        ),
+      ),
+    )
+  } else {
+    body.append(
+      note(
+        t(
+          'You can use this plugin with Codex on this computer. To connect a Dot, install it on the Windows PC connected to your phone.',
+        ),
+      ),
+    )
+  }
   const prompt = t(
-    'Use AAPhone to check my Android phone’s model, battery level and notification sync status. Do not read the screen or notification content.',
+    'Use AAPhone to check my phone’s model and battery level without reading the screen or notifications.',
   )
-  body.append(note(prompt, 'callout'))
-  foot.append(
-    copyButton(info.plugin_dir, t('Copy folder')),
-    copyButton(prompt, t('Copy test prompt')),
-    button(t('Done'), close, 'btn primary'),
-  )
+  async function refresh(install = false) {
+    status.replaceChildren(
+      note(install ? t('Installing the local plugin…') : t('Checking the local plugin…')),
+    )
+    try {
+      const state = await call<PluginStatus>(install ? 'install_plugin' : 'plugin_status')
+      if (!active()) return
+      if (state === 'ready') {
+        status.replaceChildren(note(t('Local plugin enabled on this computer'), 'callout'))
+        body.append(note(prompt, 'callout'))
+        foot.prepend(copyButton(prompt, t('Copy example')))
+        return
+      }
+      const actions = {
+        install: t('Install local plugin'),
+        update: t('Update local plugin'),
+        enable: t('Enable local plugin'),
+      }
+      status.replaceChildren(
+        button(
+          actions[state],
+          () => refresh(true),
+          'btn primary',
+          state === 'enable' ? 'Check' : 'Download',
+        ),
+      )
+    } catch (error) {
+      if (!active()) return
+      status.replaceChildren(
+        note(error instanceof Error ? error.message : String(error), 'callout warn'),
+        button(t('Check again'), () => refresh(), 'btn', 'RefreshCw'),
+      )
+    }
+  }
+  foot.append(button(t('Done'), close))
+  await refresh()
 }
 
 function numeric(label: string, min: number, max: number) {
