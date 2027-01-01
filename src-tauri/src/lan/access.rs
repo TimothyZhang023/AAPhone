@@ -342,7 +342,7 @@ mod tests {
             prefix: 24,
         };
         let mut profile = Profile::default();
-        profile.prepare(network)?;
+        profile.prepare(Some(network), &[network.ip])?;
         profile.enabled = true;
         profile.save(dir.path())?;
         let secret = profile.generated.clone().unwrap();
@@ -377,7 +377,7 @@ mod tests {
         drop(access);
 
         let mut restored = Profile::load(dir.path())?;
-        restored.prepare(network)?;
+        restored.prepare(Some(network), &[network.ip])?;
         let access = Access::new(&restored, dir.path());
         assert_eq!(access.count(), 1);
         assert!(access.grant(ip, &headers(&ephemeral)).is_err());
@@ -401,16 +401,20 @@ mod tests {
         std::fs::write(&path, &encrypted)?;
         let mut disabled = restored.clone();
         disabled.enabled = false;
-        disabled.prepare(network)?;
+        disabled.prepare(Some(network), &[network.ip])?;
         assert_eq!(Access::new(&disabled, dir.path()).count(), 0);
         let mut rotated = restored.clone();
         rotated.password(None)?;
         assert_eq!(Access::new(&rotated, dir.path()).count(), 0);
         let mut moved = restored.clone();
-        moved.prepare(super::super::Network {
-            ip: "192.168.4.7".parse()?,
-            ..network
-        })?;
+        let moved_ip: std::net::Ipv4Addr = "192.168.4.7".parse()?;
+        moved.prepare(
+            Some(super::super::Network {
+                ip: moved_ip,
+                ..network
+            }),
+            &[moved_ip],
+        )?;
         assert_eq!(Access::new(&moved, dir.path()).count(), 0);
         list.entries[0].until = OffsetDateTime::now_utc().unix_timestamp() - 1;
         identity::write_private(&path, &list)?;

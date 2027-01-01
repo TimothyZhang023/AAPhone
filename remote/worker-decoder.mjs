@@ -1,136 +1,187 @@
-// A small display-clock jitter buffer, not a media playback clock. Use PTS
-// spacing when animation packets arrive in bursts; never delay a lone idle
-// update, and shed old decoded pictures instead of accumulating latency.
-export class AdaptiveFramePacer {
-  constructor(
-    paint,
-    release,
-    {
-      request = (cb) => requestAnimationFrame(cb),
-      cancel = (id) => cancelAnimationFrame(id),
-      now = () => performance.now(),
-    } = {},
-  ) {
-    Object.assign(this, { paint, release, request, cancel, now })
-    this.frames = []
-    this.jitter = 0
-    this.maxHold = 33
-  }
+import { AdaptiveFramePacer, supportsOffscreenCanvas } from './mse.mjs'
 
-  resetTiming() {
-    this.previousArrival = this.previousPTS = this.lastPaint = this.lastPTS = undefined
-    this.jitter = 0
-  }
+export { AdaptiveFramePacer }
 
-  reset() {
-    if (this.callback !== undefined) this.cancel(this.callback)
-    this.callback = undefined
-    for (const { frame } of this.frames) this.release(frame)
-    this.frames.length = 0
-    this.resetTiming()
-  }
-
-  push(frame) {
-    const arrival = this.now()
-    const pts = frame.timestamp / 1000
-    const sourceGap = pts - this.previousPTS
-    const arrivalGap = arrival - this.previousArrival
-    // Sparse screen updates or encoder timestamp restarts should not inherit
-    // a stale playout clock. Retain the last visible canvas until this paints.
-    if (this.previousPTS !== undefined && (sourceGap <= 0 || sourceGap > 100 || arrivalGap > 100)) {
-      this.reset()
-    } else if (this.previousPTS !== undefined) {
-      const variation = Math.min(50, Math.abs(arrivalGap - sourceGap))
-      this.jitter = this.jitter * 0.8 + variation * 0.2
-    }
-    this.previousPTS = pts
-    this.previousArrival = arrival
-    if (this.frames.length >= 2) this.release(this.frames.shift().frame)
-    this.frames.push({ frame, pts, arrival })
-    this.schedule()
-  }
-
-  schedule() {
-    if (this.callback !== undefined || !this.frames.length) return
-    this.callback = this.request((now) => {
-      this.callback = undefined
-      this.tick(now)
-    })
-  }
-
-  tick(now) {
-    if (!this.frames.length) return
-    // A burst more than two display ticks behind is no longer useful.
-    while (
-      this.frames.length > 1 &&
-      (now - this.frames[0].arrival > 50 || this.frames.at(-1).pts - this.frames[0].pts > 50)
-    ) {
-      this.release(this.frames.shift().frame)
-    }
-    const head = this.frames[0]
-    if (this.lastPaint !== undefined) {
-      const spacing = Math.max(0, Math.min(33, head.pts - this.lastPTS))
-      const cushion =
-        this.jitter > 5 && this.frames.length === 1
-          ? Math.min(this.maxHold, Math.max(16, this.jitter * 1.5))
-          : 0
-      const due = Math.min(
-        head.arrival + this.maxHold,
-        Math.max(this.lastPaint + spacing, head.arrival + cushion),
-      )
-      // rAF timestamps are nominal vsync times and may differ from now.
-      if (now + 2 < due) {
-        this.schedule()
-        return
-      }
-    }
-    this.frames.shift()
-    this.lastPaint = now
-    this.lastPTS = head.pts
-    try {
-      this.paint(head.frame)
-    } finally {
-      this.release(head.frame)
-      this.schedule()
-    }
-  }
-}
-
-// The worker owns compressed dependencies. Two transferable frame credits
-// allow a tiny presentation queue while keeping memory and lag bounded.
+// The worker owns compressed dependencies and, when supported, both VSync
+// pacing and presentation:
+//   Tier 1: OffscreenCanvas in Worker (zero VideoFrame cross-thread transfer, DPR-capped)
+//   Tier 2: Transferable VideoFrame -> main-thread AdaptiveFramePacer (universal fallback)
+// Note: WebKit's VideoTrackGenerator freezes <video> on sparse/jumping scrcpy
+// timestamps after idle gaps, so presentation stays on OffscreenCanvas / canvas.
 export class WorkerDecoder {
-  constructor({ codec, width, height, fps, config, paint, resync, fail }) {
+  constructor({
+    codec,
+    width,
+    height,
+    fps,
+    config,
+    hardwareAcceleration = 'prefer-hardware',
+    surfaceHost,
+    surfaceBefore,
+    maxEdge = 0,
+    paint,
+    onPresented,
+    onMode,
+    onSample,
+    resync,
+    fail,
+  }) {
     this.pendingCount = 0
     this.pendingBytes = 0
     this.maxPending = Math.max(16, fps)
+    this.mode = 'transfer'
+    this.hardwareAcceleration = hardwareAcceleration
+    this.onPresented = onPresented
+    this.onMode = onMode
+    this.onSample = onSample
+    this.fail = fail
+    this.surface = undefined
+    this.surfaceShown = false
+
+    let offscreen
+    if (surfaceHost && supportsOffscreenCanvas()) {
+      try {
+        const canvas = document.createElement('canvas')
+        canvas.className = 'offscreen-display'
+        canvas.setAttribute('aria-hidden', 'true')
+        canvas.hidden = true
+        if (surfaceBefore && surfaceBefore.parentNode === surfaceHost) {
+          surfaceHost.insertBefore(canvas, surfaceBefore)
+        } else {
+          surfaceHost.appendChild(canvas)
+        }
+        offscreen = canvas.transferControlToOffscreen()
+        this.surface = canvas
+      } catch {
+        this.surface?.remove()
+        this.surface = undefined
+        offscreen = undefined
+      }
+    }
+
     this.worker = new Worker(new URL('./decoder-worker.mjs', import.meta.url), { type: 'module' })
-    this.worker.onerror = fail
-    this.worker.onmessageerror = fail
+    this.worker.onerror = () => this.handleFail()
+    this.worker.onmessageerror = () => this.handleFail()
     this.pacer = new AdaptiveFramePacer(
       (frame) => {
         try {
-          paint(frame)
+          paint?.(frame)
         } catch {
-          fail()
+          this.handleFail()
         }
       },
       (frame) => {
         frame.close()
         if (this.state !== 'closed') this.worker.postMessage({ type: 'painted' })
       },
+      { fps },
     )
     this.worker.onmessage = ({ data }) => {
+      if (this.state === 'closed') {
+        data.frame?.close?.()
+        return
+      }
       if (data.type === 'consumed') {
-        this.pendingCount--
-        this.pendingBytes -= data.size
-      } else if (data.type === 'resync') resync()
-      else if (data.type === 'error') fail()
-      else if (data.type === 'frame') {
-        if (this.state === 'closed') return data.frame.close()
-        this.pacer.push(data.frame)
+        this.ackConsumed(data.count ?? 1, data.size ?? 0)
+      } else if (data.type === 'resync') {
+        resync?.()
+      } else if (data.type === 'error') {
+        this.handleFail()
+      } else if (data.type === 'mode') {
+        this.mode = data.mode
+        this.hardwareAcceleration = data.hardwareAcceleration || this.hardwareAcceleration
+        // Expose the OffscreenCanvas before the first frame paints so WebKit
+        // commits frame 0 instead of dropping commits to a display:none canvas.
+        if (this.surface) {
+          this.surfaceShown = this.mode === 'offscreen'
+          this.surface.hidden = !this.surfaceShown
+        }
+        this.onMode?.(this.mode, this.hardwareAcceleration)
+      } else if (data.type === 'painted') {
+        this.ackConsumed(data.consumedCount ?? 0, data.consumedBytes ?? 0)
+        if (this.mode === 'offscreen' && this.surface && !this.surfaceShown) {
+          this.surfaceShown = true
+          this.surface.hidden = false
+        }
+        this.onPresented?.({
+          width: data.width,
+          height: data.height,
+          timestamp: data.timestamp,
+          frames: 1,
+          mode: this.mode,
+          decoded: data.decoded ?? 0,
+          coalesced: data.coalesced ?? 0,
+        })
+      } else if (data.type === 'sample') {
+        this.onSample?.(new ImageData(new Uint8ClampedArray(data.data), data.width, data.height))
+      } else if (data.type === 'frame') {
+        this.ackConsumed(data.consumedCount ?? 0, data.consumedBytes ?? 0)
+        const coalesced = (data.coalesced ?? 0) + (this.pacer.push(data.frame) ? 1 : 0)
+        if (data.decoded || coalesced) {
+          this.onPresented?.({
+            width: data.frame.displayWidth,
+            height: data.frame.displayHeight,
+            timestamp: data.frame.timestamp,
+            frames: 0,
+            mode: 'transfer',
+            decoded: data.decoded ?? 0,
+            coalesced,
+          })
+        }
       }
     }
-    this.worker.postMessage({ type: 'configure', codec, width, height, fps, config })
+    const init = {
+      type: 'configure',
+      codec,
+      width,
+      height,
+      fps,
+      config,
+      hardwareAcceleration,
+      maxEdge,
+    }
+    if (offscreen) {
+      init.canvas = offscreen
+      this.worker.postMessage(init, [offscreen])
+    } else {
+      this.worker.postMessage(init)
+    }
+  }
+
+  ackConsumed(count, size) {
+    this.pendingCount = Math.max(0, this.pendingCount - count)
+    this.pendingBytes = Math.max(0, this.pendingBytes - size)
+  }
+
+  handleFail() {
+    if (this.state === 'closed') return
+    this.fail?.()
+  }
+
+  reconfigure({ codec, width, height, fps, config, hardwareAcceleration }) {
+    if (this.state === 'closed') return
+    this.maxPending = Math.max(16, fps)
+    this.pacer.setFps(fps)
+    this.worker.postMessage({
+      type: 'reconfigure',
+      codec,
+      width,
+      height,
+      fps,
+      config,
+      hardwareAcceleration,
+    })
+  }
+
+  setViewport(maxEdge) {
+    if (this.state === 'closed') return
+    this.worker.postMessage({ type: 'viewport', maxEdge: Number.isFinite(maxEdge) ? maxEdge : 0 })
+  }
+
+  requestSample() {
+    if (this.state === 'closed' || this.mode !== 'offscreen') return false
+    this.worker.postMessage({ type: 'sample' })
+    return true
   }
 
   push(bytes, key, timestamp) {
@@ -147,8 +198,12 @@ export class WorkerDecoder {
   }
 
   close() {
+    if (this.state === 'closed') return
     this.state = 'closed'
     this.pacer.reset()
+    this.surface?.remove()
+    this.surface = undefined
+    this.surfaceShown = false
     this.worker.onmessage = this.worker.onerror = this.worker.onmessageerror = null
     this.worker.terminate()
   }

@@ -99,7 +99,14 @@ function floatingControls(root, toolbar) {
   }
 }
 
-export function bindLayout({ monitor, cancel, changed, resized, readRotation }) {
+export function bindLayout({
+  monitor,
+  cancel,
+  changed,
+  resized,
+  readRotation,
+  extent = () => $('display'),
+}) {
   const root = $('remote'),
     canvas = $('display'),
     view = $('view'),
@@ -155,14 +162,15 @@ export function bindLayout({ monitor, cancel, changed, resized, readRotation }) 
   }
 
   function fit() {
-    if (root.hidden || !canvas.width || !canvas.height) return
+    const size = extent()
+    if (root.hidden || !size.width || !size.height) return
     const css = getComputedStyle(root)
     const w = root.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
     const h = root.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)
     if (w < 1 || h < 1) return
     const desktop = !full && !touch.matches && w >= 800 && h >= 570
     if (cinema && !desktop) setCinema(false)
-    const aspect = canvas.width / canvas.height
+    const aspect = size.width / size.height
     panels(desktop && !cinema ? aspect : null, w, h)
     if (pc !== desktop) {
       pc = desktop
@@ -177,7 +185,7 @@ export function bindLayout({ monitor, cancel, changed, resized, readRotation }) 
     }
     updatePanels()
     if (pc) {
-      edge = fitPhoneFrame(frame, view, canvas.width, canvas.height)
+      edge = fitPhoneFrame(frame, view, size.width, size.height)
     } else {
       const rect = phoneLayout(w, h, aspect, full)
       root.classList.toggle('aside', rect.aside)

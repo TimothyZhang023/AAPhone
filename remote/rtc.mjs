@@ -227,9 +227,14 @@ export function receiveRtc(
   pc.ontrack = ({ track, receiver }) => {
     if (closed || track.kind !== 'video') return
     // A target is a hint to the jitter buffer. Older Safari versions may
-    // not expose it, even when their H.264 receiver works.
+    // expose playoutDelayHint instead of jitterBufferTarget.
     try {
       if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 0
+    } catch {
+      // Keep the browser's buffer policy.
+    }
+    try {
+      if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = 0
     } catch {
       // Keep the browser's buffer policy.
     }

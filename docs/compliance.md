@@ -23,7 +23,7 @@ The desktop can keep running in the tray. An enabled LAN share resumes after res
 
 ## Optional public UDP
 
-Ordinary LAN playback needs no external STUN service. With [explicit permission on both ends](guide.md#browser-access), the browser and computer may send binding requests to `stun.chat.bilibili.com:3478`, `stun.douyucdn.cn:18000`, `stun.hitv.com:3478` and `stun.miwifi.com:3478`. These operators can see source addresses, ports and timing. Peers exchange candidate addresses in encrypted signalling. STUN discovers mappings and does not relay the screen. See [RFC 8489](https://www.rfc-editor.org/rfc/rfc8489.html). Availability and retention are controlled by each operator.
+Ordinary LAN playback needs no external STUN service. When [Public UDP (STUN) is enabled](guide.md#browser-access) on the computer and selected in the browser, the browser and computer may send binding requests to `stun.chat.bilibili.com:3478`, `stun.douyucdn.cn:18000`, `stun.hitv.com:3478` and `stun.miwifi.com:3478`. These operators can see source addresses, ports and timing. Peers exchange candidate addresses in encrypted signalling. STUN discovers mappings and does not relay the screen. See [RFC 8489](https://www.rfc-editor.org/rfc/rfc8489.html). Availability and retention are controlled by each operator.
 
 ## Code and attribution
 

@@ -7,10 +7,10 @@ const messages = new Map(
     'The plugin is newer than this app. Update AAPhone first.': '本地插件版本较新，请先更新 AAPhone。',
     'Could not save the plugin. Check disk space and folder permissions.':
       '无法保存插件。请检查磁盘空间和写入权限。',
-    'Codex could not manage plugins. Update Codex CLI and sign in again.':
-      'Codex 无法管理插件。请更新 Codex CLI 并重新登录。',
-    'Install Codex CLI, sign in and reopen AAPhone.':
-      '未找到 Codex。请安装并登录 Codex CLI，然后重新打开 AAPhone。',
+    'Codex could not manage plugins. Update the desktop app or Codex CLI and retry.':
+      'Codex 无法管理插件。请更新桌面应用或 Codex CLI 后重试。',
+    'Could not find Codex. Install or update the desktop app or Codex CLI, then retry.':
+      '未找到 Codex。请安装或更新桌面应用或 Codex CLI，然后重试。',
     'Another installation uses aaphone-local. Check your Codex marketplaces before retrying.':
       '另一份 AAPhone 已在使用 aaphone-local。请在 Codex 中检查插件来源后重试。',
     'Codex did not respond. Try again.': 'Codex 没有响应，请重试。',

@@ -244,18 +244,18 @@ export const desktopChinese = {
   'Control this phone from another device on the same network. AAPhone creates a password the first time you share.':
     '在同一局域网的其他设备上打开浏览器即可控制这台手机。首次分享时会自动生成访问密码。',
   'Select a connected phone to share first.': '请先连接并选择要分享的手机。',
-  'Allowed local network': '允许访问的局域网',
-  'Only this computer and the selected subnet can connect over HTTPS. Sharing resumes when AAPhone starts and stays tied to the original phone.':
-    '仅接受所选网段和本机的 HTTPS 连接。开启后桌面程序下次启动时会恢复分享，切换手机不会转移访问权。',
+  'All IP addresses (0.0.0.0)': '所有 IP 地址（0.0.0.0）',
+  'Listening address': '监听地址',
+  'Listening on': '监听范围',
+  'Other addresses': '其他可用地址',
+  'Listens on all IPv4 addresses by default, or pick one subnet to restrict access. Sharing resumes when AAPhone starts and stays tied to the original phone.':
+    '默认监听所有 IPv4 地址，也可指定单个网段限制访问。开启后桌面程序下次启动时会恢复分享，切换手机不会转移访问权。',
   'No local IPv4 address available.': '未发现可用的局域网 IPv4 地址。',
   'Stop sharing': '关闭分享',
   'Enable LAN access': '开启局域网访问',
-  'Public UDP (optional)': '公网 UDP（可选）',
-  'Public UDP is allowed': '已允许公网 UDP',
-  'If a signed-in browser selects this mode, external STUN servers see both public IP addresses and ports. Permission ends when sharing stops, the listening port changes or all browsers are signed out.':
-    '已登录的浏览器选择此模式后，外部 STUN 服务器会看到双方的公网 IP 和端口。停止分享、更改监听端口或断开所有浏览器后，授权自动失效。',
-  'Allow for this share': '仅本次分享允许',
-  'Turn off public UDP': '关闭公网 UDP',
+  'Public UDP (STUN)': '公网 UDP（STUN）',
+  'Allow browsers to use STUN for direct public UDP WebRTC until turned off. External STUN servers see both public IP addresses and ports.':
+    '允许浏览器通过 STUN 建立公网 UDP WebRTC 直连，开启后持续有效直到手动关闭。外部 STUN 服务器会看到双方的公网 IP 和端口。',
   'Scan or open the address on your local network. The QR code contains only the URL.':
     '同一局域网下扫码或在浏览器打开，二维码只包含网址。',
   'Copy URL': '复制网址',

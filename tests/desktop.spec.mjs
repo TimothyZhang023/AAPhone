@@ -51,8 +51,14 @@ async function open(page, serials = ['A'], language = 'zh-CN') {
         lan: {
           running: false,
           enabled: false,
-          networks: [{ ip: '192.168.1.20', prefix: 24 }],
+          public_udp: false,
+          all_interfaces: true,
+          networks: [
+            { ip: '192.168.1.20', prefix: 24 },
+            { ip: '10.0.0.12', prefix: 24 },
+          ],
           url: null,
+          urls: [],
           qr: null,
           fingerprint: 'Test fingerprint',
           model: 'Phone A',
@@ -147,27 +153,40 @@ async function open(page, serials = ['A'], language = 'zh-CN') {
               }
             case 'lan_status':
               return state.lan
-            case 'lan_enable':
+            case 'lan_enable': {
               state.shares.push(params)
+              const port = state.preferences?.lanPort ?? 8843
+              const all = params.ip == null
+              const urls = all
+                ? state.lan.networks.map((n) => 'https://' + n.ip + ':' + port)
+                : ['https://' + params.ip + ':' + port]
+              if (!urls.length) urls.push('https://127.0.0.1:' + port)
               Object.assign(state.lan, {
                 running: true,
                 enabled: true,
-                public_udp: false,
+                all_interfaces: all,
                 generated: true,
                 sessions: 1,
-                url: 'https://' + params.ip + ':' + (state.preferences?.lanPort ?? 8843),
+                url: urls[0],
+                urls,
                 qr: Array(25 * 25).fill(false),
               })
               return state.lan
+            }
             case 'lan_public_udp':
               state.lan.public_udp = params.enabled
               return state.lan
             case 'lan_revoke':
-              state.lan.public_udp = false
               state.lan.sessions = 0
               return state.lan
             case 'lan_disable':
-              Object.assign(state.lan, { running: false, enabled: false, sessions: 0 })
+              Object.assign(state.lan, {
+                running: false,
+                enabled: false,
+                sessions: 0,
+                url: null,
+                urls: [],
+              })
               return state.lan
             case 'lan_password':
               return 'fake-for-ui-only'
@@ -662,7 +681,8 @@ test('Dots installs, updates or enables the local plugin with one click', async 
 test('Dots keeps manual installation and retry available after an error', async ({ page }) => {
   await open(page)
   await page.evaluate(() => {
-    window.deviceTest.pluginError = 'Install Codex CLI, sign in and reopen AAPhone.'
+    window.deviceTest.pluginError =
+      'Could not find Codex. Install or update the desktop app or Codex CLI, then retry.'
   })
   await page.click('#dots')
   const dialog = page.locator('#dialog')
@@ -867,7 +887,7 @@ test('dropping files never follows a device switch or submits from a modal', asy
   expect(await page.evaluate(() => window.deviceTest.transfers)).toEqual([])
 })
 
-test('LAN sharing is opt-in and bound to the chosen device, with hidden credentials and revocation', async ({
+test('LAN sharing defaults to all IPs, keeps a persistent STUN toggle and hides credentials', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 880, height: 600 })
@@ -875,34 +895,38 @@ test('LAN sharing is opt-in and bound to the chosen device, with hidden credenti
   const button = (name) => page.getByRole('button', { name, exact: true })
   await page.locator('#lan').click()
   await expect(button('开启局域网访问')).toBeDisabled()
+  await expect(page.locator('#lan-network')).toHaveValue('')
   await page.keyboard.press('Escape')
   await page.evaluate(() => window.deviceTest.names.push('A'))
   await page.locator('#refresh').click()
   await expect(page.locator('#serial')).toHaveText('A')
   await page.locator('#lan').click()
+  await expect(page.locator('#lan-network')).toHaveValue('')
   await button('开启局域网访问').click()
   await expect(page.locator('.lan-url')).toHaveText('https://192.168.1.20:8843')
-  expect(await page.evaluate(() => window.deviceTest.shares)).toEqual([
-    { serial: 'A', ip: '192.168.1.20' },
-  ])
+  await expect(page.locator('#dialog')).toContainText('所有 IP 地址（0.0.0.0）')
+  await expect(page.locator('#dialog')).toContainText('https://10.0.0.12:8843')
+  expect(await page.evaluate(() => window.deviceTest.shares)).toEqual([{ serial: 'A', ip: null }])
   await expect(page.locator('.lan-qr')).toBeVisible()
   await expect(page.locator('#lan-live')).toHaveText('1')
-  await page.getByText('公网 UDP（可选）', { exact: true }).click()
+  const stun = page.locator('#lan-public-udp')
+  await expect(stun).not.toBeChecked()
   await expect(page.locator('#dialog')).toContainText('双方的公网 IP 和端口')
-  await button('仅本次分享允许').click()
-  await expect(button('关闭公网 UDP')).toBeVisible()
-  await button('关闭公网 UDP').click()
-  await page.getByText('公网 UDP（可选）', { exact: true }).click()
-  await button('仅本次分享允许').click()
-  await expect(button('关闭公网 UDP')).toBeVisible()
+  await stun.check()
+  await expect(stun).toBeChecked()
+  await stun.uncheck()
+  await expect(stun).not.toBeChecked()
+  await stun.check()
+  await expect(stun).toBeChecked()
   await expect(page.locator('#dialog')).not.toContainText('fake-for-ui-only')
   await button('查看密码').click()
   await expect(page.locator('.lan-secret')).toHaveText('fake-for-ui-only')
   await button('完成').click()
   await expect(page.locator('#dialog')).not.toContainText('fake-for-ui-only')
   await page.locator('#lan').click()
+  await expect(stun).toBeChecked()
   await button('断开所有浏览器').click()
-  await expect(page.getByText('公网 UDP（可选）', { exact: true })).toBeVisible()
+  await expect(stun).toBeChecked()
   await expect(page.locator('#lan-live')).toHaveText('')
   await page.getByText('更改访问密码', { exact: true }).click()
   await page.getByPlaceholder('至少 12 个字符').fill('dummy-password')
@@ -912,12 +936,22 @@ test('LAN sharing is opt-in and bound to the chosen device, with hidden credenti
   await button('保存新密码').click()
   await expect(page.locator('#dialog')).toContainText('正在使用自定义密码')
   await expect(button('查看密码')).toHaveCount(0)
+  await expect(stun).toBeChecked()
   await page.getByText('更改访问密码', { exact: true }).click()
   await button('生成新密码').click()
   await expect(button('查看密码')).toBeVisible()
   await button('关闭分享').click()
   await expect(button('开启局域网访问')).toBeEnabled()
+  await expect(stun).toBeChecked()
   await expect(page.locator('#lan-live')).toBeHidden()
+  await page.locator('#lan-network').selectOption('192.168.1.20')
+  await button('开启局域网访问').click()
+  expect(await page.evaluate(() => window.deviceTest.shares.at(-1))).toEqual({
+    serial: 'A',
+    ip: '192.168.1.20',
+  })
+  await expect(stun).toBeChecked()
+  await button('关闭分享').click()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(880)
 })
 
@@ -1275,7 +1309,7 @@ test('F3 edits a local draft, cancels cleanly and confirms exactly once without 
   await page.keyboard.press('Shift+ArrowLeft')
   await page.keyboard.type('4')
   await expect(draft).toHaveValue('word 34')
-  await page.keyboard.press('Control+Backspace')
+  await page.keyboard.press(process.platform === 'darwin' ? 'Alt+Backspace' : 'Control+Backspace')
   await page.keyboard.type('42')
   await expect(draft).toHaveValue('word 42')
   await page.keyboard.press('Control+Enter')
@@ -2021,4 +2055,59 @@ test('desktop timed region taps bind to the selected device and finish the finit
   await expect(page.locator('#timed-tap-panel')).toContainText('已恢复上次区域')
   await expect(page.locator('.timed-tap-summary')).toContainText('0 / 100')
   expect((await actions(page)).filter((a) => a.action.op === 'frame_tap')).toEqual([])
+})
+
+test('desktop renders live H.264 via Worker OffscreenCanvas while keeping logical touch coordinates', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.testVideo = { resync: [] }
+  })
+  await open(page)
+  const packets = await avcFixture(page)
+  test.skip(!packets, 'The test runner has no H.264 encoder or WebCodecs')
+  await page.waitForFunction(() => window.testVideo.reader)
+  await page.evaluate(async (packets) => {
+    for (const packet of packets) {
+      window.testVideo.reader.send(Uint8Array.from(packet))
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    }
+  }, packets)
+  await expect(page.locator('#stream-label')).toHaveText('USB 直传')
+  await expect(page.locator('#stream-label')).toHaveAttribute('title', /Worker · Offscreen/)
+  const surface = page.locator('#phone .offscreen-display')
+  await expect(surface).toBeVisible()
+  expect(await page.locator('#display').evaluate((c) => [c.width, c.height])).toEqual([1, 1])
+  const sample = () =>
+    surface.evaluate((c) => {
+      const tmp = document.createElement('canvas')
+      tmp.width = tmp.height = 1
+      const ctx = tmp.getContext('2d')
+      ctx.drawImage(c, Math.floor(c.width / 2), Math.floor(c.height / 2), 1, 1, 0, 0, 1, 1)
+      return Array.from(ctx.getImageData(0, 0, 1, 1).data)
+    })
+  await expect.poll(async () => (await sample())[1]).toBeGreaterThan(100)
+  await page.locator('#display').click()
+  await expect
+    .poll(() => page.evaluate(() => window.deviceTest.inputs.map(({ event }) => event)))
+    .toContainEqual(expect.objectContaining({ action: 'down', width: 128, height: 256 }))
+})
+
+test('desktop reuses the active VideoDecoder across same-format encoder refreshes', async ({ page }) => {
+  await mockVideo(page)
+  await open(page)
+  await page.waitForFunction(() => window.testVideo.reader)
+  await page.evaluate(() => {
+    window.testVideo.start()
+  })
+  await expect(page.locator('#stream-label')).toHaveText('USB 直传')
+  expect(await page.evaluate(() => window.testVideo.configs.length)).toBe(1)
+  // Repeat identical session + parameter sets + keyframe.
+  await page.evaluate(() => {
+    window.testVideo.send(0x80, 0, [])
+    window.testVideo.send(0x40, 0, [0, 0, 1, 0x67, 0x64, 0, 0x29, 0, 0, 1, 0x68, 0x8a])
+    window.testVideo.send(0x20, 20000)
+  })
+  await expect.poll(() => page.evaluate(() => window.testVideo.draws.at(-1))).toBe(20000)
+  expect(await page.evaluate(() => window.testVideo.configs.length)).toBe(1)
 })

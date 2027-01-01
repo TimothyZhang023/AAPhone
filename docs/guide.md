@@ -87,7 +87,7 @@ The two clipboards stay separate. While selecting IME candidates or editing in *
 ## Browser access
 
 1. Put the computer and browser on a trusted LAN. Keep the desktop app running and check the selected phone. A USB-connected phone can stay off that Wi-Fi network.
-2. Open **LAN access**, select a network adapter and start sharing. Scan the QR code or open the displayed HTTPS URL. The code contains only the URL.
+2. Open **LAN access** and start sharing. By default AAPhone listens on all IPv4 addresses (`0.0.0.0`), or you can pick a single network adapter to restrict access to one subnet. Scan the QR code or open a displayed HTTPS URL. The code contains only the URL.
 3. On first use the browser may warn about the certificate. Expand the fingerprint on the computer and compare its SHA-256 value with the browser's certificate. Stop if the source is unclear or the fingerprints differ.
 4. For a generated password, select **View password** or **Copy password** on the computer. Enter it in the browser and click **Connect**. A custom password needs at least 12 characters and cannot be displayed after saving.
 
@@ -103,9 +103,9 @@ On iPhone or iPad, start with **Automatic** under **Playback engine**. If H.264 
 
 For WebRTC on your local network, start with automatic mode. Try TCP if your network restricts UDP. UDP uses the four ports following the sharing port. TCP shares the HTTPS port. A plain HTTP reverse proxy cannot forward ICE-TCP. Local modes use no public STUN or TURN service.
 
-**WebRTC (Public UDP · STUN)** is off by default. On the computer, open **LAN access → Public UDP (optional) → Allow for this share**. In the signed-in browser, select this playback engine and confirm. [External STUN services](compliance.md) see each endpoint's public IP address and UDP port. Video goes directly between peers, with WebSocket fallback and no TURN relay. **WebRTC diagnostics** shows stages and counters.
+**WebRTC (Public UDP · STUN)** is off by default. On the computer, turn on **Public UDP (STUN)** under **LAN access**, then select **WebRTC (Public UDP · STUN)** under **Playback engine** in the browser. Both settings persist until you turn them off. [External STUN services](compliance.md) see each endpoint's public IP address and UDP port. Video goes directly between peers, with WebSocket fallback and no TURN relay. **WebRTC diagnostics** shows stages and counters.
 
-Reloading the page or signing out clears the browser choice. Use **Turn off public UDP** on the computer to end public UDP streams. Permission also ends when you stop or restart sharing, change ports, reset the password or sign out all browsers.
+Turn off **Public UDP (STUN)** on the computer at any time to immediately end active public UDP streams and disallow new ones.
 
 - Tap **⋯** for Back, Home, Recents, typing, screenshots and pause. The tabs below are **Video & audio**, **Controls** and **Status**.
 - Use **Full screen** for the largest picture. When space is tight, the controls collapse into a movable **⋯** handle. Tap it to reveal the exit control. Browsers without native fullscreen use an expanded page view.

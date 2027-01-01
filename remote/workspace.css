@@ -515,6 +515,7 @@ button.device:hover,
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   line-height: 1.35;
+  contain: layout style;
 }
 #fps {
   min-width: 42px;
@@ -595,6 +596,7 @@ button.device:hover,
 }
 .phone #display,
 .phone video,
+.phone .offscreen-display,
 .veil {
   border-radius: var(--corner, 24px) var(--corner, 24px) 0 0;
   width: 100%;
@@ -606,11 +608,14 @@ button.device:hover,
   outline: 0;
   background: #172226;
 }
-.phone video {
+.phone video,
+.phone .offscreen-display {
   position: absolute;
   inset: 0;
   height: calc(100% - var(--nav-height));
   pointer-events: none;
+}
+.phone video {
   object-fit: fill;
 }
 .ready #display {

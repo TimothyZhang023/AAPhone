@@ -53,10 +53,8 @@ export const chinese = {
   'WebRTC connection unavailable': 'WebRTC \u8fde\u63a5\u4e0d\u53ef\u7528',
   WebRTC: 'WebRTC',
   'WebRTC (Public UDP · STUN)': 'WebRTC（公网 UDP · STUN）',
-  'Use public UDP for this page? External STUN servers will see the public IP address and port of this browser and the sharing computer.':
-    '为本页面启用公网 UDP？外部 STUN 服务器会看到本浏览器和分享电脑的公网 IP 和端口。',
-  'Allow public UDP under LAN access on the computer first.':
-    '请先在电脑的「局域网访问」中允许公网 UDP。',
+  'Enable Public UDP (STUN) under LAN access on the computer first.':
+    '请先在电脑的「局域网访问」中开启公网 UDP（STUN）。',
   'Public UDP unavailable, switching to WebSocket': '公网 UDP 不可用，切换到 WebSocket',
 
   'Playback engine': '\u64ad\u653e\u5f15\u64ce',

@@ -10,7 +10,7 @@ Install the **AAPhone local plugin** on the Windows PC connected to your Android
 
 Open AAPhone and select **ChatGPT Dots → Install local plugin**. When you see **Local plugin enabled on this computer**, [connect your Dot](#connect-a-dot). If you already have the plugin, select **Update local plugin** or **Enable local plugin** when prompted.
 
-Installation requires a version of Codex CLI that supports plugins. If AAPhone cannot find Codex, install Codex CLI, sign in and reopen AAPhone.
+AAPhone checks the local Codex configuration and plugin files. Installation and updates use the plugin commands bundled with the Codex desktop app, ChatGPT for macOS or a standalone Codex CLI. If the commands are missing, update the app or install Codex CLI and retry.
 
 ### Manual installation
 

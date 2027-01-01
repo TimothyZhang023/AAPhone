@@ -21,7 +21,7 @@ _Snapshot mode with a simulated phone and sample notifications. The desktop app 
 ## Connect your phone to Dots
 
 1. **Connect your Android phone.** On Windows, follow the [USB setup](#mirror-your-first-phone) and confirm that AAPhone shows your phone. You can also use [wireless debugging](docs/guide.md#wireless-debugging).
-2. **Install the local plugin.** In AAPhone, select **ChatGPT Dots → Install local plugin**. Both the installed and portable apps support [manual installation](docs/mcp.md#install-the-plugin) too. If AAPhone cannot find Codex, install Codex CLI and sign in.
+2. **Install the local plugin.** In AAPhone, select **ChatGPT Dots → Install local plugin**. Both the installed and portable apps support [manual installation](docs/mcp.md#install-the-plugin) too. AAPhone can use the copy of Codex bundled with the desktop app.
 3. **Allow your PC.** Enable **AAPhone for ChatGPT Dots** in ChatGPT, then allow this PC in your [Dot’s Computers settings](docs/mcp.md#connect-a-dot). Keep ChatGPT desktop online and your phone connected.
 
 Try asking your Dot about tomorrow’s alarm.

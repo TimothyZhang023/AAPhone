@@ -21,7 +21,7 @@ _截图模式演示，使用模拟手机和示例通知。单独使用桌面端�
 ## 给 Dots 接上手机
 
 1. **连接安卓手机**。在 Windows 电脑上按[第一次投屏](#第一次投屏)完成 USB 调试授权，确认 AAPhone 能显示手机画面。也可以用[无线调试](docs/guide.zh-CN.md#无线连接)。
-2. **一键安装本地插件**。在 AAPhone 顶栏点「ChatGPT Dots → 一键安装本地插件」。安装版和便携版都支持[手动安装命令](docs/mcp.zh-CN.md#安装插件)。如提示找不到 Codex，请先安装并登录 Codex CLI。
+2. **一键安装本地插件**。在 AAPhone 顶栏点「ChatGPT Dots → 一键安装本地插件」。安装版和便携版都支持[手动安装命令](docs/mcp.zh-CN.md#安装插件)。AAPhone 支持使用桌面应用自带的 Codex。
 3. **授权这台电脑**。在 ChatGPT 中启用 **AAPhone for ChatGPT Dots**，再到 [Dot 的 Computers 设置](docs/mcp.zh-CN.md#让-dot-使用这台电脑)允许使用这台电脑。保持 ChatGPT 桌面应用在线、手机已连接。
 
 试试让 Dot 查一下闹钟。

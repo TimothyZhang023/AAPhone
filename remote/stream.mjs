@@ -3,21 +3,30 @@ import { WorkerDecoder } from './worker-decoder.mjs'
 import { localizedError, messageText, t } from './i18n.mjs'
 import {
   AnimationFramePacer,
+  cachedDecoderConfig,
   configuration,
   DecodeQueue,
   FramePacer,
   mediaSource,
+  platformProfile,
   playVideo,
+  resolveDecoderConfig,
   videoChunk,
   videoTimestamp,
 } from './mse.mjs'
 
+function sameBytes(a, b) {
+  return !!a && !!b && a.length === b.length && a.every((v, i) => v === b[i])
+}
+
 // One WebSocket and one active decoder per live preview. All resources and
 // late callbacks belong to this stream, independent of the login and panel.
 export function openStream(
-  { format, jpeg, size, fps, adaptive, mbps, backend = 'auto', appleMobile = false },
+  { format, jpeg, size, fps, adaptive, mbps, backend = 'auto', appleMobile, webkit, maxEdge = 0 },
   {
     native,
+    surfaceHost,
+    surfaceBefore,
     link,
     rate,
     draw,
@@ -27,25 +36,31 @@ export function openStream(
     report,
     unavailable,
     reconnect,
+    onSample,
     engine = () => {},
     diagnostic = () => {},
   },
 ) {
+  const detected = platformProfile()
+  const isAppleMobile = appleMobile ?? detected.appleMobile
+  const isWebKit = webkit ?? (isAppleMobile || detected.webkit)
+  const clockProfile = isAppleMobile ? 'appleMobile' : isWebKit ? 'webkit' : 'default'
   const hevc = format === 'h265'
   const name = hevc ? 'H.265' : 'H.264'
   const rtcMode = !jpeg && ['rtc', 'rtc-udp', 'rtc-tcp', 'rtc-stun'].includes(backend)
   if (rtcMode && (typeof RTCPeerConnection !== 'function' || (hevc && !offersHevc())))
     throw localizedError(() => t('WebRTC codec unavailable'))
   const hasWebCodecs = typeof VideoDecoder === 'function'
+  const hasNativeWebCodecs = hasWebCodecs && typeof VideoDecoder.isConfigSupported === 'function'
   const hasNative = !jpeg && !!mediaSource()
   let workerMode =
     !jpeg &&
     hasWebCodecs &&
     typeof Worker === 'function' &&
-    (backend === 'worker' || (backend === 'auto' && appleMobile))
+    (backend === 'worker' || (backend === 'auto' && (hasNativeWebCodecs || isAppleMobile)))
   let player =
     backend === 'native' ||
-    (backend === 'auto' && !workerMode && (appleMobile ? hasNative || !hasWebCodecs : !hasWebCodecs))
+    (backend === 'auto' && !workerMode && (isAppleMobile ? hasNative || !hasWebCodecs : !hasWebCodecs))
   let fallbackUsed = false
   if (!jpeg && !rtcMode && (player ? !hasNative : !hasWebCodecs))
     throw localizedError(() =>
@@ -78,11 +93,20 @@ export function openStream(
     width,
     height,
     needKey = true
+  let viewportEdge = maxEdge
   let rendering = false,
     queued,
     jpegPaint,
     jpegSequence = 0
-  const queue = new DecodeQueue(fps, Math.max(3, Math.ceil(fps * 0.08)), Math.ceil(fps * 0.13))
+  let mainAcceleration = 'prefer-hardware'
+  let mainConfiguring = false,
+    mainConfigGen = 0,
+    mainStaged = []
+  const queue = new DecodeQueue(
+    fps,
+    Math.max(4, Math.ceil(fps * 0.12)),
+    Math.max(6, Math.ceil(fps * 0.16)),
+  )
   let newestTimestamp = 0
   const paint = (frame) => {
     rendered()
@@ -90,11 +114,15 @@ export function openStream(
     videoTime(frame.timestamp)
   }
   const pacer =
-    appleMobile && typeof requestAnimationFrame === 'function'
+    isAppleMobile && typeof requestAnimationFrame === 'function'
       ? new AnimationFramePacer(paint)
-      : new FramePacer(paint, 16)
+      : new FramePacer(paint, 16, false, fps)
 
   function closeDecoder() {
+    mainConfigGen++
+    mainConfiguring = false
+    mainStaged.length = 0
+    newestTimestamp = 0
     pacer.reset()
     if (decoder && decoder.state !== 'closed') decoder.close()
     decoder = undefined
@@ -164,11 +192,12 @@ export function openStream(
   }
   function decoderFailed() {
     if (closed) return
-    // A Worker API can exist but reject the codec or VideoFrame transfer.
+    // A Worker API can exist but reject the codec or surface transfer.
     // Fall back to main-thread WebCodecs without reconnecting the socket.
     if (workerMode && config) {
       const waiting = needKey
       workerMode = false
+      mainAcceleration = 'prefer-hardware'
       try {
         configure(config)
         if (!waiting) resync()
@@ -177,12 +206,25 @@ export function openStream(
         // Auto can still fall back to native playback below.
       }
     }
+    // Retry main-thread WebCodecs without hardware preference before switching to MSE.
+    if (!player && !workerMode && mainAcceleration === 'prefer-hardware' && config) {
+      const waiting = needKey
+      mainAcceleration = 'no-preference'
+      try {
+        configure(config)
+        if (!waiting) resync()
+        return
+      } catch {
+        // Fall through to MSE fallback below.
+      }
+    }
     // Both decoders use the same byte stream. Retain the socket, audio,
     // rate controller and Android capture when switching to MSE.
     if (backend === 'auto' && !fallbackUsed && config && (player ? hasWebCodecs : hasNative)) {
       const waiting = needKey
       fallbackUsed = true
       player = !player
+      mainAcceleration = 'prefer-hardware'
       try {
         configure(config)
         if (!waiting) resync()
@@ -193,9 +235,76 @@ export function openStream(
     }
     fail(() => t("The browser couldn't decode {0}", name))
   }
+
+  function decodeMainChunk(bytes, key, timestamp) {
+    if (!decoder || closed) return
+    if (queue.full(decoder.decodeQueueSize, bytes.byteLength)) {
+      closeDecoder()
+      if (!key) return resync()
+      configure(config)
+      needKey = false
+      if (mainConfiguring) {
+        mainStaged.push({ bytes, key, timestamp })
+        return
+      }
+      if (!decoder) return
+    }
+    newestTimestamp = timestamp
+    decoder.decode(new EncodedVideoChunk(videoChunk(config, bytes, key, timestamp)))
+  }
+
+  function finishMainConfigure(resolved, gen) {
+    if (closed || gen !== mainConfigGen) return
+    mainConfiguring = false
+    if (!resolved.supported) {
+      mainStaged.length = 0
+      return decoderFailed()
+    }
+    mainAcceleration = resolved.hardwareAcceleration
+    queue.reset(config.byteLength)
+    const current = new VideoDecoder({
+      output(frame) {
+        if (closed || decoder !== current) return frame.close()
+        queue.output(current.decodeQueueSize)
+        pacer.push(frame, newestTimestamp)
+      },
+      error() {
+        if (decoder === current) decoderFailed()
+      },
+    })
+    decoder = current
+    try {
+      current.configure(resolved.config)
+    } catch {
+      return decoderFailed()
+    }
+    if (mainStaged.length) {
+      const queuedChunks = mainStaged
+      mainStaged = []
+      for (const chunk of queuedChunks) {
+        if (closed || decoder !== current || mainConfiguring) break
+        decodeMainChunk(chunk.bytes, chunk.key, chunk.timestamp)
+      }
+    }
+  }
+
   function configure(bytes) {
-    config = undefined
     const params = configuration(bytes, format)
+    // Reuse an existing WorkerDecoder across format/resolution changes so we
+    // avoid respawning the worker or recreating its OffscreenCanvas.
+    if (workerMode && decoder instanceof WorkerDecoder) {
+      config = bytes
+      needKey = true
+      decoder.reconfigure({
+        codec: params.codec,
+        width,
+        height,
+        fps,
+        config: bytes,
+      })
+      return
+    }
+    config = undefined
     closeDecoder()
     config = bytes
     needKey = true
@@ -213,7 +322,7 @@ export function openStream(
           present(w, h, 'live', true, frames)
         },
         decoderFailed,
-        appleMobile,
+        clockProfile,
       )
       return
     }
@@ -225,9 +334,28 @@ export function openStream(
         height,
         fps,
         config: bytes,
+        hardwareAcceleration: 'prefer-hardware',
+        surfaceHost,
+        surfaceBefore,
+        maxEdge: viewportEdge,
         paint(frame) {
           if (closed || decoder !== current) return
           paint(frame)
+        },
+        onMode(mode) {
+          if (closed || decoder !== current) return
+          engine(mode === 'offscreen' ? 'WebCodecs (Worker) · Offscreen' : 'WebCodecs (Worker)')
+        },
+        onPresented({ width: w, height: h, timestamp, frames, mode }) {
+          if (closed || decoder !== current) return
+          if (frames > 0) {
+            rendered()
+            present(w, h, 'live', false, frames, { offscreen: mode === 'offscreen' })
+          }
+          if (Number.isFinite(timestamp)) videoTime(timestamp)
+        },
+        onSample(sample) {
+          if (!closed && decoder === current) onSample?.(sample)
         },
         resync() {
           if (!closed && decoder === current) resync()
@@ -240,25 +368,25 @@ export function openStream(
       return
     }
     engine('WebCodecs')
-    queue.reset(bytes.byteLength)
-    const current = new VideoDecoder({
-      output(frame) {
-        if (closed || decoder !== current) return frame.close()
-        queue.output(current.decodeQueueSize)
-        pacer.push(frame, newestTimestamp)
-      },
-      error() {
-        if (decoder === current) decoderFailed()
-      },
-    })
-    decoder = current
-    current.configure({
+    const baseConfig = {
       codec: params.codec,
       codedWidth: width,
       codedHeight: height,
       optimizeForLatency: true,
-      ...(appleMobile ? { hardwareAcceleration: 'prefer-hardware' } : {}),
-    })
+    }
+    const gen = ++mainConfigGen
+    const cached = cachedDecoderConfig(baseConfig, mainAcceleration)
+    if (cached) {
+      finishMainConfigure(cached, gen)
+      return
+    }
+    mainConfiguring = true
+    void resolveDecoderConfig(baseConfig, mainAcceleration).then(
+      (resolved) => finishMainConfigure(resolved, gen),
+      () => {
+        if (gen === mainConfigGen) decoderFailed()
+      },
+    )
   }
   function packet(data) {
     const header = new DataView(data)
@@ -267,14 +395,13 @@ export function openStream(
       const nextWidth = header.getUint32(4)
       const nextHeight = header.getUint32(8)
       // An encoder refresh can announce the same format again. Keep the
-      // native MediaSource alive until the new codec parameters are known.
-      const unchanged =
-        appleMobile && (player || workerMode) && decoder && width === nextWidth && height === nextHeight
+      // active decoder/MediaSource alive until the new codec parameters arrive.
+      const unchanged = !!decoder && width === nextWidth && height === nextHeight
       width = nextWidth
       height = nextHeight
       resize(width, height)
       needKey = true
-      if (!unchanged) {
+      if (!unchanged && !(workerMode && decoder instanceof WorkerDecoder)) {
         config = undefined
         closeDecoder()
       }
@@ -283,13 +410,7 @@ export function openStream(
     }
     const bytes = new Uint8Array(data, 12)
     if (flags & 0x40) {
-      if (
-        appleMobile &&
-        (player || workerMode) &&
-        decoder &&
-        config?.length === bytes.length &&
-        config.every((b, i) => b === bytes[i])
-      ) {
+      if (decoder && sameBytes(config, bytes)) {
         needKey = true
         return
       }
@@ -314,16 +435,23 @@ export function openStream(
       }
       return
     }
-    if (decoder && queue.full(decoder.decodeQueueSize, bytes.byteLength)) {
-      closeDecoder()
-      if (!key) return resync()
+    if (mainConfiguring) {
+      if (mainStaged.length >= 16) {
+        mainStaged.length = 0
+        if (!key) return resync()
+      }
+      mainStaged.push({ bytes, key, timestamp })
+      return
     }
     if (!decoder) {
       configure(config)
       needKey = false
+      if (mainConfiguring) {
+        mainStaged.push({ bytes, key, timestamp })
+        return
+      }
     }
-    newestTimestamp = timestamp
-    decoder.decode(new EncodedVideoChunk(videoChunk(config, bytes, key, timestamp)))
+    decodeMainChunk(bytes, key, timestamp)
   }
 
   socket.onopen = () => {
@@ -412,6 +540,13 @@ export function openStream(
   return {
     get open() {
       return !closed && socket.readyState === WebSocket.OPEN
+    },
+    setViewport(edge) {
+      viewportEdge = Number.isFinite(edge) && edge > 0 ? edge : 0
+      if (!closed && decoder instanceof WorkerDecoder) decoder.setViewport(viewportEdge)
+    },
+    requestSample() {
+      return !closed && decoder instanceof WorkerDecoder ? decoder.requestSample() : false
     },
     send(event) {
       if (!closed && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event))

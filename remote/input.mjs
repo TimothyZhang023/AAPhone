@@ -218,7 +218,7 @@ function bindKeyboard(canvas, { ready, live, send, fallback, compose }, scroll) 
 }
 
 export function bindPhoneInput(canvas, options) {
-  const { ready, live, send, fallback } = options
+  const { ready, live, send, fallback, extent: readExtent = () => canvas } = options
   const keyboard = bindKeyboard(canvas, options, scroll)
   let gesture, scrolling, moveTimer, pending, settleTimer, prepareTimer
   let lastMove = -Infinity,
@@ -245,7 +245,7 @@ export function bindPhoneInput(canvas, options) {
       if (remaining > 1) prepareNextTouch(remaining - 1)
     }, 3500)
   }
-  function point(e, rect, extent = canvas) {
+  function point(e, rect, extent = readExtent()) {
     const coord = (fraction, n) => clamp(Math.floor(fraction * n), 0, n - 1)
     return {
       x: coord((e.clientX - rect.left) / rect.width, extent.width),
@@ -254,6 +254,7 @@ export function bindPhoneInput(canvas, options) {
   }
   function start(from, pointer, time, rect, mouse = false) {
     clearTimeout(prepareTimer)
+    const size = readExtent()
     gesture = {
       pointer,
       mouse,
@@ -264,8 +265,8 @@ export function bindPhoneInput(canvas, options) {
       rawTime: -Infinity,
       rect,
       live: live(),
-      width: canvas.width,
-      height: canvas.height,
+      width: size.width,
+      height: size.height,
       travel: 0,
     }
     lastMove = -Infinity
@@ -498,12 +499,13 @@ export function bindPhoneInput(canvas, options) {
       return
     }
     const { axis, remaining } = s
-    const n = s.horizontal ? canvas.width : canvas.height
+    const size = readExtent()
+    const n = s.horizontal ? size.width : size.height
     const distance = Math.round(remaining * n)
     if (!distance) return cancel()
     const from = s.pointer
-      ? point(s.pointer, rect)
-      : { x: Math.floor(canvas.width / 2), y: Math.floor(canvas.height / 2) }
+      ? point(s.pointer, rect, size)
+      : { x: Math.floor(size.width / 2), y: Math.floor(size.height / 2) }
     const margin = Math.round(n * 0.08)
     const low = margin,
       high = n - 1 - margin

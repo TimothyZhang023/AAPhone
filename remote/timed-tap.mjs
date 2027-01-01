@@ -114,7 +114,11 @@ export function mapRegionPoint(point, display, frame) {
 
 // A finite, visible-session tool. Never continue silently after a stream
 // replacement, disconnected phone, navigation or an unconfirmed action.
-export function bindTimedTap(canvas, trigger, { ready, revision, live, inputActive, sendTap, notify }) {
+export function bindTimedTap(
+  canvas,
+  trigger,
+  { ready, revision, live, inputActive, sendTap, notify, extent = () => canvas },
+) {
   const panel = document.createElement('section')
   panel.id = 'timed-tap-panel'
   panel.className = 'timed-tap-panel'
@@ -257,14 +261,16 @@ export function bindTimedTap(canvas, trigger, { ready, revision, live, inputActi
     }
   }
   function selectRegion(selection, key) {
+    const size = extent()
     region = { ...selection }
-    geometry = { width: canvas.width, height: canvas.height }
+    geometry = { width: size.width, height: size.height }
     generation = revision()
     statusKey = key
     map.clear()
   }
   function restoreRegion() {
-    if (!ready() || !canvas.width || !canvas.height) return
+    const size = extent()
+    if (!ready() || !size.width || !size.height) return
     if (
       !validRegion(saved.region) ||
       Object.keys(fullRegion).every((k) => saved.region[k] === fullRegion[k])
@@ -272,19 +278,20 @@ export function bindTimedTap(canvas, trigger, { ready, revision, live, inputActi
       selectRegion(fullRegion, 'Full screen selected')
     } else if (
       Number.isFinite(saved.aspect) &&
-      Math.abs(canvas.width / canvas.height / saved.aspect - 1) <= 0.015
+      Math.abs(size.width / size.height / saved.aspect - 1) <= 0.015
     ) {
       selectRegion(saved.region, 'Saved region restored. Check the screen, then start.')
     } else statusKey = 'Screen changed; select region again'
   }
   function sameFrame() {
+    const size = extent()
     return (
       !!region &&
       !document.hidden &&
       !panel.hidden &&
       generation === revision() &&
-      geometry.width === canvas.width &&
-      geometry.height === canvas.height
+      geometry.width === size.width &&
+      geometry.height === size.height
     )
   }
   function valid() {

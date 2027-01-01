@@ -932,7 +932,7 @@ test('iOS without Worker defaults to native and can switch to WebCodecs', async 
   await expect(page.locator('#native-video')).toBeHidden()
 })
 
-test('iOS worker presents transferred frames and retains the final picture during idle', async ({
+test('iOS worker renders via OffscreenCanvas, shrinks hit-test canvas and retains idle frames', async ({
   page,
 }) => {
   await page.addInitScript(() => {
@@ -945,19 +945,105 @@ test('iOS worker presents transferred frames and retains the final picture durin
     if (asset) return route.fulfill({ path: fileURLToPath(new URL('../' + asset, import.meta.url)) })
     return route.fallback()
   })
+  const { login, requests, events, sendVideo } = await fixture(page, { avc: true })
+  const packets = await avcFixture(page)
+  test.skip(!packets, 'The test runner has no H.264 encoder or MSE')
+  await login(false)
+  await expect.poll(() => requests.streams.length).toBe(1)
+  for (const packet of packets) {
+    sendVideo(Buffer.from(packet))
+    await new Promise((resolve) => setTimeout(resolve, 35))
+  }
+  await expect(page.locator('#state')).toHaveAttribute('title', /WebCodecs \(Worker\) · Offscreen/)
+  await expect(page.locator('#native-video')).toBeHidden()
+  const surface = page.locator('#screen .offscreen-display')
+  await expect(surface).toBeVisible()
+  // The interactive hit-test canvas shrinks to 1x1 while OffscreenCanvas owns rendering.
+  expect(await page.locator('#display').evaluate((c) => [c.width, c.height])).toEqual([1, 1])
+  const sample = () =>
+    surface.evaluate((c) => {
+      const tmp = document.createElement('canvas')
+      tmp.width = tmp.height = 1
+      const ctx = tmp.getContext('2d')
+      ctx.drawImage(c, Math.floor(c.width / 2), Math.floor(c.height / 2), 1, 1, 0, 0, 1, 1)
+      return Array.from(ctx.getImageData(0, 0, 1, 1).data)
+    })
+  await expect.poll(async () => (await sample())[1]).toBeGreaterThan(100)
+  await page.waitForTimeout(200)
+  const before = await sample()
+  await page.waitForTimeout(450)
+  expect(await sample()).toEqual(before)
+  // Touch coordinates still map against the logical video extent, not the 1x1 hit-test canvas.
+  const rect = await page.locator('#display').boundingBox()
+  await page.mouse.click(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5)
+  await expect.poll(() => events.length).toBeGreaterThanOrEqual(2)
+  expect(events[0]).toMatchObject({ action: 'down', width: 128, height: 256 })
+  expect(requests.streams).toHaveLength(1)
+})
+
+test('worker falls back to transferable VideoFrames when OffscreenCanvas is unavailable', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' })
+    Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 5 })
+    Object.defineProperty(HTMLCanvasElement.prototype, 'transferControlToOffscreen', {
+      value: undefined,
+      configurable: true,
+    })
+  })
+  await page.context().route(origin + '/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    const asset = assets.get(path)
+    if (asset) return route.fulfill({ path: fileURLToPath(new URL('../' + asset, import.meta.url)) })
+    return route.fallback()
+  })
   const { login, requests, sendVideo } = await fixture(page, { avc: true })
-  // Hosted Windows runners may have no hardware H.264 decoder. Exercise the
-  // real module worker, decoder and transferable VideoFrames using software.
-  const worker = readFileSync(new URL('../remote/decoder-worker.mjs', import.meta.url), 'utf8')
+  const packets = await avcFixture(page)
+  test.skip(!packets, 'The test runner has no H.264 encoder or MSE')
+  await login(false)
+  await expect.poll(() => requests.streams.length).toBe(1)
+  for (const packet of packets) {
+    sendVideo(Buffer.from(packet))
+    await new Promise((resolve) => setTimeout(resolve, 35))
+  }
+  await expect(page.locator('#state')).toHaveAttribute('title', /WebCodecs \(Worker\)$/)
+  await expect(page.locator('#native-video')).toBeHidden()
+  const canvas = page.locator('#display')
+  await expect(canvas).toBeVisible()
+  const sample = () =>
+    canvas.evaluate((c) => Array.from(c.getContext('2d').getImageData(64, 128, 1, 1).data))
+  await expect.poll(async () => (await sample())[1]).toBeGreaterThan(100)
+  await page.waitForTimeout(200)
+  const before = await sample()
+  await page.waitForTimeout(350)
+  expect(await sample()).toEqual(before)
+  expect(requests.streams).toHaveLength(1)
+})
+
+test('WebKit worker avoids VideoTrackGenerator and renders live frames via OffscreenCanvas', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' })
+    Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 5 })
+  })
+  const workerSource = readFileSync(new URL('../remote/decoder-worker.mjs', import.meta.url), 'utf8')
   const serveWorker = (route) =>
     route.fulfill({
       contentType: 'text/javascript',
-      body: worker.replace(
-        "hardwareAcceleration: 'prefer-hardware'",
-        "hardwareAcceleration: 'prefer-software'",
-      ),
+      body:
+        'globalThis.VideoTrackGenerator = class { constructor() { self.postMessage({ type: "error" }); throw new Error("VideoTrackGenerator must not be used"); } };\n' +
+        workerSource,
     })
-  await page.context().route(origin + '/decoder-worker.mjs', serveWorker)
+  await page.context().route(origin + '/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/decoder-worker.mjs') return serveWorker(route)
+    const asset = assets.get(path)
+    if (asset) return route.fulfill({ path: fileURLToPath(new URL('../' + asset, import.meta.url)) })
+    return route.fallback()
+  })
+  const { login, requests, sendVideo } = await fixture(page, { avc: true })
   await page.route(origin + '/decoder-worker.mjs', serveWorker)
   const packets = await avcFixture(page)
   test.skip(!packets, 'The test runner has no H.264 encoder or MSE')
@@ -967,17 +1053,18 @@ test('iOS worker presents transferred frames and retains the final picture durin
     sendVideo(Buffer.from(packet))
     await new Promise((resolve) => setTimeout(resolve, 35))
   }
-  await expect(page.locator('#state')).toHaveAttribute('title', /WebCodecs \(Worker\)/)
-  await expect(page.locator('#native-video')).toBeHidden()
-  const canvas = page.locator('#display')
-  await expect(canvas).toBeVisible()
+  await expect(page.locator('#state')).toHaveAttribute('title', /WebCodecs \(Worker\) · Offscreen/)
+  const surface = page.locator('#screen .offscreen-display')
+  await expect(surface).toBeVisible()
   const sample = () =>
-    canvas.evaluate((c) => Array.from(c.getContext('2d').getImageData(64, 128, 1, 1).data))
+    surface.evaluate((c) => {
+      const tmp = document.createElement('canvas')
+      tmp.width = tmp.height = 1
+      const ctx = tmp.getContext('2d')
+      ctx.drawImage(c, Math.floor(c.width / 2), Math.floor(c.height / 2), 1, 1, 0, 0, 1, 1)
+      return Array.from(ctx.getImageData(0, 0, 1, 1).data)
+    })
   await expect.poll(async () => (await sample())[1]).toBeGreaterThan(100)
-  await page.waitForTimeout(200)
-  const before = await sample()
-  await page.waitForTimeout(450)
-  expect(await sample()).toEqual(before)
   expect(requests.streams).toHaveLength(1)
 })
 
@@ -3041,7 +3128,7 @@ test('web video preferences restore playback engine, codec, resolution, bitrate 
   expect(requests.streams.at(-1)).toEqual({ size: '1080', fps: '30', codec: 'h265', mbps: '8' })
 })
 
-test('public UDP ignores old settings and requires both parties to opt in', async ({ page }) => {
+test('public UDP requires the desktop STUN switch to be enabled', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('aaphone.videoSettings.v1', JSON.stringify({ engine: 'rtc-stun' }))
     window.RTCPeerConnection = class {
@@ -3050,23 +3137,28 @@ test('public UDP ignores old settings and requires both parties to opt in', asyn
       }
     }
   })
+  let prompted = false
+  page.on('dialog', (dialog) => {
+    prompted = true
+    return dialog.dismiss()
+  })
   const { login, requests } = await fixture(page, { avc: true })
   await login(false)
+  await expect(page.locator('#toast')).toContainText('先在电脑')
   await page.click('#more')
   const engine = page.locator('#playback-backend')
   await expect(engine).toHaveValue('auto')
-  page.once('dialog', (dialog) => dialog.dismiss())
-  await engine.selectOption('rtc-stun')
-  await expect(engine).toHaveValue('auto')
-  page.once('dialog', (dialog) => dialog.accept())
   await engine.selectOption('rtc-stun')
   await expect(engine).toHaveValue('auto')
   await expect(page.locator('#toast')).toContainText('先在电脑')
+  expect(prompted).toBe(false)
   expect(requests.streams.some((s) => s.transport === 'stun')).toBe(false)
   expect(await page.evaluate(() => !!window.unexpectedIce)).toBe(false)
 })
 
-test('public UDP sends the gathered SDP and falls back once to WebSocket', async ({ page }) => {
+test('public UDP persists without prompts, sends gathered SDP and falls back to WebSocket', async ({
+  page,
+}) => {
   await page.addInitScript(() => {
     window.RTCPeerConnection = class extends EventTarget {
       constructor(config) {
@@ -3089,16 +3181,16 @@ test('public UDP sends the gathered SDP and falls back once to WebSocket', async
       close() {}
     }
   })
+  let prompted = false
+  page.on('dialog', (dialog) => {
+    prompted = true
+    return dialog.dismiss()
+  })
   const { login, requests } = await fixture(page, { avc: true, publicUdp: true })
   await login(false)
   await page.click('#more')
-  let prompt
-  page.once('dialog', (dialog) => {
-    prompt = dialog.message()
-    return dialog.accept()
-  })
   await page.selectOption('#playback-backend', 'rtc-stun')
-  expect(prompt).toContain('公网 IP 和端口')
+  expect(prompted).toBe(false)
   await expect.poll(() => !!requests.publicOffer).toBe(true)
   expect(requests.publicOffer).toContain('typ srflx')
   expect(await page.evaluate(() => window.publicIceServers[0].urls)).toContain(
@@ -3117,9 +3209,10 @@ test('public UDP sends the gathered SDP and falls back once to WebSocket', async
   await expect(page.locator('#rtc-diagnostics')).toContainText('SDP: offer sent')
   expect(
     await page.evaluate(() => JSON.parse(localStorage.getItem('aaphone.videoSettings.v1')).engine),
-  ).toBe('auto')
+  ).toBe('rtc-stun')
   await page.reload()
   await expect(page.locator('#remote')).toBeVisible()
-  await expect(page.locator('#playback-backend')).toHaveValue('auto')
-  expect(requests.streams.filter((s) => s.transport === 'stun')).toHaveLength(1)
+  await expect(page.locator('#playback-backend')).toHaveValue('rtc-stun')
+  await expect.poll(() => requests.streams.filter((s) => s.transport === 'stun').length).toBe(2)
+  expect(prompted).toBe(false)
 })

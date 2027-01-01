@@ -1,6 +1,78 @@
 import { t } from './i18n.mjs'
 import { presentedFrames } from './display.mjs'
 
+export function platformProfile(nav = globalThis.navigator) {
+  const ua = nav?.userAgent || ''
+  const platform = nav?.platform || ''
+  const touchPoints = nav?.maxTouchPoints || 0
+  const appleMobile = /iPad|iPhone|iPod/.test(ua) || (platform === 'MacIntel' && touchPoints > 1)
+  const webkit =
+    appleMobile || (/AppleWebKit/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|EdgA|OPR|Android/i.test(ua))
+  const mobile = appleMobile || /Android|Mobile/i.test(ua)
+  return { appleMobile, webkit, mobile }
+}
+
+export function supportsOffscreenCanvas() {
+  return (
+    typeof OffscreenCanvas === 'function' &&
+    typeof HTMLCanvasElement === 'function' &&
+    typeof HTMLCanvasElement.prototype.transferControlToOffscreen === 'function'
+  )
+}
+
+const decoderSupportCache = new Map()
+
+export function clearDecoderConfigCache() {
+  decoderSupportCache.clear()
+}
+
+function decoderConfigKey(baseConfig, preferred) {
+  return `${baseConfig.codec}|${baseConfig.codedWidth || 0}x${baseConfig.codedHeight || 0}|${preferred}`
+}
+
+export function cachedDecoderConfig(baseConfig, preferred = 'prefer-hardware') {
+  if (typeof VideoDecoder !== 'function') return { supported: false }
+  if (typeof VideoDecoder.isConfigSupported !== 'function') {
+    return {
+      supported: true,
+      hardwareAcceleration: preferred,
+      config: { ...baseConfig, hardwareAcceleration: preferred },
+    }
+  }
+  return decoderSupportCache.get(decoderConfigKey(baseConfig, preferred))
+}
+
+export async function resolveDecoderConfig(baseConfig, preferred = 'prefer-hardware') {
+  const cached = cachedDecoderConfig(baseConfig, preferred)
+  if (cached) return cached
+  const candidates =
+    preferred === 'prefer-hardware'
+      ? ['prefer-hardware', 'no-preference', 'prefer-software']
+      : preferred === 'no-preference'
+        ? ['no-preference', 'prefer-software']
+        : [preferred]
+  let resolved = { supported: false }
+  for (const hardwareAcceleration of candidates) {
+    const candidate = { ...baseConfig, hardwareAcceleration }
+    try {
+      const check = await VideoDecoder.isConfigSupported(candidate)
+      if (check?.supported) {
+        resolved = { supported: true, hardwareAcceleration, config: candidate }
+        break
+      }
+    } catch {
+      // Try the next acceleration tier before giving up on WebCodecs.
+    }
+  }
+  const key = decoderConfigKey(baseConfig, preferred)
+  if (decoderSupportCache.size >= 32) {
+    const oldest = decoderSupportCache.keys().next().value
+    if (oldest !== undefined) decoderSupportCache.delete(oldest)
+  }
+  decoderSupportCache.set(key, resolved)
+  return resolved
+}
+
 // scrcpy stores 61 bits of microsecond time below the three packet flags.
 // Read the two words directly to avoid allocating BigInts for every frame.
 export function videoTimestamp(header) {
@@ -16,22 +88,48 @@ export function videoChunk(config, bytes, key, timestamp) {
 
 // Pace decoded pictures only. Never skip an encoded dependency just because
 // the network or the decoder released several frames in the same task.
+// Aligns presentation to display vsync via requestAnimationFrame whenever
+// available, falling back to setTimeout in headless environments.
 export class FramePacer {
-  constructor(draw, maxWait, mergeStartup = false) {
+  constructor(draw, maxWait = 16, mergeStartup = false, fps = 60, scheduling) {
     this.draw = draw
     this.maxWait = maxWait
     this.mergeStartup = mergeStartup
+    this.fps = Number.isFinite(fps) && fps > 0 ? fps : 60
+    this.frameMs = 1000 / this.fps
+    this.maxSpacing = Math.max(16, Math.min(70, Math.round(this.frameMs) + 2))
+    this.now = scheduling?.now ?? (() => performance.now())
+    if (scheduling?.request && scheduling?.cancel) {
+      this.request = scheduling.request
+      this.cancel = scheduling.cancel
+    } else if (
+      typeof requestAnimationFrame === 'function' &&
+      typeof cancelAnimationFrame === 'function'
+    ) {
+      this.request = (cb) => requestAnimationFrame(cb)
+      this.cancel = (id) => cancelAnimationFrame(id)
+    }
+    this.vsyncMs = 1000 / 60
+    this.lastRaf = undefined
   }
 
   reset() {
+    if (this.raf !== undefined) this.cancel?.(this.raf)
     clearTimeout(this.timer)
     this.pending?.close()
-    this.pending = this.timer = this.lastPts = undefined
+    this.pending =
+      this.pendingArrival =
+      this.raf =
+      this.timer =
+      this.lastPts =
+      this.lastDraw =
+      this.lastRaf =
+        undefined
   }
 
   // True means one picture was coalesced. Replacements share the original
   // deadline so even an uninterrupted burst cannot postpone a paint.
-  push(frame, newest) {
+  push(frame, newest = frame.timestamp) {
     if (newest - frame.timestamp > 100000) {
       frame.close()
       return true
@@ -41,25 +139,69 @@ export class FramePacer {
       this.pending = frame
       return true
     }
+    const now = this.now()
     const first = this.lastPts === undefined
     const interval = first ? 0 : (frame.timestamp - this.lastPts) / 1000
-    const wait = first ? 0 : this.lastDraw + Math.min(16, interval) - performance.now()
+    const pacing = Math.min(Math.max(16, Math.floor(this.frameMs)), interval)
+    const wait = first ? (this.mergeStartup ? this.maxWait : 0) : this.lastDraw + pacing - now
     if (wait > 1 || (first && this.mergeStartup)) {
       this.pending = frame
-      this.timer = setTimeout(
-        () => {
-          const latest = this.pending
-          this.pending = this.timer = undefined
-          this.paint(latest)
-        },
-        Math.min(this.maxWait, wait),
-      )
-    } else this.paint(frame)
+      this.pendingArrival = now
+      if (this.request) {
+        this.schedule()
+      } else {
+        this.timer = setTimeout(
+          () => {
+            const latest = this.pending
+            this.pending = this.pendingArrival = this.timer = undefined
+            this.paint(latest)
+          },
+          Math.min(this.maxWait, Math.max(0, wait)),
+        )
+      }
+    } else this.paint(frame, now)
     return false
   }
 
-  paint(frame) {
-    this.lastDraw = performance.now()
+  schedule() {
+    if (this.raf !== undefined || !this.pending || !this.request) return
+    this.raf = this.request((rafNow) => {
+      this.raf = undefined
+      this.tick(rafNow)
+    })
+  }
+
+  tick(rafNow) {
+    if (!this.pending) return
+    if (this.lastRaf !== undefined && Number.isFinite(rafNow)) {
+      const dt = rafNow - this.lastRaf
+      if (dt >= 4 && dt <= 35) this.vsyncMs = this.vsyncMs * 0.8 + dt * 0.2
+    }
+    if (Number.isFinite(rafNow)) this.lastRaf = rafNow
+    const wall = this.now()
+    const frame = this.pending
+    if (this.lastPts !== undefined && this.lastDraw !== undefined) {
+      const interval = (frame.timestamp - this.lastPts) / 1000
+      if (interval > 0 && interval <= 100) {
+        const spacing = Math.min(this.maxSpacing, interval)
+        const due = Math.min(
+          this.pendingArrival + Math.max(this.maxWait, spacing),
+          this.lastDraw + spacing,
+        )
+        const snap = Math.max(2, this.vsyncMs * 0.45)
+        if (wall + snap < due && wall - this.pendingArrival < this.maxWait) {
+          this.schedule()
+          return
+        }
+      }
+    }
+    this.pending = this.pendingArrival = undefined
+    this.lastRaf = undefined
+    this.paint(frame, wall)
+  }
+
+  paint(frame, now = this.now()) {
+    this.lastDraw = now
     this.lastPts = frame.timestamp
     try {
       this.draw(frame)
@@ -88,7 +230,7 @@ export class AnimationFramePacer {
     this.pending = this.callback = undefined
   }
 
-  push(frame, newest) {
+  push(frame, newest = frame.timestamp) {
     if (newest - frame.timestamp > 100000) {
       frame.close()
       return true
@@ -109,6 +251,144 @@ export class AnimationFramePacer {
       })
     }
     return replaced
+  }
+}
+
+// A small display-clock jitter buffer shared across main thread and dedicated
+// workers. Tracks the real display refresh period (60/90/120/144 Hz), uses a
+// single monotonic clock domain for arrival and presentation deadlines, snaps
+// within half a vsync to eliminate oscillator drift judder, and smoothly absorbs
+// arrival jitter only for genuinely early frames without delaying late updates.
+export class AdaptiveFramePacer {
+  constructor(
+    paint,
+    release,
+    {
+      fps = 60,
+      request = (cb) => requestAnimationFrame(cb),
+      cancel = (id) => cancelAnimationFrame(id),
+      now = () => performance.now(),
+    } = {},
+  ) {
+    Object.assign(this, { paint, release, request, cancel, now })
+    this.frames = []
+    this.jitter = 0
+    this.vsyncMs = 1000 / 60
+    this.lastRaf = undefined
+    this.consecutiveRaf = false
+    this.setFps(fps)
+  }
+
+  setFps(fps = 60) {
+    const rate = Number.isFinite(fps) && fps > 0 ? fps : 60
+    this.fps = rate
+    this.frameMs = 1000 / rate
+    this.maxSpacing = Math.max(33, Math.min(70, Math.round(this.frameMs) + 2))
+    this.maxHold = Math.max(33, Math.min(70, Math.round(this.frameMs * 2)))
+    this.maxStale = Math.max(50, Math.round(this.frameMs * 3))
+  }
+
+  resetTiming() {
+    this.previousArrival = this.previousPTS = this.lastPaint = this.lastPTS = this.lastRaf = undefined
+    this.consecutiveRaf = false
+    this.jitter = 0
+  }
+
+  reset() {
+    if (this.callback !== undefined) this.cancel(this.callback)
+    this.callback = undefined
+    for (const { frame } of this.frames) this.release(frame)
+    this.frames.length = 0
+    this.resetTiming()
+  }
+
+  push(frame, newest = frame.timestamp) {
+    if (newest - frame.timestamp > 100000) {
+      this.release(frame)
+      return true
+    }
+    const arrival = this.now()
+    const pts = frame.timestamp / 1000
+    const sourceGap = pts - this.previousPTS
+    const arrivalGap = arrival - this.previousArrival
+    let coalesced = false
+    // Sparse screen updates or encoder timestamp restarts should not inherit
+    // a stale playout clock. Retain the last visible surface until this paints.
+    if (this.previousPTS !== undefined && (sourceGap <= 0 || sourceGap > 100 || arrivalGap > 100)) {
+      if (this.frames.length) coalesced = true
+      this.reset()
+    } else if (this.previousPTS !== undefined) {
+      const variation = Math.min(50, Math.abs(arrivalGap - sourceGap))
+      this.jitter = this.jitter * 0.8 + variation * 0.2
+    }
+    this.previousPTS = pts
+    this.previousArrival = arrival
+    if (this.frames.length >= 2) {
+      this.release(this.frames.shift().frame)
+      coalesced = true
+    }
+    this.frames.push({ frame, pts, arrival })
+    this.schedule()
+    return coalesced
+  }
+
+  schedule() {
+    if (this.callback !== undefined || !this.frames.length) return
+    this.callback = this.request((rafNow) => {
+      this.callback = undefined
+      this.tick(rafNow)
+    })
+  }
+
+  tick(rafNow) {
+    if (!this.frames.length) return
+    if (this.consecutiveRaf && this.lastRaf !== undefined && Number.isFinite(rafNow)) {
+      const dt = rafNow - this.lastRaf
+      if (dt >= 4 && dt <= 35) {
+        const weight = dt < this.vsyncMs ? 0.45 : 0.2
+        this.vsyncMs = this.vsyncMs * (1 - weight) + dt * weight
+      }
+    }
+    this.consecutiveRaf = false
+    if (Number.isFinite(rafNow)) this.lastRaf = rafNow
+    const wall = this.now()
+    // A burst more than two display ticks behind is no longer useful.
+    while (
+      this.frames.length > 1 &&
+      (wall - this.frames[0].arrival > this.maxStale ||
+        this.frames.at(-1).pts - this.frames[0].pts > this.maxStale)
+    ) {
+      this.release(this.frames.shift().frame)
+    }
+    const head = this.frames[0]
+    if (this.lastPaint !== undefined) {
+      const spacing = Math.max(0, Math.min(this.maxSpacing, head.pts - this.lastPTS))
+      // Smoothly absorb arrival jitter for early frames without a 0->16 ms cliff
+      // and without delaying frames that are already on time or late.
+      const cushion =
+        this.jitter > 6 && this.frames.length === 1
+          ? Math.min(this.vsyncMs, (this.jitter - 6) * 0.75)
+          : 0
+      const due = Math.min(head.arrival + this.maxHold, this.lastPaint + spacing + cushion)
+      const snap = Math.max(2, this.vsyncMs * 0.45)
+      if (wall + snap < due) {
+        this.consecutiveRaf = true
+        this.schedule()
+        return
+      }
+    }
+    this.frames.shift()
+    this.lastPaint = wall
+    this.lastPTS = head.pts
+    try {
+      this.paint(head.frame)
+    } finally {
+      this.release(head.frame)
+      if (this.frames.length) {
+        this.consecutiveRaf = true
+        this.schedule()
+      }
+    }
   }
 }
 
@@ -378,86 +658,108 @@ export function initialization(config, width, height) {
 }
 
 // One sample per fragment. The box layout, track and trun flags never change.
-// Build the header once. Patch only the per-frame integers in the final buffer.
-const fragmentHeader = (() => {
+// Build the header once. Patch only the per-frame integers into the destination.
+const fragmentHeaderTemplate = (() => {
   const mfhd = full('mfhd', 0, zeros(4))
   const tfhd = full('tfhd', 0x020000, u32(1))
   const tfdt = full('tfdt', 0x01000000, zeros(8))
   const trun = full('trun', 0x701, u32(1), zeros(16))
   const moof = box('moof', mfhd, box('traf', tfhd, tfdt, trun))
   const header = concat(moof, box('mdat'))
+  const sequenceOffset = 8 + mfhd.length - 4
   const decodeTime = moof.length - trun.length - 8
   const sampleFields = moof.length - 12
+  const mdatSizeOffset = moof.length
   new DataView(header.buffer).setUint32(sampleFields - 4, header.length)
-  return (key, sequence, dts, duration, size) => {
-    const sample = zeros(header.length + size)
-    sample.set(header)
-    const view = new DataView(sample.buffer)
-    view.setUint32(8 + mfhd.length - 4, sequence)
-    view.setUint32(decodeTime, Math.floor(dts / 2 ** 32))
-    view.setUint32(decodeTime + 4, dts)
-    view.setUint32(sampleFields, duration)
-    view.setUint32(sampleFields + 4, size)
-    view.setUint32(sampleFields + 8, key ? 0x02000000 : 0x01010000)
-    view.setUint32(moof.length, size + 8)
-    return sample
-  }
+  return { header, sequenceOffset, decodeTime, sampleFields, mdatSizeOffset }
 })()
 
-export function fragment(bytes, key, sequence, dts, duration, type = 'avc1') {
+function prepareFragmentParts(bytes, type = 'avc1') {
   let parts = units(bytes)
   if (type === 'hvc1') {
     parts = parts.filter((n) => nalType(n) < 32 || nalType(n) > 34)
     if (!parts.length || parts.some((n) => n.length < 2)) throw Error(t('Missing H.265 frame'))
   }
   const size = parts.reduce((n, part) => n + 4 + part.length, 0)
-  const sample = fragmentHeader(key, sequence, dts, duration, size)
-  const view = new DataView(sample.buffer)
-  let offset = sample.length - size
+  return { parts, size }
+}
+
+function writeFragmentAt(target, view, base, { parts, size }, key, sequence, dts, duration) {
+  const { header, sequenceOffset, decodeTime, sampleFields, mdatSizeOffset } = fragmentHeaderTemplate
+  target.set(header, base)
+  view.setUint32(base + sequenceOffset, sequence)
+  view.setUint32(base + decodeTime, Math.floor(dts / 2 ** 32))
+  view.setUint32(base + decodeTime + 4, dts)
+  view.setUint32(base + sampleFields, duration)
+  view.setUint32(base + sampleFields + 4, size)
+  view.setUint32(base + sampleFields + 8, key ? 0x02000000 : 0x01010000)
+  view.setUint32(base + mdatSizeOffset, size + 8)
+  let offset = base + header.length
   for (const part of parts) {
     view.setUint32(offset, part.length)
-    sample.set(part, offset + 4)
+    target.set(part, offset + 4)
     offset += 4 + part.length
   }
+  return offset
+}
+
+export function fragment(bytes, key, sequence, dts, duration, type = 'avc1') {
+  const prepared = prepareFragmentParts(bytes, type)
+  const sample = zeros(fragmentHeaderTemplate.header.length + prepared.size)
+  writeFragmentAt(sample, new DataView(sample.buffer), 0, prepared, key, sequence, dts, duration)
   return sample
 }
 
 export const mediaSource = () => window.MediaSource || window.ManagedMediaSource
 
-// Avoid frequent native decoder flushes on iOS. Small bursts are absorbed
-// by a bounded buffer and corrected with playback-rate changes first.
+// Avoid frequent native decoder flushes on WebKit (iOS and macOS). Small
+// bursts are absorbed by a bounded buffer and corrected with playback-rate
+// changes first, resetting playback rate cleanly after any hard seek.
 export class NativeLiveClock {
-  constructor(fps, appleMobile = false) {
-    this.lead = Math.max(appleMobile ? 0.1 : 0.045, 1 / fps)
-    this.hardLimit = Math.max(appleMobile ? 0.4 : 0.15, this.lead * 3)
-    this.cooldown = appleMobile ? 1000 : 0
+  constructor(fps, profile = false) {
+    const appleMobile = profile === true || profile === 'appleMobile'
+    const webkit = appleMobile || profile === 'webkit'
+    this.lead = Math.max(appleMobile ? 0.1 : webkit ? 0.06 : 0.045, 1 / fps)
+    this.hardLimit = Math.max(appleMobile ? 0.4 : webkit ? 0.22 : 0.15, this.lead * 3)
+    this.cooldown = appleMobile ? 1000 : webkit ? 500 : 0
     this.lastSeek = -Infinity
   }
 
-  advance(video, end, now = performance.now()) {
+  advance(video, end, now = performance.now(), start = 0) {
     if (video.seeking) return
+    if (start > 0 && video.currentTime + 0.05 < start) {
+      this.lastSeek = now
+      video.currentTime = Math.max(start, end - this.lead)
+      if (video.playbackRate !== 1) video.playbackRate = 1
+      return
+    }
     const delay = end - video.currentTime
     if (delay > this.hardLimit && now - this.lastSeek >= this.cooldown) {
       this.lastSeek = now
-      video.currentTime = end - this.lead
+      video.currentTime = Math.max(start, end - this.lead)
+      if (video.playbackRate !== 1) video.playbackRate = 1
+      return
     }
     const rate = delay > this.lead * 2 ? 1.1 : 1
     if (video.playbackRate !== rate) video.playbackRate = rate
   }
 }
 
-export function playVideo(video, config, width, height, fps, present, fail, appleMobile = false) {
+export function playVideo(video, config, width, height, fps, present, fail, profile = false) {
   const Source = mediaSource()
   const name = config.type === 'hvc1' ? 'H.265' : 'H.264'
   const mime = 'video/mp4; codecs="' + config.codec + '"'
   if (!Source?.isTypeSupported(mime))
     throw Error(t("This browser can't play this {0} stream directly", name))
+  const appleMobile = profile === true || profile === 'appleMobile'
+  const webkit = appleMobile || profile === 'webkit'
   const source = new Source()
   let init = initialization(config, width, height)
   const queue = []
-  const maxPending = Math.max(3, Math.ceil(fps * (appleMobile ? 0.25 : 0.12)))
-  const pendingLimit = appleMobile ? 300000 : 150000
-  const clock = new NativeLiveClock(fps, appleMobile)
+  const maxPending = Math.max(3, Math.ceil(fps * (appleMobile ? 0.25 : webkit ? 0.16 : 0.12)))
+  const pendingLimit = appleMobile ? 300000 : webkit ? 200000 : 150000
+  const maxBatch = appleMobile ? 8 : 4
+  const clock = new NativeLiveClock(fps, profile)
   let appended = 0
   let pendingBytes = 0
   let buffer,
@@ -466,7 +768,9 @@ export function playVideo(video, config, width, height, fps, present, fail, appl
     closed = false,
     sequence = 0,
     dts = 0
-  let pruneAt = 12
+  let pruneAt = 4
+  let quotaRetries = 0
+  let lastResume = -Infinity
   const url = URL.createObjectURL(source)
   const error = () => {
     if (!closed) fail(t("This browser can't play this {0} stream", name))
@@ -474,35 +778,80 @@ export function playVideo(video, config, width, height, fps, present, fail, appl
   function append() {
     if (closed || !buffer || buffer.updating) return
     try {
-      if (video.currentTime >= pruneAt) {
-        pruneAt = video.currentTime + 6
-        buffer.remove(0, video.currentTime - 6)
+      if (video.currentTime >= pruneAt && typeof buffer.remove === 'function') {
+        pruneAt = video.currentTime + 2.5
+        buffer.remove(0, Math.max(0, video.currentTime - 1.5))
         return
       }
       if (init) {
-        buffer.appendBuffer(init)
+        const segment = init
+        buffer.appendBuffer(segment)
         init = undefined
+        quotaRetries = 0
       } else if (queue.length) {
-        // One updateend per append. If a network burst queued several
-        // small fragments while the native player was busy, submit them
-        // together. Keep single frames and large keyframes copy-free.
-        let count = 1
-        let bytes = queue[0].data.byteLength
-        while (
-          count < Math.min(appleMobile ? 8 : 4, queue.length) &&
-          bytes + queue[count].data.byteLength <= 256 * 1024
-        ) {
-          bytes += queue[count++].data.byteLength
+        // Lazily serialize pending access units directly into one contiguous
+        // buffer at append time. Dropped queue entries never pay box packing
+        // or copy overhead, and bursts avoid intermediate concat copies.
+        const headerLen = fragmentHeaderTemplate.header.length
+        let count = 0
+        let totalLength = 0
+        let consumedEstimate = 0
+        const prepared = []
+        while (count < Math.min(maxBatch, queue.length)) {
+          const item = queue[count]
+          const parts = prepareFragmentParts(item.bytes, config.type)
+          const fragLen = headerLen + parts.size
+          if (count > 0 && totalLength + fragLen > 256 * 1024) break
+          prepared.push({ item, parts })
+          totalLength += fragLen
+          consumedEstimate += item.estimate
+          count++
         }
-        const data =
-          count === 1 ? queue[0].data : concat(...queue.slice(0, count).map((sample) => sample.data))
+        const data = zeros(totalLength)
+        const view = new DataView(data.buffer)
+        let offset = 0
+        let nextSequence = sequence
+        for (const { item, parts } of prepared) {
+          offset = writeFragmentAt(
+            data,
+            view,
+            offset,
+            parts,
+            item.key,
+            ++nextSequence,
+            item.dts,
+            item.duration,
+          )
+        }
         buffer.appendBuffer(data)
-        pendingBytes -= bytes
+        sequence = nextSequence
+        pendingBytes = Math.max(0, pendingBytes - consumedEstimate)
         appended = queue[count - 1].end
         if (count === 1) queue.shift()
         else queue.splice(0, count)
+        quotaRetries = 0
       }
-    } catch {
+    } catch (err) {
+      if (
+        err?.name === 'QuotaExceededError' &&
+        quotaRetries < 2 &&
+        !buffer.updating &&
+        typeof buffer.remove === 'function' &&
+        video.buffered?.length
+      ) {
+        const rangeStart = video.buffered.start?.(0) ?? 0
+        const removeEnd = Math.max(0, video.currentTime - 0.5)
+        if (removeEnd > rangeStart + 0.05) {
+          quotaRetries++
+          pruneAt = video.currentTime + 2.5
+          try {
+            buffer.remove(0, removeEnd)
+            return
+          } catch {
+            // Fall through to terminal error if eviction also fails.
+          }
+        }
+      }
       error()
     }
   }
@@ -510,8 +859,15 @@ export function playVideo(video, config, width, height, fps, present, fail, appl
     if (closed) return
     const ranges = video.buffered
     if (ranges.length && !video.seeking) {
-      const end = ranges.end(ranges.length - 1)
-      clock.advance(video, end)
+      const lastIndex = ranges.length - 1
+      const end = ranges.end(lastIndex)
+      const start = typeof ranges.start === 'function' ? ranges.start(lastIndex) : 0
+      const now = performance.now()
+      clock.advance(video, end, now, start)
+      if (video.paused && video.readyState >= 2 && now - lastResume >= 500) {
+        lastResume = now
+        video.play?.().catch(() => {})
+      }
     }
     append()
   }
@@ -566,15 +922,18 @@ export function playVideo(video, config, width, height, fps, present, fail, appl
       const elapsed = timestamp - last
       const duration = elapsed > 0 && elapsed < 100000 ? elapsed : Math.round(timeScale / fps)
       last = timestamp
-      const data = fragment(bytes, key, ++sequence, dts, duration, config.type)
+      const startDts = dts
       dts += duration
-      pendingBytes += data.byteLength
-      queue.push({ data, end: dts })
+      const estimate = bytes.byteLength + fragmentHeaderTemplate.header.length + 16
+      pendingBytes += estimate
+      queue.push({ bytes, key, dts: startDts, duration, end: dts, estimate })
       append()
       return true
     },
     close() {
       closed = true
+      source.onsourceopen = null
+      if (buffer) buffer.onupdateend = buffer.onerror = null
       if (callback !== undefined) video.cancelVideoFrameCallback(callback)
       video.onerror = video.ontimeupdate = video.onloadeddata = null
       video.pause()

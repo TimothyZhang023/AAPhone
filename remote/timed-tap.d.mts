@@ -20,6 +20,7 @@ export function bindTimedTap(
     revision(): number
     live(): boolean
     inputActive(): boolean
+    extent?: () => Dimensions
     sendTap(
       event: RegionPoint &
         Dimensions & { interval_ms: number } & ({ op: 'tap'; seq: number } | { op: 'frame_tap' }),

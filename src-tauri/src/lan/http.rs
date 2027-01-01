@@ -47,7 +47,7 @@ pub(super) async fn run(listener: TcpListener, tls: TlsAcceptor, app: App) {
         let Ok(local) = socket.local_addr() else {
             continue;
         };
-        if !app.network.permits(local.ip(), remote.ip()) {
+        if !app.permits(local.ip(), remote.ip()) {
             continue;
         }
         let Ok(permit) = permits.clone().try_acquire_owned() else {
@@ -444,7 +444,7 @@ async fn websocket(
     };
     let endpoint = options.rtc.as_ref().map(|_| rtc::Endpoint {
         local: if options.transport == Some(rtc::Transport::Stun) {
-            app.network.ip.into()
+            app.stun_local_ip(peer.local)
         } else {
             peer.local
         },

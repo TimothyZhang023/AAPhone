@@ -4,7 +4,7 @@ use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_ha
 use rcgen::{CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, KeyPair};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{io::Write, path::Path, sync::Arc};
+use std::{io::Write, net::Ipv4Addr, path::Path, sync::Arc};
 use time::{Duration, OffsetDateTime};
 use tokio_rustls::{
     TlsAcceptor,
@@ -26,10 +26,19 @@ const FILE: &str = if cfg!(windows) {
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub(super) struct Profile {
     pub enabled: bool,
+    /// Persistent STUN / public UDP switch controlled from the desktop LAN dialog.
+    #[serde(default)]
+    pub public_udp: bool,
     /// Rotated when a new share or password invalidates previously remembered browsers.
     #[serde(default)]
     pub remember_scope: String,
+    /// `None` listens on all IPv4 addresses (0.0.0.0); `Some` restricts to one subnet.
     pub network: Option<Network>,
+    /// True only when the user explicitly chose a single subnet after all-IP support was added.
+    #[serde(default)]
+    pub restrict_network: bool,
+    #[serde(default)]
+    pub cert_ips: Vec<Ipv4Addr>,
     pub target: String,
     pub model: String,
     pub hash: String,
@@ -109,23 +118,35 @@ impl Profile {
         Ok(())
     }
 
-    pub fn prepare(&mut self, network: Network) -> Result<()> {
+    pub fn prepare(&mut self, network: Option<Network>, available_ips: &[Ipv4Addr]) -> Result<()> {
         if self.hash.is_empty() {
             self.password(None)?;
         }
-        if !self.enabled || self.remember_scope.is_empty() || self.network != Some(network) {
+        let migrating_to_all =
+            self.enabled && !self.restrict_network && self.network.is_some() && network.is_none();
+        if !self.enabled
+            || self.remember_scope.is_empty()
+            || (self.network != network && !migrating_to_all)
+        {
             self.remember_scope = Uuid::new_v4().to_string();
         }
+        let mut san_ips: Vec<Ipv4Addr> = match network {
+            Some(net) => vec![net.ip],
+            None => available_ips.to_vec(),
+        };
+        san_ips.sort();
+        san_ips.dedup();
         let now = OffsetDateTime::now_utc();
+        let missing_san = network.is_none() && san_ips.iter().any(|ip| !self.cert_ips.contains(ip));
         if self.certificate.is_empty()
-            || self.network != Some(network)
+            || self.network != network
+            || missing_san
             || now.unix_timestamp() >= self.renew_at
         {
-            let mut params = CertificateParams::new(vec![
-                network.ip.to_string(),
-                "localhost".into(),
-                "127.0.0.1".into(),
-            ])?;
+            let mut names: Vec<String> = san_ips.iter().map(ToString::to_string).collect();
+            names.push("localhost".into());
+            names.push("127.0.0.1".into());
+            let mut params = CertificateParams::new(names)?;
             params.distinguished_name = DistinguishedName::new();
             params
                 .distinguished_name
@@ -137,9 +158,11 @@ impl Profile {
             let cert = params.self_signed(&signing_key)?;
             self.key = signing_key.serialize_der();
             self.certificate = cert.der().to_vec();
+            self.cert_ips = san_ips;
             self.renew_at = (now + Duration::days(165)).unix_timestamp();
         }
-        self.network = Some(network);
+        self.network = network;
+        self.restrict_network = network.is_some();
         Ok(())
     }
 
@@ -273,10 +296,8 @@ mod tests {
     fn saved_profile_protects_the_key_and_credentials() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut p = Profile::default();
-        p.prepare(Network {
-            ip: "192.168.2.5".parse()?,
-            prefix: 24,
-        })?;
+        let ip: Ipv4Addr = "192.168.2.5".parse()?;
+        p.prepare(Some(Network { ip, prefix: 24 }), &[ip])?;
         p.save(dir.path())?;
         let file = std::fs::read(dir.path().join(FILE))?;
         for plain in [

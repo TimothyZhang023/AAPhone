@@ -19,6 +19,7 @@ export function bindPhoneInput(
   options: {
     ready(): boolean
     live(): boolean
+    extent?: () => { width: number; height: number }
     send(event: StreamEvent): void | Promise<void>
     fallback(action: Action): void | Promise<void>
     compose(text: string): void

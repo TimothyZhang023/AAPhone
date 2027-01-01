@@ -1,6 +1,6 @@
 {
   "name": "aaphone",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "description": "Control an authorized Android phone over local ADB, read its screen and find or wait for notifications. 在这台电脑上通过 ADB 操作已授权的安卓手机，查看屏幕、查询通知或等待新消息。",
   "author": {
     "name": "AAPhone"

@@ -23,7 +23,7 @@ Linux 和 macOS 上新建的数据目录和通知数据库仅限所属用户访�
 
 ## 可选的公网 UDP
 
-普通局域网播放不需要外部 STUN 服务。[双方明确允许](guide.zh-CN.md#浏览器访问)后，浏览器和电脑可能向 `stun.chat.bilibili.com:3478`、`stun.douyucdn.cn:18000`、`stun.hitv.com:3478`、`stun.miwifi.com:3478` 发送绑定请求。运营方可看到来源地址、端口和请求时间。通信双方通过加密信令交换候选地址。STUN 用于查询地址映射，不中继画面。参见 [RFC 8489](https://www.rfc-editor.org/rfc/rfc8489.html)。各运营方自行决定服务可用性和数据保存方式。
+普通局域网播放不需要外部 STUN 服务。在电脑上[开启「公网 UDP（STUN）」](guide.zh-CN.md#浏览器访问)并在浏览器选择该引擎后，浏览器和电脑可能向 `stun.chat.bilibili.com:3478`、`stun.douyucdn.cn:18000`、`stun.hitv.com:3478`、`stun.miwifi.com:3478` 发送绑定请求。运营方可看到来源地址、端口和请求时间。通信双方通过加密信令交换候选地址。STUN 用于查询地址映射，不中继画面。参见 [RFC 8489](https://www.rfc-editor.org/rfc/rfc8489.html)。各运营方自行决定服务可用性和数据保存方式。
 
 ## 代码与署名
 

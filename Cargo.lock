@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aaphone"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "aaphone-core",
  "anyhow",
@@ -33,13 +33,14 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "toml",
  "uuid",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "aaphone-core"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -58,7 +59,7 @@ dependencies = [
 
 [[package]]
 name = "aaphone-mcp"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "aaphone-core",
  "anyhow",

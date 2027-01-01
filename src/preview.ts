@@ -72,10 +72,12 @@ export class Preview {
   private timedTap: ReturnType<typeof bindTimedTap>
   private touches = Promise.resolve()
   private queuedText = new PendingText()
-  private lastSize = [9, 20]
+  private videoSize = { width: 9, height: 20 }
   private visibleEdge = 0
   private windowLimit?: number
   private resizeTimer?: number
+
+  private readonly readVideoSize = () => this.videoSize
 
   private get sizeLimit() {
     return quality.value === 'window' ? (this.windowLimit ?? 1600) : Number(quality.value)
@@ -98,7 +100,7 @@ export class Preview {
     })
     this.panels(0)
     window.addEventListener('resize', () =>
-      this.panels(this.serial ? this.lastSize[0] / this.lastSize[1] : 0),
+      this.panels(this.serial ? this.videoSize.width / this.videoSize.height : 0),
     )
     new ResizeObserver(() => this.fit()).observe(viewport)
     // A minimized desktop must not keep a second full-size encoder busy
@@ -133,6 +135,7 @@ export class Preview {
     this.input = bindPhoneInput(canvas, {
       ready: () => this.ready && !!this.serial && !$<HTMLDialogElement>('dialog').open,
       live: () => this.mode === 'live',
+      extent: this.readVideoSize,
       send: (event) => this.enqueue(event, (serial, id) => call('touch', { serial, id, event })),
       fallback: (data) => this.enqueue(data, (serial) => action(serial, data)),
       compose,
@@ -142,6 +145,7 @@ export class Preview {
         this.ready && !!this.serial && !this.minimized && !$<HTMLDialogElement>('dialog').open,
       revision: () => this.id,
       inputActive: () => this.input.active,
+      extent: this.readVideoSize,
       notify: toast,
       live: () => this.mode === 'live',
       sendTap: (event, current) => {
@@ -384,6 +388,8 @@ export class Preview {
     if (this.reconnectTimer) window.clearTimeout(this.reconnectTimer)
     this.decoder?.reset()
     this.decoder = undefined
+    media.hidden = true
+    media.srcObject = null
     context.clearRect(0, 0, canvas.width, canvas.height)
     if (this.serial) void call('mirror_stop', { id }).catch(() => {})
   }
@@ -446,8 +452,8 @@ export class Preview {
       this.mode === 'live'
         ? streamSummary(
             this.codec,
-            canvas.width,
-            canvas.height,
+            this.videoSize.width,
+            this.videoSize.height,
             this.sizeLimit,
             this.maxFps,
             this.effective ? this.effective.bitrate / 1_000_000 : this.mbps,
@@ -458,11 +464,7 @@ export class Preview {
             ? t(' · Web priority, local limit {0} FPS', this.effective.fps)
             : '')
         : ''
-    const policy = this.decoder?.media
-      ? t('System player · MSE')
-      : this.decoder?.acceleration === 'prefer-hardware'
-        ? t('Hardware preferred')
-        : t('System-selected decoder')
+    const policy = this.decoder?.policyLabel() ?? t('System-selected decoder')
     if (summary) streamLabel.title = 'scrcpy · ' + summary + ' · ' + policy
     if (details) {
       details.hidden = !summary
@@ -472,22 +474,33 @@ export class Preview {
     }
   }
 
-  private size(width: number, height: number) {
-    this.panels(width / height)
-    if (width === canvas.width && height === canvas.height) return
-    // Never replay an old pointer position onto a rotated or resized display.
-    this.timedTap.reset()
-    this.input.cancel()
-    this.lastSize = [width, height]
-    canvas.width = width
-    canvas.height = height
-    this.updateDetails()
-    this.fit()
+  private size(width: number, height: number, externalSurface = false) {
+    const targetW = externalSurface ? 1 : width
+    const targetH = externalSurface ? 1 : height
+    const logicalChanged = width !== this.videoSize.width || height !== this.videoSize.height
+    if (!logicalChanged && canvas.width === targetW && canvas.height === targetH) return
+    if (logicalChanged) {
+      this.panels(width / height)
+      // Never replay an old pointer position onto a rotated or resized display.
+      this.timedTap.reset()
+      this.input.cancel()
+      this.videoSize.width = width
+      this.videoSize.height = height
+    }
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW
+      canvas.height = targetH
+    }
+    if (logicalChanged) {
+      this.updateDetails()
+      this.fit()
+    }
   }
 
   private fit() {
-    const [width, height] = this.lastSize
+    const { width, height } = this.videoSize
     this.visibleEdge = fitPhoneFrame(frame, viewport, width, height)
+    this.decoder?.setViewport(this.visibleEdge)
     this.followWindow()
   }
 
@@ -586,9 +599,26 @@ export class Preview {
         acceleration,
         {
           error: decoderError,
+          policyChanged: () => {
+            if (this.id === id) this.updateDetails()
+          },
           resync: () => {
             expectFrame()
             void call('mirror_resync', { serial, id }).catch(failed)
+          },
+          present: (w, h, count, timestamp, surface) => {
+            if (this.id !== id) return
+            if (this.timer !== undefined) {
+              window.clearTimeout(this.timer)
+              this.timer = undefined
+            }
+            this.size(w, h, Boolean(surface.video || surface.offscreen))
+            if (Number.isFinite(timestamp)) this.sound.video(timestamp)
+            this.rate.tick(count, surface.video)
+            if (this.mode !== 'live') {
+              liveSince = performance.now()
+              this.indicate('live', '{0} direct')
+            }
           },
           draw: (video, count) => {
             if (this.id !== id) return
@@ -597,13 +627,14 @@ export class Preview {
               this.timer = undefined
             }
             if (video instanceof HTMLVideoElement) {
-              this.size(video.videoWidth, video.videoHeight)
+              this.size(video.videoWidth, video.videoHeight, true)
+              this.rate.tick(count, video)
             } else {
-              this.size(video.displayWidth, video.displayHeight)
+              this.size(video.displayWidth, video.displayHeight, false)
               context.drawImage(video, 0, 0)
               this.sound.video(video.timestamp)
+              this.rate.tick(count)
             }
-            this.rate.tick(count)
             if (this.mode !== 'live') {
               liveSince = performance.now()
               this.indicate('live', '{0} direct')
@@ -611,6 +642,11 @@ export class Preview {
           },
         },
         player ? media : undefined,
+        {
+          surfaceHost: frame,
+          surfaceBefore: media,
+          maxEdge: this.visibleEdge,
+        },
       )
       this.decoder = decoder
       const effective = await call<{ bitrate: number; fps: number; sharedSize?: boolean }>(
@@ -631,7 +667,7 @@ export class Preview {
       expectFrame()
       const resize = (width: number, height: number) => {
         expectFrame()
-        this.size(width, height)
+        this.size(width, height, decoder.externalSurface)
       }
       // Pull the next frame as soon as decode has been queued, independently
       // of the display refresh. A frozen WebView cannot build a second queue.
@@ -646,7 +682,7 @@ export class Preview {
         }
         if (this.id !== id) return
         try {
-          this.rate.received(decoder.accept(raw, canvas.width, canvas.height, resize))
+          this.rate.received(decoder.accept(raw, this.videoSize.width, this.videoSize.height, resize))
         } catch (error) {
           decoderError(error)
         }

@@ -15,6 +15,7 @@ import {
   targetMbps,
 } from './display.mjs'
 import { openStream } from './stream.mjs'
+import { platformProfile } from './mse.mjs'
 import { bindLayout } from './layout.mjs'
 import { bindPhoneInput, textCommands } from './input.mjs'
 import { bindTimedTap } from './timed-tap.mjs'
@@ -25,10 +26,12 @@ bindLanguage(undefined, toast)
 bindTheme('dark')
 const $ = (id) => document.getElementById(id)
 const canvas = $('display')
+const screen = $('screen')
 const native = $('native-video')
-const appleMobile =
-  /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+const profile = platformProfile()
+const appleMobile = profile.appleMobile
+const videoSize = { width: 9, height: 20 }
+const readVideoSize = () => videoSize
 const link = linkStats($('delivery'), $('protocol'), $('rtt'), $('link-details'))
 const rate = frameRate($('fps'), $('bandwidth'), link.render)
 const details = $('stream-details')
@@ -110,6 +113,7 @@ let visibleEdge = 0,
 const sizeLimit = () => (quality.value === 'window' ? (windowLimit ?? 1600) : Number(quality.value))
 function followWindow(edge) {
   visibleEdge = edge
+  stream?.setViewport?.(edge)
   clearTimeout(resizeTimer)
   if (
     !edge ||
@@ -143,6 +147,7 @@ const layout = bindLayout({
   },
   resized: followWindow,
   readRotation: () => void refreshRotation(),
+  extent: readVideoSize,
 })
 const backdrop = $('backdrop')
 const ambient = $('ambient').getContext('2d')
@@ -151,11 +156,25 @@ const alternate = $('ambient-next').getContext('2d')
 const tintInterval = 680
 let nextTint = 0,
   tintTimer
-function tint() {
+function paintTintSample(sample) {
+  if (!ambient || !focus || canvas.hidden || resizing || nextTint === Infinity) return
+  const useOverlay = !!alternate && nextTint !== 0 && !backdrop.classList.contains('alternate')
+  const buffer = useOverlay ? alternate : ambient
+  nextTint = performance.now() + tintInterval
+  try {
+    buffer.putImageData(sample, 0, 0)
+    backdrop.classList.add('ready')
+    backdrop.classList.toggle('alternate', useOverlay)
+  } catch {
+    clearTint()
+    nextTint = Infinity
+  }
+}
+function tint(directFrame) {
   if (!ambient || !focus || canvas.hidden || resizing || nextTint === Infinity) return
   // Sampling a native video into another canvas can force expensive
-  // compositor work on WebKit. Use the static backdrop in this mode.
-  if (appleMobile && !['still', 'jpeg'].includes($('stream-mode').value)) return
+  // compositor work on WebKit (both iOS and macOS). Keep the static backdrop.
+  if (profile.webkit && !['still', 'jpeg'].includes($('stream-mode').value)) return
   const wait = nextTint - performance.now()
   if (wait > 0) {
     // Sample the final frame too when the phone stops sending changes.
@@ -165,8 +184,13 @@ function tint() {
     }, Math.ceil(wait))
     return
   }
-  const source = native.hidden ? canvas : native
+  if (!directFrame && stream?.requestSample?.()) {
+    nextTint = performance.now() + tintInterval
+    return
+  }
+  const source = directFrame || (native.hidden ? canvas : native)
   if (source === native && (!native.videoWidth || native.readyState < 2)) return
+  if (source === canvas && (canvas.width <= 1 || canvas.height <= 1)) return
   // The backdrop must never interrupt playback, even if the browser denies
   // drawing video into a canvas. No pixel readback or extra stream.
   const useOverlay = !!alternate && nextTint !== 0 && !backdrop.classList.contains('alternate')
@@ -199,29 +223,37 @@ function describeLive(w, h, player) {
     Number(fpsLimit.value),
     Number(bitrate.value) || effectiveMbps,
   )
-  $('state').title =
-    details.textContent + ' · ' + t(player && activeEngine !== 'WebRTC' ? 'Native player' : activeEngine)
+  const label = player && activeEngine === 'Native player' ? t('Native player') : activeEngine
+  $('state').title = details.textContent + ' · ' + label
 }
-function present(w, h, mode, player = false, frames = 1) {
+function present(w, h, mode, player = false, frames = 1, { offscreen = false } = {}) {
   rate.tick(frames, player ? native : undefined)
   resizing = false
   if (native.hidden === player) {
     native.hidden = !player
-    if (player && appleMobile) clearTint()
+    if (player && profile.webkit) clearTint()
     if (mode === 'live') describeLive(w, h, player)
   }
   if (!w || !h || w > 8192 || h > 8192) throw Error(t('Invalid frame size'))
-  if (canvas.width !== w || canvas.height !== h || canvas.hidden) {
+  const externalSurface = player || offscreen
+  const targetCanvasW = externalSurface ? 1 : w
+  const targetCanvasH = externalSurface ? 1 : h
+  const sizeChanged = videoSize.width !== w || videoSize.height !== h
+  if (sizeChanged || canvas.hidden) {
     const adapt =
       mode === 'live' &&
       !canvas.hidden &&
       adaptiveSize.checked &&
       !adaptiveSize.disabled &&
-      w > h === canvas.width > canvas.height
+      w > h === videoSize.width > videoSize.height
     if (!adapt) input.cancel()
-    if (canvas.width !== w || canvas.height !== h) timedTap.reset()
-    canvas.width = w
-    canvas.height = h
+    if (sizeChanged) timedTap.reset()
+    videoSize.width = w
+    videoSize.height = h
+    if (canvas.width !== targetCanvasW || canvas.height !== targetCanvasH) {
+      canvas.width = targetCanvasW
+      canvas.height = targetCanvasH
+    }
     $('dimensions').textContent = w + ' × ' + h
     details.classList.remove('pending')
     if (mode === 'live') {
@@ -233,6 +265,9 @@ function present(w, h, mode, player = false, frames = 1) {
     quality.title = t('Stream resolution · {0} × {1}', w, h)
     layout.fit()
     if (adapt) input.adapt()
+  } else if (canvas.width !== targetCanvasW || canvas.height !== targetCanvasH) {
+    canvas.width = targetCanvasW
+    canvas.height = targetCanvasH
   }
   if (canvas.hidden) {
     $('waiting').hidden = true
@@ -241,12 +276,12 @@ function present(w, h, mode, player = false, frames = 1) {
     sound.present()
     state({ live: 'Live', jpeg: 'JPEG', still: 'Snapshots' }[mode], mode)
   }
-  if (player) tint()
+  if (externalSurface) tint()
 }
 function draw(frame, w, h, mode) {
   present(w, h, mode)
   ctx.drawImage(frame, 0, 0, w, h)
-  tint()
+  tint(frame)
 }
 let pendingMessage = ''
 function pendingLabels() {
@@ -283,7 +318,6 @@ function reset(message) {
 }
 
 function signedOut(message = '') {
-  clearPublicUdp()
   clearRtcDiagnostics()
   panel.disconnect()
   sound.stop()
@@ -363,18 +397,7 @@ function restoreSelect(select, value, fallback) {
   select.value = [...select.options].some((option) => option.value === value) ? value : fallback
 }
 restoreSelect(mode, videoPreferences.mode, 'direct')
-// A preference saved by an earlier build is not permission to contact STUN servers.
-restoreSelect(
-  playbackBackend,
-  videoPreferences.engine === 'rtc-stun' ? 'auto' : videoPreferences.engine,
-  'auto',
-)
-let localBackend = playbackBackend.value
-let publicUdpConsent = false
-function clearPublicUdp() {
-  publicUdpConsent = false
-  playbackBackend.value = localBackend
-}
+restoreSelect(playbackBackend, videoPreferences.engine, 'auto')
 restoreSelect(quality, videoPreferences.resolution, '0')
 restoreSelect(fpsLimit, videoPreferences.fps, '60')
 adaptiveSize.checked = videoPreferences.adaptive === true
@@ -386,7 +409,7 @@ function saveVideoPreferences() {
       videoPreferenceKey,
       JSON.stringify({
         mode: mode.value,
-        engine: localBackend,
+        engine: playbackBackend.value,
         resolution: quality.value,
         fps: fpsLimit.value,
         bitrate: bitrate.value,
@@ -451,9 +474,10 @@ async function start() {
   try {
     const data = await (await api('status')).json()
     if (id !== generation) return
-    if (playbackBackend.value === 'rtc-stun' && (!publicUdpConsent || data.publicUdp !== true)) {
-      clearPublicUdp()
-      toast(t('Allow public UDP under LAN access on the computer first.'))
+    if (playbackBackend.value === 'rtc-stun' && data.publicUdp !== true) {
+      playbackBackend.value = 'auto'
+      saveVideoPreferences()
+      toast(t('Enable Public UDP (STUN) under LAN access on the computer first.'))
     }
     updateDevice(data)
     remote.hidden = false
@@ -514,7 +538,7 @@ function live(jpeg, fallback = false) {
       } else if (effectiveMbps < ceiling) {
         messages.push(t('Adapting to network speed, up to {0} Mbps', ceiling))
       }
-      if (!canvas.hidden) describeLive(canvas.width, canvas.height, player)
+      if (!canvas.hidden) describeLive(videoSize.width, videoSize.height, player)
     }
     if (hevc && encoderFps === 30 && Number(fpsLimit.value) > encoderFps)
       messages.push(t('H.265 temporarily limited to 30 FPS on slow networks'))
@@ -529,9 +553,10 @@ function live(jpeg, fallback = false) {
   function resize(width, height) {
     // A size change may precede its keyframe over a slow link. The server
     // can map taps on the still-visible picture for an adaptive resize.
-    const mapped = changingSize && !canvas.hidden && width > height === canvas.width > canvas.height
+    const mapped =
+      changingSize && !canvas.hidden && width > height === videoSize.width > videoSize.height
     changingSize = false
-    if (!mapped && (width !== canvas.width || height !== canvas.height)) {
+    if (!mapped && (width !== videoSize.width || height !== videoSize.height)) {
       resizing = true
       input.cancel()
     }
@@ -548,11 +573,18 @@ function live(jpeg, fallback = false) {
         mbps: Number(bitrate.value),
         backend,
         appleMobile,
+        webkit: profile.webkit,
+        maxEdge: visibleEdge,
       },
       {
         native,
+        surfaceHost: screen,
+        surfaceBefore: canvas,
         engine: (name) => {
           activeEngine = name
+          if (!canvas.hidden && $('state').dataset.mode === 'live') {
+            describeLive(videoSize.width, videoSize.height, !native.hidden)
+          }
         },
         link,
         rate,
@@ -561,6 +593,7 @@ function live(jpeg, fallback = false) {
         videoTime: sound.video,
         resize,
         report,
+        onSample: paintTintSample,
         diagnostic: publicUdp ? recordRtcDiagnostic : undefined,
         unavailable: failed,
         reconnect: publicUdp ? failed : reconnect,
@@ -574,6 +607,7 @@ function live(jpeg, fallback = false) {
 const input = bindPhoneInput(canvas, {
   ready: () => !resizing && !canvas.hidden && !remote.hidden && !tools.open && !composer.open,
   live: () => !!stream?.open,
+  extent: readVideoSize,
   send: (event) => stream?.send(event),
   fallback: action,
   compose: openComposer,
@@ -584,6 +618,7 @@ const timedTap = bindTimedTap(canvas, $('timed-tap'), {
   notify: toast,
   live: () => mode.value !== 'still',
   inputActive: () => input.active,
+  extent: readVideoSize,
   sendTap: (event, current) =>
     event.op === 'frame_tap' ? action(event, current) : (stream?.tap(event) ?? false),
 })
@@ -602,21 +637,7 @@ resolution.onchange = () => {
   quality.value = resolution.value
   applyStreamSettings()
 }
-playbackBackend.onchange = () => {
-  if (playbackBackend.value === 'rtc-stun') {
-    publicUdpConsent = window.confirm(
-      t(
-        'Use public UDP for this page? External STUN servers will see the public IP address and port of this browser and the sharing computer.',
-      ),
-    )
-    if (!publicUdpConsent) return clearPublicUdp()
-  } else {
-    localBackend = playbackBackend.value
-    publicUdpConsent = false
-  }
-  applyStreamSettings()
-}
-for (const select of [mode, quality, bitrate, fpsLimit, adaptiveSize])
+for (const select of [mode, playbackBackend, quality, bitrate, fpsLimit, adaptiveSize])
   select.onchange = applyStreamSettings
 $('use-avc').onclick = () => {
   mode.value = 'direct'
@@ -785,7 +806,6 @@ document.addEventListener('visibilitychange', () => {
   } else if (!login.visible) void start()
 })
 window.addEventListener('pagehide', () => {
-  clearPublicUdp()
   panel.disconnect()
   sound.stop()
   if (!paused) reset(() => t('Paused'))
@@ -802,8 +822,9 @@ onLanguageChange(() => {
   if (canvas.hidden) {
     pendingLabels()
   } else {
-    quality.title = t('Stream resolution · {0} × {1}', canvas.width, canvas.height)
-    if ($('state').dataset.mode === 'live') describeLive(canvas.width, canvas.height, !native.hidden)
+    quality.title = t('Stream resolution · {0} × {1}', videoSize.width, videoSize.height)
+    if ($('state').dataset.mode === 'live')
+      describeLive(videoSize.width, videoSize.height, !native.hidden)
     else
       details.textContent =
         (mode.value === 'jpeg' ? 'JPEG' : t('Screenshot')) + ' · ' + $('dimensions').textContent

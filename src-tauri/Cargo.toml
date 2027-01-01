@@ -38,6 +38,7 @@ time = { version = "0.3", features = ["formatting"] }
 tokio.workspace = true
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-util = { version = "0.7", features = ["codec"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 uuid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

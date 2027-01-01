@@ -10,7 +10,7 @@
 
 打开 AAPhone，点顶栏的 **ChatGPT Dots → 一键安装本地插件**。看到「已在这台电脑上启用本地插件」后，即可[在 ChatGPT 中授权](#让-dot-使用这台电脑)。已有插件时，按提示更新或启用即可。
 
-安装需要支持插件的 Codex CLI。若提示未找到 Codex，请安装 Codex CLI 并登录，然后重新打开 AAPhone。
+AAPhone 会检查本机 Codex 配置和插件文件。安装和更新可使用 Codex 桌面应用、macOS 版 ChatGPT 自带的插件管理命令，也可使用单独安装的 Codex CLI。若找不到命令，请更新桌面应用或安装 Codex CLI 后重试。
 
 ### 手动安装
 

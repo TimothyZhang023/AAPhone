@@ -13,13 +13,16 @@ import {
 import assert from 'node:assert/strict'
 import {
   AnimationFramePacer,
+  clearDecoderConfigCache,
   configuration,
   DecodeQueue,
   FramePacer,
   NativeLiveClock,
   initialization,
   fragment,
+  platformProfile,
   playVideo,
+  resolveDecoderConfig,
   videoChunk,
   videoTimestamp,
 } from '../remote/mse.mjs'
@@ -616,4 +619,239 @@ test('JPEG decoding drops queued frames on close and only paints the latest wait
   assert.equal(paint, undefined)
   assert.equal(pending.length, 4)
   assert.deepEqual(sockets[1].acks, ['paint:1', 'paint:4'])
+})
+
+test('AdaptiveFramePacer adapts to 120Hz vsync cadence, absorbs drift and avoids jitter cliffs', () => {
+  let now = 0,
+    next = 0
+  const callbacks = new Map(),
+    drawn = []
+  const pacer = new AdaptiveFramePacer(
+    (frame) => drawn.push([frame.timestamp, now]),
+    () => {},
+    {
+      fps: 60,
+      now: () => now,
+      request: (cb) => {
+        const id = next++
+        callbacks.set(id, cb)
+        return id
+      },
+      cancel: (id) => callbacks.delete(id),
+    },
+  )
+  const tick = (at) => {
+    now = at
+    const current = [...callbacks.values()]
+    callbacks.clear()
+    current.forEach((cb) => cb(now))
+  }
+  // Teach 120Hz (8.33ms) display cadence over a few ticks.
+  pacer.push({ timestamp: 0 })
+  tick(0)
+  pacer.push({ timestamp: 16667 })
+  tick(8.33)
+  assert.equal(drawn.length, 1)
+  tick(16.67)
+  assert.equal(drawn.length, 2)
+  pacer.push({ timestamp: 33334 })
+  tick(25)
+  assert.equal(drawn.length, 2)
+  tick(33.33)
+  assert.equal(drawn.length, 3)
+  assert(pacer.vsyncMs < 12, 'expected learned vsync interval near 8.33 ms')
+  // A slight arrival jitter (~7ms) must not delay a frame that is already due.
+  now = 57
+  pacer.push({ timestamp: 50001 })
+  tick(58)
+  assert.equal(drawn.at(-1)[0], 50001)
+  pacer.reset()
+})
+
+test('FramePacer aligns bursts and startup merges to requestAnimationFrame when available', () => {
+  let now = 0,
+    next = 0
+  const callbacks = new Map(),
+    drawn = [],
+    released = []
+  const pacer = new FramePacer((frame) => drawn.push([frame.timestamp, now]), 16, true, 60, {
+    now: () => now,
+    request: (cb) => {
+      const id = next++
+      callbacks.set(id, cb)
+      return id
+    },
+    cancel: (id) => callbacks.delete(id),
+  })
+  const push = (pts) => pacer.push({ timestamp: pts, close: () => released.push(pts) }, pts)
+  const tick = (at) => {
+    now = at
+    const current = [...callbacks.values()]
+    callbacks.clear()
+    current.forEach((cb) => cb(now))
+  }
+  assert.equal(push(0), false)
+  assert.equal(push(16667), true)
+  assert.equal(drawn.length, 0)
+  tick(16)
+  assert.deepEqual(drawn, [[16667, 16]])
+  now = 18
+  assert.equal(push(33334), false)
+  assert.equal(push(50001), true)
+  tick(32)
+  assert.deepEqual(drawn, [
+    [16667, 16],
+    [50001, 32],
+  ])
+  pacer.reset()
+  assert.deepEqual(released, [0, 16667, 33334, 50001])
+})
+
+test('NativeLiveClock resets playbackRate after seeks, skips buffer gaps and cools down on WebKit', () => {
+  const webkitClock = new NativeLiveClock(60, 'webkit')
+  const video = { currentTime: 0, playbackRate: 1.1, seeking: false }
+  webkitClock.advance(video, 0.5, 0, 0)
+  assert.equal(video.currentTime, 0.44)
+  assert.equal(video.playbackRate, 1)
+  // Desktop WebKit throttles hard seeks for 500 ms to avoid VideoToolbox flushes.
+  webkitClock.advance(video, 0.9, 200, 0)
+  assert.equal(video.currentTime, 0.44)
+  assert.equal(video.playbackRate, 1.1)
+  webkitClock.advance(video, 0.9, 550, 0)
+  assert(Math.abs(video.currentTime - 0.84) < 1e-9)
+  assert.equal(video.playbackRate, 1)
+  // A leading discontinuity gap jumps straight into the buffered range.
+  video.currentTime = 0.2
+  webkitClock.advance(video, 1.5, 600, 1.2)
+  assert(Math.abs(video.currentTime - 1.44) < 1e-9)
+  assert.equal(video.playbackRate, 1)
+})
+
+test('playVideo recovers from QuotaExceededError by pruning buffered history and retrying', () => {
+  const original = globalThis.window
+  let openSource
+  const removed = []
+  const appended = []
+  let failOnce = true
+  const buffer = {
+    updating: false,
+    remove(start, end) {
+      removed.push([start, end])
+      this.updating = true
+    },
+    appendBuffer(data) {
+      if (failOnce && appended.length >= 1) {
+        failOnce = false
+        const err = new Error('quota')
+        err.name = 'QuotaExceededError'
+        throw err
+      }
+      appended.push(data)
+      this.updating = true
+    },
+    complete() {
+      this.updating = false
+      this.onupdateend()
+    },
+  }
+  class MediaSource extends Blob {
+    static isTypeSupported() {
+      return true
+    }
+    constructor() {
+      super()
+      openSource = () => this.onsourceopen()
+    }
+    addSourceBuffer() {
+      return buffer
+    }
+  }
+  const video = {
+    currentTime: 3,
+    buffered: { length: 1, start: () => 0, end: () => 3.05 },
+    play: async () => {},
+    pause() {},
+    removeAttribute() {},
+    load() {},
+  }
+  globalThis.window = { MediaSource }
+  let player
+  try {
+    player = playVideo(video, configuration(params), 480, 1080, 60, () => {}, assert.fail, 'webkit')
+    const idr = Uint8Array.of(0, 0, 1, 0x65, 0x24)
+    player.push(idr, true, 0)
+    openSource()
+    buffer.complete()
+    assert.deepEqual(removed, [[0, 2.5]])
+    assert.equal(appended.length, 1)
+    buffer.complete()
+    assert.equal(appended.length, 2)
+  } finally {
+    player?.close()
+    if (original === undefined) delete globalThis.window
+    else globalThis.window = original
+  }
+})
+
+test('platformProfile identifies WebKit, Apple mobile, Chromium, Firefox and Android accurately', () => {
+  assert.deepEqual(
+    platformProfile({
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+    }),
+    { appleMobile: false, webkit: true, mobile: false },
+  )
+  assert.deepEqual(
+    platformProfile({
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+      platform: 'MacIntel',
+      maxTouchPoints: 5,
+    }),
+    { appleMobile: true, webkit: true, mobile: true },
+  )
+  assert.deepEqual(
+    platformProfile({
+      userAgent:
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0',
+      platform: 'Win32',
+      maxTouchPoints: 0,
+    }),
+    { appleMobile: false, webkit: false, mobile: false },
+  )
+  assert.deepEqual(
+    platformProfile({
+      userAgent:
+        'Mozilla/5.0 (Linux; Android 15; Pixel) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 5,
+    }),
+    { appleMobile: false, webkit: false, mobile: true },
+  )
+})
+
+test('resolveDecoderConfig caches VideoDecoder.isConfigSupported and falls back across acceleration tiers', async (t) => {
+  clearDecoderConfigCache()
+  const calls = []
+  const original = globalThis.VideoDecoder
+  globalThis.VideoDecoder = class {
+    static async isConfigSupported(cfg) {
+      calls.push(cfg.hardwareAcceleration)
+      return { supported: cfg.hardwareAcceleration === 'no-preference' }
+    }
+  }
+  t.after(() => {
+    clearDecoderConfigCache()
+    if (original === undefined) delete globalThis.VideoDecoder
+    else globalThis.VideoDecoder = original
+  })
+  const base = { codec: 'avc1.640029', codedWidth: 1080, codedHeight: 2400, optimizeForLatency: true }
+  const first = await resolveDecoderConfig(base, 'prefer-hardware')
+  assert.equal(first.supported, true)
+  assert.equal(first.hardwareAcceleration, 'no-preference')
+  assert.deepEqual(calls, ['prefer-hardware', 'no-preference'])
+  const second = await resolveDecoderConfig(base, 'prefer-hardware')
+  assert.equal(second.hardwareAcceleration, 'no-preference')
+  assert.equal(calls.length, 2)
 })

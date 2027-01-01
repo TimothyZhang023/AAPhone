@@ -16,8 +16,10 @@ const ID: &str = "aaphone@aaphone-local";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MANIFEST: &str = ".agents/plugins/marketplace.json";
 const WRITE_ERROR: &str = "Could not save the plugin. Check disk space and folder permissions.";
-const CLI_ERROR: &str = "Codex could not manage plugins. Update Codex CLI and sign in again.";
-const MISSING: &str = "Install Codex CLI, sign in and reopen AAPhone.";
+const CLI_ERROR: &str =
+    "Codex could not manage plugins. Update the desktop app or Codex CLI and retry.";
+const MISSING: &str =
+    "Could not find Codex. Install or update the desktop app or Codex CLI, then retry.";
 const CONFLICT: &str =
     "Another installation uses aaphone-local. Check your Codex marketplaces before retrying.";
 type Result<T> = std::result::Result<T, &'static str>;
@@ -50,6 +52,16 @@ pub fn manual_command() -> Result<String> {
     })
 }
 
+#[cfg(target_os = "macos")]
+fn bundled_dirs(applications: &Path) -> [PathBuf; 3] {
+    [
+        "Codex.app/Contents/Resources",
+        "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS",
+        "ChatGPT.app/Contents/Resources/codex-cli/bin",
+    ]
+    .map(|dir| applications.join(dir))
+}
+
 // Desktop launchers may have a more limited PATH than a terminal.
 async fn codex() -> Result<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
@@ -58,8 +70,13 @@ async fn codex() -> Result<PathBuf> {
     let dirs = dirs.chain([
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),
-        PathBuf::from("/Applications/Codex.app/Contents/Resources"),
     ]);
+    #[cfg(target_os = "macos")]
+    let dirs = dirs.chain(bundled_dirs(Path::new("/Applications"))).chain(
+        dirs::home_dir()
+            .into_iter()
+            .flat_map(|home| bundled_dirs(&home.join("Applications"))),
+    );
     let name = format!("codex{}", env::consts::EXE_SUFFIX);
     if let Some(path) = dirs
         .filter(|dir| dir.is_absolute())
@@ -112,13 +129,17 @@ struct Installer {
 }
 
 impl Installer {
+    fn home(&self) -> Option<PathBuf> {
+        #[cfg(test)]
+        return Some(self.market.parent()?.join("test-codex"));
+        #[cfg(not(test))]
+        codex_home()
+    }
+
     async fn run(&self, args: &[&str], with_path: bool) -> Result<Value> {
         let mut cmd = Command::new(&self.cli);
         #[cfg(test)]
-        cmd.env(
-            "CODEX_HOME",
-            self.market.parent().unwrap().join("test-codex"),
-        );
+        cmd.env("CODEX_HOME", self.home().unwrap());
         cmd.arg("plugin").args(args);
         if with_path {
             cmd.arg(&self.market);
@@ -148,7 +169,17 @@ impl Installer {
 
     async fn status(&self) -> Result<Status> {
         let list = self.run(&["list", "-m", MARKET], false).await?;
-        self.installed_status(&list)
+        let status = self.installed_status(&list)?;
+        // Codex can report the right version even if a cached file was deleted.
+        if status == Status::Ready
+            && self
+                .home()
+                .and_then(|home| configured_status(&home, &self.market))
+                == Some(Status::Update)
+        {
+            return Ok(Status::Update);
+        }
+        Ok(status)
     }
 
     fn installed_status(&self, list: &Value) -> Result<Status> {
@@ -231,11 +262,67 @@ fn save(path: &Path, data: &[u8], executable: bool) -> io::Result<()> {
     Ok(())
 }
 
+fn codex_home() -> Option<PathBuf> {
+    env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))
+}
+
+// Leave ambiguous registrations and unfamiliar cache layouts to Codex.
+fn configured_status(home: &Path, market: &Path) -> Option<Status> {
+    let config = fs::read_to_string(home.join("config.toml"))
+        .ok()?
+        .parse::<toml::Table>()
+        .ok()?;
+    let registration = config.get("marketplaces").and_then(|m| m.get(MARKET));
+    let plugin = config.get("plugins").and_then(|p| p.get(ID));
+    if registration.is_none() && plugin.is_none() {
+        return Some(Status::Install);
+    }
+    let source = registration?;
+    if source.get("source_type")?.as_str()? != "local"
+        || Path::new(source.get("source")?.as_str()?)
+            .canonicalize()
+            .ok()?
+            != market.canonicalize().ok()?
+        || !market.join(MANIFEST).is_file()
+    {
+        return None;
+    }
+    let enabled = plugin?.get("enabled")?.as_bool()?;
+    let mut versions = fs::read_dir(home.join("plugins/cache/aaphone-local/aaphone")).ok()?;
+    let cache = versions.next()?.ok()?.path();
+    if versions.next().is_some() || cache.file_name()? != VERSION {
+        return None;
+    }
+    for root in [market.join("plugins/aaphone"), cache] {
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(root.join(".codex-plugin/plugin.json")).ok()?).ok()?;
+        if manifest["name"] != "aaphone" || manifest["version"] != VERSION {
+            return None;
+        }
+        if FILES.iter().any(|(name, _)| !root.join(name).is_file()) {
+            return Some(Status::Update);
+        }
+    }
+    Some(if enabled {
+        Status::Ready
+    } else {
+        Status::Enable
+    })
+}
+
 async fn setup(install: bool) -> Result<Status> {
     if FILES.is_empty() {
         return Err("Install the latest version of AAPhone to get the plugin.");
     }
     let market = market_path()?;
+    if !install
+        && let Some(status) = codex_home().and_then(|home| configured_status(&home, &market))
+    {
+        return Ok(status);
+    }
     let cli = codex().await?;
     if !install {
         return Installer { cli, market }.check(false).await;
@@ -275,6 +362,53 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn checks_desktop_config_without_running_codex() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let config = home.join("config.toml");
+        let market = home.join("local market");
+        fs::write(&config, "[plugins").unwrap();
+        assert_eq!(configured_status(home, &market), None);
+        fs::write(&config, "[plugins.other]\nenabled = true").unwrap();
+        assert_eq!(configured_status(home, &market), Some(Status::Install));
+        stage(&market).unwrap();
+        let cache = home
+            .join("plugins/cache/aaphone-local/aaphone")
+            .join(VERSION);
+        for dir in [market.join("plugins/aaphone"), cache.clone()] {
+            fs::create_dir_all(dir.join(".codex-plugin")).unwrap();
+            fs::write(
+                dir.join(".codex-plugin/plugin.json"),
+                include_bytes!("../../plugins/aaphone/.codex-plugin/plugin.json"),
+            )
+            .unwrap();
+            for (name, data) in FILES {
+                save(&dir.join(name), data, false).unwrap();
+            }
+        }
+        for (enabled, expected) in [(false, Status::Enable), (true, Status::Ready)] {
+            fs::write(
+                &config,
+                format!(
+                    r#"
+[marketplaces.aaphone-local]
+source_type = "local"
+source = '{}'
+[plugins."aaphone@aaphone-local"]
+enabled = {enabled}
+"#,
+                    market.display()
+                ),
+            )
+            .unwrap();
+            assert_eq!(configured_status(home, &market), Some(expected));
+            assert_eq!(configured_status(home, home), None);
+        }
+        fs::remove_dir_all(cache).unwrap();
+        assert_eq!(configured_status(home, &market), None);
+    }
+
     #[tokio::test]
     #[ignore = "requires Codex CLI and AAPHONE_BUNDLED_MCP"]
     async fn install_with_isolated_codex() {
@@ -288,6 +422,20 @@ mod tests {
         assert_eq!(app.check(false).await, Ok(Status::Install));
         assert!(!app.market.exists());
         assert_eq!(app.check(true).await, Ok(Status::Ready));
+        assert_eq!(
+            configured_status(&temp.path().join("test-codex"), &app.market),
+            Some(Status::Ready)
+        );
+        assert_eq!(app.check(true).await, Ok(Status::Ready));
+        fs::remove_file(
+            app.home()
+                .unwrap()
+                .join("plugins/cache/aaphone-local/aaphone")
+                .join(VERSION)
+                .join("assets/logo.svg"),
+        )
+        .unwrap();
+        assert_eq!(app.check(false).await, Ok(Status::Update));
         assert_eq!(app.check(true).await, Ok(Status::Ready));
         fs::remove_file(app.market.join("plugins/aaphone/assets/logo.svg")).unwrap();
         assert_eq!(app.check(false).await, Ok(Status::Update));
